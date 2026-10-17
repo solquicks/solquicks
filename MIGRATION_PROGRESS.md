@@ -1,0 +1,197 @@
+# solquicks.com → Next.js — MIGRATION_PROGRESS.md
+
+Task: `prompts/6-nextjs-website-migration.md` (in the moon-rangers-fps repo).
+Branch: `nextjs-migration`, checked out as a **separate folder**: `~/Developer/solquicks.com-nextjs`
+(a git worktree, so the other session working in `~/Developer/solquicks.com` on `main` is never disturbed).
+To resume in a new session: "continue from MIGRATION_PROGRESS.md" → open this folder, pick up at the first step not ✅.
+
+Last updated: 2026-10-17
+
+## Steps
+
+| Step | Status | Notes |
+|------|--------|-------|
+| 1 — Plan + inventory + before screenshots | ✅ DONE — waiting for approval | This file; `screenshots/before/` (28 full-page shots) |
+| 2 — Foundation (Next.js, wallet, API client, layout, headers) | ⬜ TODO | |
+| 3 — Migrate features (14, lowest risk first) | ⬜ TODO | |
+| 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
+| 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
+
+## Baseline (old site, before any change)
+
+- Browser tests (`test/browser`, real Chromium, fake wallet, Worker/RPC stubbed): **505 / 507 pass**.
+  The 2 failures are pre-existing and both come from the Games panel: `games: the page opens — got 0, wanted 1`,
+  then `the run finished without an exception — locator.textContent: Timeout 30000ms`. Not caused by this work.
+- Worker tests (`worker/test`, node:sqlite harness): **all pass** — booking-api 260, booking-quote 70, bundle 207,
+  collection 24, draw ✓, fee-derive 17, invite 78, launch 118, points-buy 48, reflect 80, swap-api 254, verify-invoice 9.
+- The live site's `index.html` is byte-identical to `main` (11,319 lines).
+- Pre-existing issues seen in the before screenshots (keep or fix only with approval):
+  - Mobile: the "Powered by solquicks" corner badge covers the Moon Rangers "Connect Wallet" button.
+  - Moon Rangers → Explore grid: Ranger images were still blank when the full-page shot was taken (lazy loading).
+
+## Ground rules (from the prompt)
+
+- Backend (Worker + D1) is not changed. Same endpoints, same request shapes, same auth.
+- Old `index.html` stays untouched as the reference until everything passes.
+- Packages from npm, pinned, `npm audit` clean. No secrets in code. No real transactions sent by me.
+- Vercel **preview** deploys only.
+- Money features (9–14) only marked done after showing the exact transaction built, old vs new.
+
+---
+
+## Inventory checklist
+
+Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets: component, side-by-side screenshot, tests, commit.
+
+### Pages / URLs that must keep working
+
+- [ ] `/` — the main single-page site (`index.html`), tabs selected by URL hash (`/#swap`, `/#moon`, …)
+- [ ] `/c/:slug` — creator sites (rewrite to index; page reads `/api/site?slug=`)
+- [ ] `/launch.html` — Creator Launchpad (separate page, own tests: `test/browser/launch.test.mjs`, 78 checks)
+- [ ] `/fees.html` — swap fee accounts (noindex)
+- [ ] `/stake-init.html`
+- [ ] `/games/` and `/games/moon-rangers/*` (rewrite to `games/moon-rangers/index.html`) — reserved for browser games
+- [ ] `/stor-trek/` (static page + `nft/`)
+- [ ] Static files: `avatar.png/jpg`, `logo.png`, `img/**`, `icons/**`, `manifest.webmanifest`, `robots.txt`, `sitemap.xml`, `CNAME`,
+      `banner.json`, `leaderboard.json`, `referrals.json`, `xstocks.json`
+
+### Tabs (14) — menu, quick bar, hash routing
+
+- [ ] Contact (`links`) — landing tab
+- [ ] Fox Points (`leaderboard`)
+- [ ] Store (`store`) — quick-bar
+- [ ] Book The Fox (`book`) — quick-bar
+- [ ] Referrals (`referrals`)
+- [ ] Games (`games`)
+- [ ] Savings (`defi`) — Reflect USDC
+- [ ] Cleanup (`cleanup`)
+- [ ] Swap (`swap`) — quick-bar
+- [ ] Moon Rangers (`moon`)
+- [ ] Coming-soon pages generated from `SOON_TABS`: Mine Bitcoin (`mine`), Gacha (`gacha`), Travel (`travel`), Wishlist (`wishlist`) — with partner credits
+- [ ] Nav: burger menu (Contact first, rest alphabetical), quick bar (Swap/Store/Book), current-tab label, wallet chip
+- [ ] "Powered by solquicks — Launch your own website" corner badge (`LAUNCHPAD` config)
+- [ ] Particle background canvas
+
+### Shared / site-wide
+
+- [ ] Sponsored banner slot: `/api/banner/live`, `/api/banner/rates`, `/api/banner/hold`, `/api/banner/creative`,
+      `/api/banner/confirm`, `/api/banner/watch`, `/api/banner/event` (impressions/clicks; signs a message)
+- [ ] Profile header (avatar, @handle, tagline, Telegram, Email)
+- [ ] Footer (SOLQUICKS LLC · @solquicks)
+- [ ] Visit tracking `/api/visit`; analytics `/api/analytics`, `/api/analytics/wallet`
+- [ ] Creator config `/api/site?slug=` (multi-creator template)
+- [ ] Fonts Baloo 2 + Nunito (Google Fonts), colours, layout, light background, card style
+- [ ] Image proxy `/api/img?mint=`
+- [ ] localStorage keys kept identical: `fox_session…`, `wallet_last…`, `wm_oauth…`, `sq…`, `fox…` (so people stay signed in)
+
+### Wallet + sign-in
+
+- [ ] Wallet discovery: Wallet Standard (`wallet-standard:register-wallet` / `app-ready`) + injected Solflare, Backpack, Glow, Jupiter, generic `window.solana` (de-duplicated by object)
+- [ ] Privy login (app id `cmumeogp100bs0djspgu988bc`, `@privy-io/js-sdk-core@0.77.0`, currently vendored as `vendor/privy.js` via `tools/build-privy.sh`) → move to npm, same pinned version
+- [ ] Sign-in: `/api/nonce` → wallet `signMessage` → `/api/session` (token stored in localStorage); `/api/me`
+- [ ] Remember last wallet, wallet chip label, disconnect
+- [ ] `@solana/web3.js@1.98.0` (now CDN with SRI hash) → npm, same version
+
+### Feature 1 — Header, profile, social links, contact, sponsored slot
+- [ ] Social links: X, Calendly, YouTube, TikTok, Twitch, Kick, Discord, GitHub; Telegram + Email buttons
+- [ ] Sponsored slot (see Shared)
+
+### Feature 2 — Fox Points display, activity, how-to-earn, Top Foxes
+- [ ] Points balance + pending, recent activity list, "How to earn" list (incl. SOON chips)
+- [ ] Top Foxes leaderboard `/api/leaderboard`
+- [ ] Invite link + copy (`/api/invite`, `/api/invite/bind`, `/api/invite/claim`), "Got a code?" redeem
+
+### Feature 3 — Daily claim
+- [ ] `/api/claim` (button hidden until available)
+
+### Feature 4 — Coin flip (points only)
+- [ ] Heads/Tails pick, Flip → `/api/flip`
+
+### Feature 5 — Shop (plushie / store.fun) + soulbound mint display
+- [ ] Store items `/api/store`, cart `/api/cart/checkout`, `/api/cart/watch` (store.fun link)
+- [ ] Plushie images; collectible display `/api/collectible` (mint button wired in feature 14)
+
+### Feature 6 — Book The Fox
+- [ ] Booking types/slots/hold/brief/confirm/watch/lookup: `/api/booking/types`, `/api/booking/slots?type=`, `/api/booking/hold`,
+      `/api/booking/brief`, `/api/booking/confirm`, `/api/booking/watch`, `/api/booking/lookup?ref=`
+- [ ] Bundles: `/api/bundle/types`, `/api/bundle/hold`, `/api/bundle/confirm`, `/api/bundle/watch`, `/api/bundle/lookup?ref=`, `/api/bundle/redeem`
+- [ ] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`) — **moves funds: show tx old vs new**
+
+### Feature 7 — Referrals / partner links
+- [ ] Referrals panel (`referrals.json`, `img/referrals/`, `img/partners/`)
+
+### Feature 8 — Moon Rangers: stats, floor, market, wallet lookup, missions
+- [ ] The Collection: holders, rangers, floor, avg held, distribution, on the market (Magic Eden), recent sales, floor & holders charts, taking part
+      (`/api/collection`, `/api/collection/sales`, `/api/rangers`)
+- [ ] Explore grid with trait filters + Show more; wallet lookup
+- [ ] Quarterly missions `/api/mission`, `/api/mission/claim`; perks list
+
+### Feature 9 — Moon Rangers staking — **moves NFTs: show tx old vs new**
+- [ ] Select Rangers / select all, Stake / Unstake (`chainStake`, `chainUnstake` → `sendChainTx`), `/api/stake`, `/api/unstake`
+
+### Feature 10 — Point top-ups (USDC) — **moves funds**
+- [ ] `/api/points/packs`, `/api/points/buy`, `/api/points/confirm`
+
+### Feature 11 — Wallet cleanup — **destructive (closes / burns)**
+- [ ] Scan `/api/cleanup/scan?wallet=`; Empty accounts → Close; Wrapped SOL → Unwrap and close; Tokens; NFTs; Locked elsewhere;
+      Burn and close (selected) — `sendCleanupBatch` → `sendInstructions`; `/api/cleanup/award`
+- [ ] Rules kept: unpriced ≠ worthless, wSOL never burned, frozen excluded
+
+### Feature 12 — USDC savings (Reflect) — **moves funds**
+- [ ] Deposit / Withdraw toggle, amount, `/api/reflect/apy`, `/api/reflect/quote`, `/api/reflect/deposit`, `/api/reflect/withdraw`,
+      `/api/reflect/record`, `/api/reflect/history?wallet=`; tx via `sendBuiltTransaction`; "Your savings" history
+
+### Feature 13 — Swap (Jupiter) — **moves funds**
+- [ ] Token pickers (`/api/swap/tokens`, `/api/swap/search?q=`, `/api/swap/token?mint=`, `/api/swap/prices?ids=`, `/api/swap/holdings?wallet=`)
+- [ ] Quote / refresh / slippage (auto + presets) `/api/swap/quote?in=`; build `/api/swap/build`
+- [ ] Send: `sendProtectedSwap` (Helius Sender with tip, `signOnlyFor`) / `sendVersionedTx`; `/api/swap/record`, `/api/swap/failed`,
+      `/api/swap/pending`, `/api/swap/award`, `/api/swap/points`
+- [ ] Your swaps `/api/swap/history?wallet=` (+ show more), Top swappers this week `/api/swap/leaderboard`, Share this swap
+- [ ] Jupiter + Titan (SOON) attribution, token info card (market cap, liquidity, holders)
+
+### Feature 14 — Soulbound mint (0.1 SOL) — **moves funds**
+- [ ] `mintCollectible` → `sendVersionedTx`; `/api/collectible/claim`; fixture `test/browser/mint-ix.fixture.json` must match
+
+### Third-party services (all must keep working)
+
+| Service | How it's reached today |
+|---|---|
+| solquicks Worker (`solquicks-points.solquicks-45c.workers.dev`) | direct fetch, 69 endpoints above |
+| Solana RPC via Helius proxy (`solquicks-rpc-proxy.solquicks-45c.workers.dev`) | direct |
+| Helius Sender (`sender.helius-rpc.com`) | swap sending with tip |
+| Jupiter | through the Worker (`/api/swap/*`) |
+| Reflect | through the Worker (`/api/reflect/*`) |
+| Magic Eden | link out + data through the Worker |
+| store.fun | link out / cart through the Worker |
+| Privy (`auth.privy.io`) | SDK + iframe |
+| Solflare (`solflare.com`) | connect-src allowed |
+| Solscan | links |
+| Google Fonts | CSS + font files |
+| jsDelivr | web3.js today → replaced by npm bundle |
+
+### Security headers + rewrites (vercel.json + page CSP)
+
+- [ ] `X-Frame-Options: DENY`
+- [ ] `Content-Security-Policy: frame-ancestors 'none'` (header)
+- [ ] `X-Content-Type-Options: nosniff`
+- [ ] `Referrer-Policy: strict-origin-when-cross-origin`
+- [ ] `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`
+- [ ] `Strict-Transport-Security: max-age=63072000; includeSubDomains`
+- [ ] `/img/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
+- [ ] Rewrite `/c/:slug` → index
+- [ ] Rewrite `/games/moon-rangers/(.*)` → `games/moon-rangers/index.html`
+- [ ] Page CSP (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+      style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:;
+      connect-src 'self' https://solflare.com https://*.solflare.com https://api.mainnet-beta.solana.com https://api.devnet.solana.com
+      https://*.workers.dev https://sender.helius-rpc.com https://auth.privy.io; frame-src https://auth.privy.io;`
+      → becomes a response header; jsDelivr no longer needed once web3.js comes from npm.
+
+### Tests to carry over
+
+- [ ] `test/browser/site.test.mjs` (298 `ok(` checks; 507 results incl. loops) — point it at the Next.js build
+- [ ] `test/browser/launch.test.mjs` (78 checks) — launch.html stays as-is, must still pass
+- [ ] `worker/test/*` — unchanged backend, must stay green
+
+## Log
+
+- 2026-10-17 — Step 1: worktree + branch created, inventory written, baseline tests run, 28 before screenshots (desktop 1280 + mobile 390, live site).
