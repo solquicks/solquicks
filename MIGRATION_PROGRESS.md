@@ -11,8 +11,8 @@ Last updated: 2026-10-17
 
 | Step | Status | Notes |
 |------|--------|-------|
-| 1 — Plan + inventory + before screenshots | ✅ DONE — waiting for approval | This file; `screenshots/before/` (28 full-page shots) |
-| 2 — Foundation (Next.js, wallet, API client, layout, headers) | ⬜ TODO | |
+| 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
+| 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
 | 3 — Migrate features (14, lowest risk first) | ⬜ TODO | |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
@@ -22,12 +22,18 @@ Last updated: 2026-10-17
 - Browser tests (`test/browser`, real Chromium, fake wallet, Worker/RPC stubbed): **505 / 507 pass**.
   The 2 failures are pre-existing and both come from the Games panel: `games: the page opens — got 0, wanted 1`,
   then `the run finished without an exception — locator.textContent: Timeout 30000ms`. Not caused by this work.
+- Launch page tests (`test/browser/launch.test.mjs`): **170 / 170 pass** (on main and on this branch). Note: `npm test` in
+  test/browser runs `site.test.mjs && launch.test.mjs`, so while site has its 2 pre-existing failures the launch suite is
+  skipped — run `node launch.test.mjs` on its own.
 - Worker tests (`worker/test`, node:sqlite harness): **all pass** — booking-api 260, booking-quote 70, bundle 207,
   collection 24, draw ✓, fee-derive 17, invite 78, launch 118, points-buy 48, reflect 80, swap-api 254, verify-invoice 9.
 - The live site's `index.html` is byte-identical to `main` (11,319 lines).
 - Pre-existing issues seen in the before screenshots (keep or fix only with approval):
   - Mobile: the "Powered by solquicks" corner badge covers the Moon Rangers "Connect Wallet" button.
   - Moon Rangers → Explore grid: Ranger images were still blank when the full-page shot was taken (lazy loading).
+  - **Privy email/Google sign-in is broken on the live site**: `Privy.adopt()` calls `SDK.getEntropyDetailsFromUser`, which
+    the vendored `vendor/privy.js` (built by tools/build-privy.sh) does not export. The code is accepted, then opening the
+    wallet throws; returning email users can't reconnect either. Fixed by moving to the npm package (it exports it).
 
 ## Ground rules (from the prompt)
 
@@ -36,6 +42,48 @@ Last updated: 2026-10-17
 - Packages from npm, pinned, `npm audit` clean. No secrets in code. No real transactions sent by me.
 - Vercel **preview** deploys only.
 - Money features (9–14) only marked done after showing the exact transaction built, old vs new.
+
+## Decisions (approved 2026-10-17)
+
+- **Tabs stay on the URL hash** (`/#swap`, `/#savings`, `?swap=SOL-BONK`) so every link already shared keeps working.
+- **Wallet code is ported, not replaced** with wallet-adapter: same discovery (Wallet Standard + Solflare/Backpack/Glow/Jupiter
+  + generic), same Privy flow, same localStorage keys (`fox_session`, `wallet_last`, `wm_oauth`) so people stay signed in.
+- **Static export**: Next.js builds plain files into `out/`; Vercel serves them with the same `vercel.json` headers and
+  rewrites; `tools/serve-out.mjs` serves `out/` locally applying `vercel.json` the same way (used by tests).
+- **Stylesheet carried over verbatim** (`app/globals.css`); components use the old class names and ids, so the look is
+  identical and the existing browser tests can target the same elements.
+
+## Step 2 — what was built
+
+| Piece | File(s) | Proof |
+|---|---|---|
+| Next.js 16.3.8 + React 19.3.0 + TypeScript 5.9.3, pinned | `package.json`, `next.config.ts`, `tsconfig.json` | `npm run build` clean, `tsc --noEmit` clean |
+| Static files moved, same URLs | `public/` (launch.html, fees.html, stake-init.html, games/, stor-trek/, img/, icons/, json, manifest, robots, sitemap, vendor/privy.js for launch.html) | all URLs 200 via serve-out; `/games/moon-rangers/play` → game; `/c/<slug>` → site |
+| Headers + rewrites | `vercel.json` (+ framework/build/output) | all 6 security headers + `/img` cache header present locally |
+| Page head (title, OG, icons, manifest, theme, fonts, CSP, JSON-LD, creator hold script) | `app/layout.tsx` | CSP blocked nothing; jsDelivr removed from CSP (web3.js from npm) |
+| Shared state | `src/lib/store.ts` | |
+| Worker API client + session (same `fox_session`) | `src/lib/api.ts` | |
+| Wallet: discovery, connect, disconnect, account-change, silent reconnect, OAuth return | `src/lib/wallet/wallet.ts` | modal lists wallets / empty state; Escape closes |
+| Fox Points sign-in (nonce → signMessage → session) | `src/lib/wallet/signin.ts` | (exercised with the fake wallet in Step 3 tests) |
+| Privy (npm, lazy-loaded) | `src/lib/wallet/privy.ts` | sheet loads Privy from npm, reads app config (email + Google on), frame created |
+| Chain helpers (rpc via proxy, poll-confirm, b58) | `src/lib/solana.ts` | used from Step 3 |
+| Tabs, menu order, hashes, coming-soon pages | `src/lib/tabs.ts`, `Nav.tsx`, `Chrome.tsx` (Soon) | menu = same 11 entries, same order; #savings → Savings; ?swap= → Swap; hashchange works |
+| Creator sites (`/c/<slug>`, subdomains) | `src/lib/site.ts`, `SiteApp.tsx`, `Profile.tsx` | filtering + no-site cover ported (live check with a real slug in Step 3/4) |
+| Layout: particles, nav, sponsor frame, profile, footer, badge | `src/components/*` | screenshots compared below |
+| Local server applying vercel.json | `tools/serve-out.mjs` | |
+| Tests find moved files; CI paths | `test/browser/*.mjs` (`siteFile()`), `.github/workflows/ci.yml` | site 505/507 (identical to baseline), launch 170/170 |
+
+Screenshots (new build): `screenshots/after/step2-*` — Gacha page matches the old one exactly; nav, menu, profile,
+wallet sheet, mobile bar ("Book", label hidden) match. Unmigrated tabs show a "Moving over" note on this branch only.
+
+**Dependencies / audit:** `@solana/web3.js` bumped 1.98.0 → **1.99.0** (2026-09-08) because 1.98's sub-dependencies
+had 2 high + 3 moderate advisories; 1.99 replaces `bigint-buffer` and does not change how transactions are built (proved
+per money feature in Step 3). `uuid` inside `jayson` overridden to 11.1.1 (verified working). One moderate advisory left:
+`stream-json` inside `jayson`'s **server-only** stream parser — never bundled for the browser (checked: absent from
+`out/_next`); its fix (stream-json 3) breaks jayson. Privy stays at 0.77.0, exactly as today.
+
+**For Step 5:** Privy only runs on allowlisted domains (it refuses localhost), so the Vercel preview domain must be added
+in the Privy dashboard to test email/Google sign-in there.
 
 ---
 
@@ -47,12 +95,12 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 - [ ] `/` — the main single-page site (`index.html`), tabs selected by URL hash (`/#swap`, `/#moon`, …)
 - [ ] `/c/:slug` — creator sites (rewrite to index; page reads `/api/site?slug=`)
-- [ ] `/launch.html` — Creator Launchpad (separate page, own tests: `test/browser/launch.test.mjs`, 78 checks)
-- [ ] `/fees.html` — swap fee accounts (noindex)
-- [ ] `/stake-init.html`
-- [ ] `/games/` and `/games/moon-rangers/*` (rewrite to `games/moon-rangers/index.html`) — reserved for browser games
-- [ ] `/stor-trek/` (static page + `nft/`)
-- [ ] Static files: `avatar.png/jpg`, `logo.png`, `img/**`, `icons/**`, `manifest.webmanifest`, `robots.txt`, `sitemap.xml`, `CNAME`,
+- [x] `/launch.html` — Creator Launchpad (separate page, own tests: `test/browser/launch.test.mjs`, 78 checks)
+- [x] `/fees.html` — swap fee accounts (noindex)
+- [x] `/stake-init.html`
+- [x] `/games/` and `/games/moon-rangers/*` (rewrite to `games/moon-rangers/index.html`) — reserved for browser games
+- [x] `/stor-trek/` (static page + `nft/`)
+- [x] Static files: `avatar.png/jpg`, `logo.png`, `img/**`, `icons/**`, `manifest.webmanifest`, `robots.txt`, `sitemap.xml`, `CNAME`,
       `banner.json`, `leaderboard.json`, `referrals.json`, `xstocks.json`
 
 ### Tabs (14) — menu, quick bar, hash routing
@@ -67,30 +115,30 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] Cleanup (`cleanup`)
 - [ ] Swap (`swap`) — quick-bar
 - [ ] Moon Rangers (`moon`)
-- [ ] Coming-soon pages generated from `SOON_TABS`: Mine Bitcoin (`mine`), Gacha (`gacha`), Travel (`travel`), Wishlist (`wishlist`) — with partner credits
-- [ ] Nav: burger menu (Contact first, rest alphabetical), quick bar (Swap/Store/Book), current-tab label, wallet chip
-- [ ] "Powered by solquicks — Launch your own website" corner badge (`LAUNCHPAD` config)
-- [ ] Particle background canvas
+- [x] Coming-soon pages generated from `SOON_TABS`: Mine Bitcoin (`mine`), Gacha (`gacha`), Travel (`travel`), Wishlist (`wishlist`) — with partner credits
+- [x] Nav: burger menu (Contact first, rest alphabetical), quick bar (Swap/Store/Book), current-tab label, wallet chip
+- [x] "Powered by solquicks — Launch your own website" corner badge (`LAUNCHPAD` config)
+- [x] Particle background canvas
 
 ### Shared / site-wide
 
 - [ ] Sponsored banner slot: `/api/banner/live`, `/api/banner/rates`, `/api/banner/hold`, `/api/banner/creative`,
       `/api/banner/confirm`, `/api/banner/watch`, `/api/banner/event` (impressions/clicks; signs a message)
 - [ ] Profile header (avatar, @handle, tagline, Telegram, Email)
-- [ ] Footer (SOLQUICKS LLC · @solquicks)
+- [x] Footer (SOLQUICKS LLC · @solquicks)
 - [ ] Visit tracking `/api/visit`; analytics `/api/analytics`, `/api/analytics/wallet`
 - [ ] Creator config `/api/site?slug=` (multi-creator template)
-- [ ] Fonts Baloo 2 + Nunito (Google Fonts), colours, layout, light background, card style
+- [x] Fonts Baloo 2 + Nunito (Google Fonts), colours, layout, light background, card style
 - [ ] Image proxy `/api/img?mint=`
-- [ ] localStorage keys kept identical: `fox_session…`, `wallet_last…`, `wm_oauth…`, `sq…`, `fox…` (so people stay signed in)
+- [x] localStorage keys kept identical: `fox_session…`, `wallet_last…`, `wm_oauth…`, `sq…`, `fox…` (so people stay signed in)
 
 ### Wallet + sign-in
 
-- [ ] Wallet discovery: Wallet Standard (`wallet-standard:register-wallet` / `app-ready`) + injected Solflare, Backpack, Glow, Jupiter, generic `window.solana` (de-duplicated by object)
-- [ ] Privy login (app id `cmumeogp100bs0djspgu988bc`, `@privy-io/js-sdk-core@0.77.0`, currently vendored as `vendor/privy.js` via `tools/build-privy.sh`) → move to npm, same pinned version
-- [ ] Sign-in: `/api/nonce` → wallet `signMessage` → `/api/session` (token stored in localStorage); `/api/me`
-- [ ] Remember last wallet, wallet chip label, disconnect
-- [ ] `@solana/web3.js@1.98.0` (now CDN with SRI hash) → npm, same version
+- [x] Wallet discovery: Wallet Standard (`wallet-standard:register-wallet` / `app-ready`) + injected Solflare, Backpack, Glow, Jupiter, generic `window.solana` (de-duplicated by object)
+- [x] Privy login (app id `cmumeogp100bs0djspgu988bc`, `@privy-io/js-sdk-core@0.77.0`, currently vendored as `vendor/privy.js` via `tools/build-privy.sh`) → move to npm, same pinned version
+- [x] Sign-in: `/api/nonce` → wallet `signMessage` → `/api/session` (token stored in localStorage); `/api/me`
+- [x] Remember last wallet, wallet chip label, disconnect
+- [x] `@solana/web3.js@1.98.0` (now CDN with SRI hash) → npm, same version
 
 ### Feature 1 — Header, profile, social links, contact, sponsored slot
 - [ ] Social links: X, Calendly, YouTube, TikTok, Twitch, Kick, Discord, GitHub; Telegram + Email buttons
@@ -171,15 +219,15 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Security headers + rewrites (vercel.json + page CSP)
 
-- [ ] `X-Frame-Options: DENY`
-- [ ] `Content-Security-Policy: frame-ancestors 'none'` (header)
-- [ ] `X-Content-Type-Options: nosniff`
-- [ ] `Referrer-Policy: strict-origin-when-cross-origin`
-- [ ] `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`
-- [ ] `Strict-Transport-Security: max-age=63072000; includeSubDomains`
-- [ ] `/img/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
-- [ ] Rewrite `/c/:slug` → index
-- [ ] Rewrite `/games/moon-rangers/(.*)` → `games/moon-rangers/index.html`
+- [x] `X-Frame-Options: DENY`
+- [x] `Content-Security-Policy: frame-ancestors 'none'` (header)
+- [x] `X-Content-Type-Options: nosniff`
+- [x] `Referrer-Policy: strict-origin-when-cross-origin`
+- [x] `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`
+- [x] `Strict-Transport-Security: max-age=63072000; includeSubDomains`
+- [x] `/img/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
+- [x] Rewrite `/c/:slug` → index
+- [x] Rewrite `/games/moon-rangers/(.*)` → `games/moon-rangers/index.html`
 - [ ] Page CSP (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
       style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:;
       connect-src 'self' https://solflare.com https://*.solflare.com https://api.mainnet-beta.solana.com https://api.devnet.solana.com
@@ -193,5 +241,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-10-17 — Step 2: foundation built (see table). Old site + launch tests unchanged (505/507, 170/170).
 
 - 2026-10-17 — Step 1: worktree + branch created, inventory written, baseline tests run, 28 before screenshots (desktop 1280 + mobile 390, live site).

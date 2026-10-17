@@ -1,0 +1,63 @@
+import { POINTS_API, SITE_ROOT } from './config';
+import { setState, type CreatorSite } from './store';
+
+// Whose site is this? One build serves every creator: <slug>.solquicks.com,
+// or /c/<slug> where a wildcard subdomain is not available. Port of the old
+// siteSlugFromLocation + whoseSite + siteParam/withSite/siteKnown.
+
+export function siteSlugFromLocation(): string | null {
+  const path = window.location.pathname.match(/^\/c\/([a-z0-9-]{3,32})\/?$/);
+  if (path) return path[1];
+  const host = window.location.hostname.toLowerCase();
+  if (host === SITE_ROOT || host === 'www.' + SITE_ROOT) return null;
+  if (!host.endsWith('.' + SITE_ROOT)) return null; // localhost, previews
+  const label = host.slice(0, -(SITE_ROOT.length + 1));
+  return /^[a-z0-9-]{3,32}$/.test(label) ? label : null;
+}
+
+let creator: CreatorSite | null = null;
+let known: Promise<CreatorSite | null> | null = null;
+
+/** Looks up the creator once; resolves to their site, or null on the main site. */
+export function loadCreator(): Promise<CreatorSite | null> {
+  if (known) return known;
+  known = (async () => {
+    const slug = siteSlugFromLocation();
+    if (!slug) {
+      setState({ creator: null });
+      return null;
+    }
+    try {
+      const res = await fetch(POINTS_API + '/api/site?slug=' + encodeURIComponent(slug));
+      const d = await res.json();
+      if (d && d.site) {
+        creator = d.site as CreatorSite;
+        setState({ creator });
+        return creator;
+      }
+      // A subdomain nobody has claimed: say so plainly rather than render solquicks at their address.
+      setState({ creator: null, noSite: true });
+      return null;
+    } catch {
+      setState({ creator: null }); // the main site is the safe default
+      return null;
+    } finally {
+      document.documentElement.classList.remove('site-loading');
+    }
+  })();
+  return known;
+}
+
+/** Anything that quotes or takes money waits for this first. */
+export function siteKnown(): Promise<CreatorSite | null> {
+  return known || Promise.resolve(null);
+}
+
+/** Query param added to every call that quotes or takes money (routes payment to the creator). */
+export function siteParam(prefix: string): string {
+  return creator ? prefix + 'site=' + encodeURIComponent(creator.slug) : '';
+}
+
+export function withSite<T extends object>(body: T): T & { site?: string } {
+  return creator ? Object.assign({ site: creator.slug }, body) : body;
+}

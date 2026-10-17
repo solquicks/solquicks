@@ -13,6 +13,13 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
+
+// Static site files moved into public/ for the Next.js build (the old
+// index.html stays at the root as the reference). Look in both places.
+const siteFile = (rel) => {
+  const atRoot = path.join(ROOT, rel);
+  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
+};
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const WALLET = '6N1NhZc8CAk3eZYyRWMkKXAqZrV8LSycURz2aMhmUhAd';
 
@@ -22,7 +29,7 @@ const TYPES = { '.html': 'text/html', '.png': 'image/png', '.json': 'application
 
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const file = path.join(ROOT, rel === '/' ? 'index.html' : rel);
+  const file = siteFile(rel === '/' ? 'index.html' : rel);
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);

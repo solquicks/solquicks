@@ -279,7 +279,7 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          for f in index.html stake-init.html fees.html; do
+          for f in index.html public/stake-init.html public/fees.html; do
             [ -f "$f" ] || continue
             while IFS= read -r line; do
               case "$line" in

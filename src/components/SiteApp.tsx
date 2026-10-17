@@ -1,0 +1,138 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { restoreSession } from '@/lib/api';
+import { loadCreator } from '@/lib/site';
+import { useSiteState } from '@/lib/store';
+import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
+import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
+import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
+import Nav from './Nav';
+import Panel from './Panel';
+import Particles from './Particles';
+import Profile from './Profile';
+import WalletModal from './WalletModal';
+
+// The whole single-page site: nav, sponsor slot, profile, one panel per tab,
+// footer and badge. Tabs are chosen by the URL hash exactly as before
+// (/#swap, /#savings …), so every link already shared keeps working.
+
+/** Read once at load: a shared swap link (?swap=SOL-BONK&amount=) opens the Swap tab. */
+function hasSwapLink(): boolean {
+  try {
+    const p = new URLSearchParams(window.location.search);
+    const parts = String(p.get('swap') || '').split('-');
+    return parts.length === 2 && parts.every((x) => /^[A-Za-z0-9]{1,44}$/.test(x));
+  } catch {
+    return false;
+  }
+}
+
+let started = false; // session/wallet restore runs once, even under React StrictMode
+
+export default function SiteApp() {
+  const { creator, noSite, wallet } = useSiteState();
+  const [active, setActive] = useState('links');
+  const [modal, setModal] = useState(false);
+
+  // Which tabs this site offers: all of them here, the creator's choice on theirs.
+  const { quickTabs, menuTabs, available } = useMemo(() => {
+    if (!creator) {
+      return {
+        quickTabs: TABS.filter((t) => t.quick).map((t) => t.tab as string),
+        menuTabs: TABS.filter((t) => !t.quick),
+        available: new Set<string>(TABS.map((t) => t.tab)),
+      };
+    }
+    const keep = [...creator.topTabs, ...creator.moreTabs];
+    return {
+      quickTabs: creator.topTabs,
+      menuTabs: TABS.filter((t) => !t.quick && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
+      available: new Set<string>(['links', ...keep]),
+    };
+  }, [creator]);
+
+  const switchTab = useCallback((tab: string) => {
+    setActive(tab);
+    // Remember the tab so a refresh lands where you were, and a tab can be linked to.
+    try {
+      window.history.replaceState(null, '', tab === 'links' ? window.location.pathname : '#' + hashFor(tab));
+    } catch { /* ignore */ }
+  }, []);
+
+  // Restore the tab from the address on load, and follow hash changes.
+  useEffect(() => {
+    if (hasSwapLink()) {
+      setActive('swap');
+    } else {
+      const name = window.location.hash.replace('#', '');
+      const tab = name && tabForHash(name);
+      if (tab && tabDef(tab)) setActive(tab);
+    }
+    const onHash = () => {
+      const tab = tabForHash(window.location.hash.replace('#', '') || 'links');
+      if (tabDef(tab)) setActive(tab);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // A page nobody put on this creator's site is not reachable by its address either.
+  useEffect(() => {
+    if (!available.has(active)) setActive('links');
+  }, [available, active]);
+
+  useEffect(() => {
+    if (started) return;
+    started = true;
+    void loadCreator();
+    restoreSession();
+    void restoreWallet();
+  }, []);
+
+  const onWalletClick = () => {
+    if (wallet.pubkey) {
+      if (window.confirm('Disconnect ' + short(wallet.pubkey) + '?')) disconnect();
+    } else {
+      setModal(true);
+    }
+  };
+
+  return (
+    <>
+      <Particles />
+      <div className="container">
+        <Nav active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab} onWalletClick={onWalletClick} />
+        <SponsorSlot />
+        <Profile collapsed={active !== 'links'} creator={creator} />
+        <div className="divider"></div>
+
+        {TABS.filter((t) => available.has(t.tab)).map((t) => (
+          <Panel key={t.tab} id={t.tab} active={active === t.tab}>
+            {t.soon ? (
+              <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
+            ) : (
+              // Placeholder until this feature is migrated (Step 3). Only on the preview branch.
+              <Soon tag="Moving over" lead={t.name} what="This part of the site is being moved to the new version. It works as before on solquicks.com." />
+            )}
+          </Panel>
+        ))}
+
+        <Footer />
+        <PoweredBadge />
+      </div>
+
+      {noSite && (
+        <div id="no-site" style={{ position: 'fixed', inset: 0, zIndex: 999, background: 'var(--bg)', display: 'grid', placeItems: 'center', padding: 20, overflow: 'auto' }}>
+          <div className="soon">
+            <div className="soon-tag">Nothing here yet</div>
+            <div className="soon-lead">No site at this address</div>
+            <p className="soon-what">This name has not been claimed. <a href="https://solquicks.com/launch.html">Launch your own website</a>.</p>
+          </div>
+        </div>
+      )}
+
+      {modal && <WalletModal onClose={() => setModal(false)} />}
+    </>
+  );
+}

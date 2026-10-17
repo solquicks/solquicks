@@ -13,6 +13,13 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
+
+// Static site files moved into public/ for the Next.js build (the old
+// index.html stays at the root as the reference). Look in both places.
+const siteFile = (rel) => {
+  const atRoot = path.join(ROOT, rel);
+  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
+};
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const RPC = 'https://solquicks-rpc-proxy.solquicks-45c.workers.dev';
 const SENDER = 'https://sender.helius-rpc.com/';
@@ -49,7 +56,7 @@ const server = http.createServer((req, res) => {
   // /c/<slug> is a creator's site, which is index.html deciding it is theirs.
   // Vercel is configured to rewrite the same way.
   const creator = /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel);
-  const file = path.join(ROOT, rel === '/' || creator ? 'index.html' : rel);
+  const file = siteFile(rel === '/' || creator ? 'index.html' : rel);
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
@@ -2812,7 +2819,7 @@ try {
 
     // xStocks: the busy ones only, because most of the 101 barely trade and
     // rent spent on a token nobody swaps is gone.
-    const xs = JSON.parse(fs.readFileSync(path.join(ROOT, 'xstocks.json'), 'utf8'));
+    const xs = JSON.parse(fs.readFileSync(siteFile('xstocks.json'), 'utf8'));
     const busy = xs.tokens.filter((t) => t.busy);
     ok('every xStock in the file is a Backed one', xs.tokens.every((t) => t.mint.startsWith('Xs')));
     // A mint asked for by name is a reason of its own: SOL is in neither list
@@ -3231,7 +3238,7 @@ try {
     for (const row of declared) {
       const file = row.split(' ').pop();
       ok('the file for ' + row.split(' ').slice(0, -1).join(' ') + ' is in the repo',
-        fs.existsSync(path.join(ROOT, file)), file);
+        fs.existsSync(siteFile(file)), file);
     }
 
     // A partner named before their mark arrives must still be credited — a
@@ -3355,7 +3362,7 @@ try {
 
     // What ships today. Driven off the file rather than a copy of it here, so
     // adding the next nine cannot quietly make this test describe the past.
-    const shipped = JSON.parse(fs.readFileSync(path.join(ROOT, 'referrals.json'), 'utf8')).items;
+    const shipped = JSON.parse(fs.readFileSync(siteFile('referrals.json'), 'utf8')).items;
     ok('the file that ships has something in it', shipped.length > 0);
     // The introduction cannot promise every visitor something when most of
     // these publish no such thing. It says "some of them" for that reason.
@@ -3389,7 +3396,7 @@ try {
     for (const r of shipped) {
       if (!r.logo) continue;
       ok(r.name + ': its mark is actually in the repo',
-        fs.existsSync(path.join(ROOT, r.logo)), r.logo);
+        fs.existsSync(siteFile(r.logo)), r.logo);
     }
     const withMarks = shipped.filter((r) => r.logo).length;
     eq('every one of them has a mark', withMarks, shipped.length);
