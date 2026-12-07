@@ -32,7 +32,7 @@ Staking pays 100 points per day per Ranger. Changing holdings banks earnings at
 the old count before continuing at the new one, so buying never inflates past
 earnings and a sold Ranger stops earning.
 
-Secret: `HELIUS_API_KEY`. Schema: `schema.sql`.
+Secrets: `HELIUS_API_KEY`, and `COINGECKO_DEMO_KEY` (free CoinGecko Demo key for Swap-tab market data; without it the Worker uses keyless GeckoTerminal, which rate-limits Cloudflare IPs). Schema: `schema.sql`.
 
 ## solquicks-rpc-proxy
 Read-only Solana RPC proxy from `helius-labs/helius-rpc-proxy`, so the browser

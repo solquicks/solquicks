@@ -708,7 +708,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'market-data-2026-12-07';
+const BUILD = 'market-data-cg-2026-12-07';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4376,6 +4376,9 @@ async function bannerLive(env) {
 // writes a snapshot to D1 and the routes read that. A route only fetches live
 // when the snapshot is missing or stale, under one global budget.
 const GT_BASE = 'https://api.geckoterminal.com/api/v2';
+// Same data and response shape as GeckoTerminal, under our own key's quota.
+// Keyless GeckoTerminal limits per IP, and Workers share IPs, so it 429s there.
+const CG_ONCHAIN_BASE = 'https://api.coingecko.com/api/v3/onchain';
 const MARKET_WINDOWS = { '1h': 'h1', '6h': 'h6', '24h': 'h24' };
 const MARKET_FRESH_MS = 40 * 60000;            // the cron runs every 30 minutes
 // Most trending pools are hours old with a few thousand dollars behind them.
@@ -4389,9 +4392,12 @@ function marketNum(v) {
   return isFinite(n) ? n : null;
 }
 
-async function gtFetch(path) {
-  const res = await fetch(GT_BASE + path, { headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new Error('geckoterminal ' + res.status);
+async function gtFetch(env, path) {
+  const key = env.COINGECKO_DEMO_KEY;
+  const headers = { Accept: 'application/json' };
+  if (key) headers['x-cg-demo-api-key'] = key;
+  const res = await fetch((key ? CG_ONCHAIN_BASE : GT_BASE) + path, { headers: headers });
+  if (!res.ok) throw new Error((key ? 'coingecko ' : 'geckoterminal ') + res.status);
   return res.json();
 }
 
@@ -4458,14 +4464,14 @@ async function refreshMarketKey(env, key) {
   let value;
   if (key === 'tokens') {
     const mints = SWAP_TOKENS.map(function (t) { return t.mint; }).join(',');
-    value = marketTokensFrom(await gtFetch('/simple/networks/solana/token_price/' + mints +
+    value = marketTokensFrom(await gtFetch(env, '/simple/networks/solana/token_price/' + mints +
       '?include_24hr_price_change=true&include_24hr_vol=true&include_market_cap=true'));
     // an empty price list is a broken answer, not a market with no prices
     if (!value.length) throw new Error('no token prices');
   } else {
     const window = key.slice('trending:'.length);
     if (!MARKET_WINDOWS[window]) throw new Error('unknown window');
-    value = trendingFrom(await gtFetch('/networks/solana/trending_pools?duration=' + window +
+    value = trendingFrom(await gtFetch(env, '/networks/solana/trending_pools?duration=' + window +
       '&include=base_token,quote_token,dex'), window);
   }
   const at = Date.now();

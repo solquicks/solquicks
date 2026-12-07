@@ -135,4 +135,23 @@ section('no snapshot and no source');
     chain.gtCalls.length === 4, 'made ' + chain.gtCalls.length);
 }
 
+section('with a CoinGecko Demo key, the same calls go to CoinGecko under that key');
+{
+  const env = freshEnv({ COINGECKO_DEMO_KEY: 'demo-test-key' });
+  geckoUp();
+  chain.gtCalls = []; chain.gtKeys = [];
+  await runScheduled(env);
+  eq('still four calls per run', chain.gtCalls.length, 4);
+  ok('all to CoinGecko onchain', chain.gtCalls.every((u) => u.startsWith('https://api.coingecko.com/api/v3/onchain/')), chain.gtCalls[0]);
+  ok('each with the key header', chain.gtKeys.every((k) => k === 'demo-test-key'));
+  ok('same paths as GeckoTerminal', /\/onchain\/networks\/solana\/trending_pools\?duration=1h/.test(chain.gtCalls.join(' ')));
+  const t = await call(env, 'GET', '/api/market/tokens');
+  eq('and the snapshot serves the same', t.body.tokens.find((x) => x.symbol === 'SOL').price, 61.21);
+
+  const keyless = freshEnv();
+  chain.gtCalls = []; chain.gtKeys = [];
+  await runScheduled(keyless);
+  ok('without a key it stays on keyless GeckoTerminal', chain.gtCalls.every((u) => u.startsWith('https://api.geckoterminal.com/')) && chain.gtKeys.every((k) => k === null));
+}
+
 finish();

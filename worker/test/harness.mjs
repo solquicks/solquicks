@@ -77,7 +77,7 @@ export const chain = {
   me: null,        // a test's Magic Eden stand-in: (url) => body
   store: null,     // a test's store.fun stand-in: (url) => body
   gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
-  gtCalls: [],
+  gtCalls: [], gtKeys: [],
   rpcCalls: [], jupCalls: [], meCalls: []
 };
 
@@ -169,8 +169,9 @@ globalThis.fetch = async (url, init) => {
     if (out === null || out === undefined) return new Response('', { status: 503 });
     return new Response(JSON.stringify(out), { status: 200 });
   }
-  if (u.startsWith('https://api.geckoterminal.com/')) {
+  if (u.startsWith('https://api.geckoterminal.com/') || u.startsWith('https://api.coingecko.com/api/v3/onchain/')) {
     chain.gtCalls.push(u);
+    chain.gtKeys.push(((init && init.headers) || {})['x-cg-demo-api-key'] || null);
     const out = chain.gt ? chain.gt(new URL(u)) : null;
     if (out instanceof Response) return out;
     if (out === null || out === undefined) return new Response('', { status: 503 });
