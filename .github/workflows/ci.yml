@@ -205,6 +205,12 @@ jobs:
         working-directory: worker
         run: node test/swap-api.test.mjs
 
+      # GeckoTerminal snapshots: the cron fetches, page views read, the
+      # trending filter drops thin pools, and live calls stay under budget.
+      - name: Market data
+        working-directory: worker
+        run: node test/market.test.mjs
+
       # Traits, rarity ranking and the sales feed the Moon Rangers page reads.
       - name: Collection API
         working-directory: worker

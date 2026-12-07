@@ -76,6 +76,8 @@ export const chain = {
   reflectCalls: [],
   me: null,        // a test's Magic Eden stand-in: (url) => body
   store: null,     // a test's store.fun stand-in: (url) => body
+  gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
+  gtCalls: [],
   rpcCalls: [], jupCalls: [], meCalls: []
 };
 
@@ -163,6 +165,13 @@ globalThis.fetch = async (url, init) => {
       body: init && init.body ? JSON.parse(init.body) : null
     });
     const out = chain.reflect ? chain.reflect(new URL(u), init) : null;
+    if (out instanceof Response) return out;
+    if (out === null || out === undefined) return new Response('', { status: 503 });
+    return new Response(JSON.stringify(out), { status: 200 });
+  }
+  if (u.startsWith('https://api.geckoterminal.com/')) {
+    chain.gtCalls.push(u);
+    const out = chain.gt ? chain.gt(new URL(u)) : null;
     if (out instanceof Response) return out;
     if (out === null || out === undefined) return new Response('', { status: 503 });
     return new Response(JSON.stringify(out), { status: 200 });

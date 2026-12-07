@@ -49,6 +49,12 @@ var BOARD_OPENS_AT = 2;
 // is exactly how the collection quietly failed to load for anyone following
 // a link straight to #moon.
 const POINTS_API = 'https://solquicks-points.solquicks-45c.workers.dev';
+// Market strip and trending list (see "market strip and trending"). Up here
+// because switchTab restores the Swap tab near the top of this script, and a
+// var read before its line runs is undefined.
+var marketWindow = '24h';
+var marketSeq = 0;
+var MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 // ── PARTICLES ──
 (function() {
@@ -3573,6 +3579,7 @@ function fmtUsd(n) {
 }
 
 async function loadSwap() {
+  loadMarket();
   if (swapTokens) { loadSwapHistory(); loadSwapLeaderboard(); return; }
   try {
     const res = await fetch(POINTS_API + '/api/swap/tokens');
@@ -4121,6 +4128,117 @@ async function loadTokenPanel() {
       '</div>';
     box.hidden = false;
   } catch (e) { if (seq === swapTokenSeq) box.hidden = true; }
+}
+
+// ── market strip and trending ──
+// Both read GeckoTerminal snapshots the Worker takes every half hour, so a
+// page view never calls GeckoTerminal itself. Tapping a token makes it the one
+// being bought; tokens from outside the popular list come with Jupiter's
+// warnings, exactly as if they had been searched for.
+// marketWindow, marketSeq and MINT_RE live at the top of the file: restoring
+// the Swap tab runs loadSwap() long before this point is reached.
+
+function fmtMarketPrice(n) {
+  if (!(n > 0)) return '–';
+  return '$' + Number(n).toLocaleString(undefined, n >= 1
+    ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+    : { maximumSignificantDigits: 3 });
+}
+function fmtMarketChange(n) {
+  if (n === null || n === undefined || !isFinite(n)) return '';
+  return '<span class="' + (n >= 0 ? 'sw-up' : 'sw-down') + '">' + (n >= 0 ? '+' : '') +
+    Number(n).toFixed(Math.abs(n) >= 100 ? 0 : 2) + '%</span>';
+}
+function fmtMarketAge(ms) {
+  const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return mins + ' min ago';
+  const hours = Math.round(mins / 60);
+  return hours < 48 ? hours + 'h ago' : Math.round(hours / 24) + ' days ago';
+}
+
+function loadMarket() { loadMarketStrip(); loadTrending(); }
+
+async function loadMarketStrip() {
+  const box = document.getElementById('mk-strip');
+  if (!box) return;
+  try {
+    const d = await (await fetch(POINTS_API + '/api/market/tokens')).json();
+    const list = (d.tokens || []).filter(function (t) { return MINT_RE.test(t.mint); });
+    if (!list.length) { box.hidden = true; return; }
+    box.innerHTML = list.map(function (t) {
+      return '<button class="mk-chip" type="button" data-mint="' + t.mint + '" onclick="marketPick(this.dataset.mint)"' +
+        ' title="' + escapeHtml('Buy ' + t.name) + '">' +
+        '<span class="mk-sym">' + escapeHtml(t.symbol) + fmtMarketChange(t.change24h) + '</span>' +
+        '<span class="mk-p">' + fmtMarketPrice(t.price) + '</span>' +
+        '<span class="mk-v">24h vol ' + fmtCompactUsd(t.volume24h) + '</span></button>';
+    }).join('');
+    box.hidden = false;
+  } catch (e) { box.hidden = true; }
+}
+
+async function loadTrending() {
+  const box = document.getElementById('mk-trend');
+  const list = document.getElementById('mk-trend-list');
+  if (!box || !list) return;
+  const seq = ++marketSeq;
+  document.querySelectorAll('.mk-win button').forEach(function (b) {
+    b.classList.toggle('on', b.dataset.win === marketWindow);
+  });
+  try {
+    const d = await (await fetch(POINTS_API + '/api/market/trending?window=' + marketWindow)).json();
+    if (seq !== marketSeq) return;
+    if (!Array.isArray(d.pools)) { box.hidden = true; return; }
+    const pools = d.pools.filter(function (p) { return MINT_RE.test(p.mint); });
+    list.innerHTML = !pools.length
+      ? '<div class="sw-hmeta mk-empty">Nothing is trending with enough liquidity right now.</div>'
+      : pools.map(function (p) {
+        const isNew = p.createdAt && Date.now() - p.createdAt < 48 * 3600000;
+        const icon = p.icon
+          ? '<img class="mk-icon" src="' + escapeHtml(p.icon) + '" alt="" loading="lazy" referrerpolicy="no-referrer">'
+          : '<span class="mk-icon mk-icon-blank">' + escapeHtml((p.symbol || '?').slice(0, 1)) + '</span>';
+        return '<div class="sw-hrow mk-row">' +
+          '<div class="mk-left">' + icon + '<div>' +
+          '<div class="sw-hpair">' + escapeHtml(p.symbol) +
+          (isNew ? '<span class="mk-new" title="Pool opened ' + escapeHtml(fmtMarketAge(p.createdAt)) + '">New</span>' : '') + '</div>' +
+          '<div class="sw-hmeta">Liq ' + fmtCompactUsd(p.liquidity) + ' · Vol ' + fmtCompactUsd(p.volume) + '</div>' +
+          '</div></div>' +
+          '<div class="sw-hright">' + fmtMarketPrice(p.price) + fmtMarketChange(p.change) +
+          '<button class="sw-inline mk-buy" type="button" data-mint="' + p.mint + '" onclick="marketPick(this.dataset.mint)">Swap</button>' +
+          '</div></div>';
+      }).join('');
+    document.getElementById('mk-trend-at').textContent = d.at ? 'Updated ' + fmtMarketAge(d.at) + '.' : '';
+    box.hidden = false;
+  } catch (e) { if (seq === marketSeq) box.hidden = true; }
+}
+
+function setTrendWindow(w) {
+  marketWindow = w;
+  loadTrending();
+}
+
+/// Makes the tapped token the one being bought and scrolls back to the swap.
+async function marketPick(mint) {
+  if (!MINT_RE.test(mint) || !swapPair.in || !swapPair.out) return;
+  const msg = document.getElementById('sw-msg');
+  let t = null;
+  try { t = await swapLinkToken(mint); } catch (e) { /* handled below */ }
+  if (!t) {
+    msg.className = 'sw-msg';
+    msg.textContent = 'Jupiter has no route for that token yet.';
+    return;
+  }
+  if (swapPair.out.mint !== t.mint) {
+    // picking the token being sold just turns the pair around
+    if (swapPair.in.mint === t.mint) swapPair.in = swapPair.out;
+    swapPair.out = t;
+    paintPair();
+    refreshSwapBalance();
+    refreshSwapPrices();
+    quoteSwap();
+  }
+  const card = document.querySelector('#panel-swap .sw-card');
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function tokenBy(mint) {
@@ -7925,6 +8043,8 @@ export {
   cartDrop,
   cartPay,
   chooseToken,
+  marketPick,
+  setTrendWindow,
   clShow,
   claimDaily,
   claimGamePoints,
