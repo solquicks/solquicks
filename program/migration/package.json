@@ -11,7 +11,7 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@ardrive/turbo-sdk": "^1.43.0",
+    "@ardrive/turbo-sdk": "^2.2.0",
     "@solana/web3.js": "^1.98.0",
     "bs58": "^6.0.0",
     "tweetnacl": "^1.0.3"
