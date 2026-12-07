@@ -359,3 +359,7 @@ CREATE TABLE IF NOT EXISTS game_pending_points (
   UNIQUE (wallet, source, source_id));
 CREATE INDEX IF NOT EXISTS game_pending_points_status ON game_pending_points(status, claimed_at);
 CREATE INDEX IF NOT EXISTS game_pending_points_wallet ON game_pending_points(wallet, status);
+
+-- GeckoTerminal snapshots for the Swap tab: 'tokens' (popular-token prices)
+-- and 'trending:1h' / 'trending:6h' / 'trending:24h'. Written by the cron.
+CREATE TABLE IF NOT EXISTS market_cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);

@@ -685,6 +685,7 @@
       <div class="bk-intro">
         <div class="bk-lead">Swap</div>
       </div>
+      <div class="mk-strip" id="mk-strip" hidden aria-label="Popular token prices, tap one to buy it"></div>
       <div class="sw-card" style="position:relative">
         <div class="sw-picker" id="sw-picker" hidden>
           <div class="sw-picker-top">
@@ -763,6 +764,21 @@
         </div>
         <p class="sw-foot">Routed by <b>Jupiter</b> across every Solana DEX, with <b>Titan</b>
           routing to come. Non-custodial — the swap happens in your own wallet.</p>
+      </div>
+
+      <div class="sw-history mk-trend" id="mk-trend" hidden>
+        <div class="mk-trend-top">
+          <div class="sw-history-title">Trending on Solana</div>
+          <span class="sw-slip mk-win">
+            <button type="button" data-win="1h" onclick="setTrendWindow('1h')">1h</button>
+            <button type="button" data-win="6h" onclick="setTrendWindow('6h')">6h</button>
+            <button type="button" data-win="24h" onclick="setTrendWindow('24h')">24h</button>
+          </span>
+        </div>
+        <div id="mk-trend-list"></div>
+        <p class="mk-note"><b>Trending means heavily traded, not safe.</b> Most of these tokens are new, and many
+          go to zero. Pools with under $50k of liquidity are hidden. <span id="mk-trend-at"></span>
+          Data from GeckoTerminal.</p>
       </div>
 
       <div class="sw-history" id="sw-history" hidden>

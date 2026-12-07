@@ -47,6 +47,8 @@ Object.assign(window, {
   cfPick: api.cfPick,
   cfSetWager: api.cfSetWager,
   chooseToken: api.chooseToken,
+  marketPick: api.marketPick,
+  setTrendWindow: api.setTrendWindow,
   clShow: api.clShow,
   claimDaily: api.claimDaily,
   claimGamePoints: api.claimGamePoints,
