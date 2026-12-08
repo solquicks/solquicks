@@ -19,8 +19,11 @@ cd "$WORK"
 npm init -y >/dev/null
 npm install --silent "@privy-io/js-sdk-core@$VERSION" esbuild
 
+# Every SDK.x that js/app.js and launch.html call must be exported here. The
+# browser tests stub the SDK, so a missing export only shows up live: it broke
+# email and phone sign-in until 2026-12-07. test/privy-bundle.test.mjs checks it.
 cat > entry.mjs <<'JS'
-export {default as Privy, LocalStorage, getUserEmbeddedSolanaWallet} from '@privy-io/js-sdk-core';
+export {default as Privy, LocalStorage, getUserEmbeddedSolanaWallet, getEntropyDetailsFromUser} from '@privy-io/js-sdk-core';
 JS
 
 npx esbuild entry.mjs \
