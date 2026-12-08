@@ -3372,11 +3372,41 @@ async function awardCleanupPoints(signature, msg) {
   } catch (e) { /* the close succeeded; points are a bonus */ }
 }
 
+/// Wallets do not all throw Errors. Some throw a plain object such as
+/// `{code: -32603, data: {...}}` with no `message`, which String() turns into
+/// "[object Object]" — two failed swaps on 2026-12-08 were logged as exactly
+/// that, and the cause was lost. This keeps the code, the name and any nested
+/// error, and falls back to the object itself.
+function errorText(e, depth) {
+  if (e == null) return '';
+  if (typeof e !== 'object') return String(e);
+  depth = depth || 0;
+  const parts = [];
+  if (typeof e.name === 'string' && e.name && e.name !== 'Error') parts.push(e.name);
+  if (e.code != null && typeof e.code !== 'object') parts.push('code ' + e.code);
+  const msg = typeof e.message === 'string' ? e.message : '';
+  if (msg) parts.push(msg);
+  const inner = e.error || e.cause || e.data;
+  if (inner && inner !== e && depth < 3) {
+    const t = errorText(inner, depth + 1);
+    if (t && t !== msg) parts.push(t);
+  }
+  if (!msg && !inner) {
+    let json = '';
+    try { json = JSON.stringify(e); } catch (err) { /* circular or BigInt */ }
+    if (!json || json === '{}') {
+      try { json = JSON.stringify(e, Object.getOwnPropertyNames(e)); } catch (err) { json = ''; }
+    }
+    if (json && json !== '{}') parts.push(json.slice(0, 200));
+  }
+  return parts.join(': ') || Object.prototype.toString.call(e);
+}
+
 /// A cleanup that fails in someone's wallet cannot be reproduced from here, so
 /// the error and where it was thrown are logged. "Buffer is not defined" had
 /// to be chased blind; the stack would have named the file at once.
 function reportCleanupFailure(e) {
-  const m = String((e && e.message) || e || '');
+  const m = errorText(e);
   if (/reject|denied|cancell?ed/i.test(m)) return;
   const at = String((e && e.stack) || '').split('\n').slice(1, 3).map(function (l) { return l.trim(); }).join(' < ');
   try {
@@ -5067,14 +5097,15 @@ async function swapFeeInstructions(feeTransfer) {
 /// Silent failures cannot be fixed. Cancellations are not failures, so they
 /// are not reported.
 function reportSwapFailure(e) {
-  const m = String((e && e.message) || e || '');
+  const m = errorText(e);
   if (/reject|denied|cancell?ed/i.test(m)) return;
+  const at = String((e && e.stack) || '').split('\n').slice(1, 3).map(function (l) { return l.trim(); }).join(' < ');
   try {
     fetch(POINTS_API + '/api/swap/failed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        message: m.slice(0, 300),
+        message: (m + (at ? ' @ ' + at : '')).slice(0, 300),
         inMint: swapPair.in && swapPair.in.mint,
         outMint: swapPair.out && swapPair.out.mint,
         wallet: Wallet.pubkey || null
@@ -5333,7 +5364,7 @@ async function sendProtectedSwap(base64, lastValidBlockHeight, extras, step) {
 const SLIPPAGE_STEPS = [50, 100, 300];
 
 function offerSlippageFix(e) {
-  const m = String((e && e.message) || e || '');
+  const m = errorText(e);
   if (!/0x1771|slippage|SlippageToleranceExceeded/i.test(m)) return;
   const current = swapSlippage === 'auto' ? (swapQuote && swapQuote.slippageBps) || 50 : swapSlippage;
   const next = SLIPPAGE_STEPS.find(function (bps) { return bps > current; });
@@ -5354,7 +5385,7 @@ function offerSlippageFix(e) {
 }
 
 function friendlySwapError(e) {
-  const m = String((e && e.message) || e || '');
+  const m = errorText(e);
   if (/reject|denied|cancell?ed/i.test(m)) return 'You cancelled that in your wallet — nothing was swapped.';
   if (/0x1771|slippage|SlippageToleranceExceeded/i.test(m)) {
     return 'The price moved more than your slippage allowed, so the swap was cancelled to protect you. ' +
@@ -6296,7 +6327,7 @@ async function submitBooking(toBasket) {
 }
 
 function friendlyTxError(e) {
-  const m = String((e && e.message) || e || '');
+  const m = errorText(e);
   if (/reject|denied|cancell?ed|User rejected/i.test(m)) return 'You cancelled that in your wallet — nothing was charged.';
   if (/insufficient|0x1\b/i.test(m)) return 'Not enough SOL in that wallet to cover the booking plus network fees.';
   if (/blockhash|expired|timed out|timeout/i.test(m)) return 'That took too long and the transaction expired. Nothing was charged — try again.';
@@ -8063,6 +8094,8 @@ export {
   defi,
   doDefi,
   doSwap,
+  errorText,
+  friendlySwapError,
   findBooking,
   findBundle,
   flipSwap,
