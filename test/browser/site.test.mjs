@@ -1641,6 +1641,27 @@ try {
   ok('Auto slippage shows the value the server picked', /Auto · 0\.5%/.test(await page.textContent('#sw-slip-auto')));
   ok('the swap button is ready', /Swap SOL for USDC/.test(await page.textContent('#sw-go')));
   // Scoped: the same small-print style is used on the store panel too.
+  // A wallet that throws a plain object used to be logged as "[object Object]".
+  const errs = await page.evaluate(() => {
+    const circ = { code: 7 }; circ.self = circ;
+    return {
+      plain: errorText({ code: -32603, data: { message: 'Transaction simulation failed' } }),
+      bare: errorText({ reason: 'blockhash not found' }),
+      err: errorText(new Error('boom')),
+      str: errorText('nope'),
+      circ: errorText(circ),
+      none: errorText(null),
+      friendly: friendlySwapError({ code: 4001, message: 'User rejected the request.' })
+    };
+  });
+  ok('a plain-object wallet error keeps its code and nested message',
+    /code -32603/.test(errs.plain) && /simulation failed/.test(errs.plain), errs.plain);
+  ok('an object with no message is shown as itself', /blockhash not found/.test(errs.bare), errs.bare);
+  eq('an ordinary Error is just its message', errs.err, 'boom');
+  eq('a string stays a string', errs.str, 'nope');
+  ok('a circular object does not throw', /code 7/.test(errs.circ), errs.circ);
+  eq('nothing is empty', errs.none, '');
+  ok('and a rejection object still reads as cancelled', /cancelled/.test(errs.friendly), errs.friendly);
   ok('the swap names who routes it', /Jupiter/.test(await page.textContent('#panel-swap .sw-foot')));
   ok('and who is coming', /Titan/.test(await page.textContent('#panel-swap .sw-foot')));
 

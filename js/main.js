@@ -65,6 +65,8 @@ Object.assign(window, {
   defi: api.defi,
   doDefi: api.doDefi,
   doSwap: api.doSwap,
+  errorText: api.errorText,
+  friendlySwapError: api.friendlySwapError,
   findBooking: api.findBooking,
   findBundle: api.findBundle,
   flipSwap: api.flipSwap,
