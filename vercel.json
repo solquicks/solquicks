@@ -2,13 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "buildCommand": "next build",
-  "outputDirectory": "out",
-  "proxy": {
-    "entrypoint": "vercel-proxy.js",
-    "matcher": [
-      "/((?!_next/static|_next/image|favicon.ico|img/|icons/|css/|js/|vendor/|games/moon-rangers/assets/).*)"
-    ]
-  },
   "headers": [
     {
       "source": "/(.*)",

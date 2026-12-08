@@ -228,6 +228,11 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] `/img/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
 - [x] Rewrite `/c/:slug` → index
 - [x] Rewrite `/games/moon-rangers/(.*)` → `games/moon-rangers/index.html`
+- [ ] D3 DNA routing (main, #24/#26): runs on the live site as a Vercel `proxy`
+      (`vercel-proxy.js`, built from `d3-node-middleware.ts`). Vercel refuses `proxy`
+      in a Next.js project, and a static export (`output: 'export'`) has no middleware
+      of its own, so it is **off on this branch**. Decide before launch: drop static
+      export and port it to Next's `proxy.ts`, or run it some other way.
 - [ ] Page CSP (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
       style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:;
       connect-src 'self' https://solflare.com https://*.solflare.com https://api.mainnet-beta.solana.com https://api.devnet.solana.com
@@ -241,6 +246,11 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-08 — Merged main (39 commits). Vercel previews had never built: `outputDirectory: "out"`
+  made Vercel's Next.js builder look for `out/routes-manifest.json`; removed, Vercel handles the static
+  export itself. Main's `proxy` removed here too (see D3 DNA above); its bundle renamed from
+  `middleware.js` so Next does not claim it. Tests: site 735/735, CSP 51/51, launch 174/174.
 
 - 2026-10-17 — Step 2: foundation built (see table). Old site + launch tests unchanged (505/507, 170/170).
 
