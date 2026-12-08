@@ -167,6 +167,12 @@ jobs:
       - name: Every setting the Worker reads is declared
         run: node worker/test/env-check.mjs
 
+      # Session wallet only, server-side challenge values, and match reports
+      # that pay a wallet once. Not part of the original Worker job.
+      - name: Game routes
+        working-directory: worker
+        run: node test/game.test.mjs
+
       # Runs the shipped verifyInvoice against nine payment shapes: exact,
       # overpaid and short USDC, SOL, wrong wallet, nothing received, not yet on
       # chain, and a replayed signature. No network, no dependencies.
@@ -198,6 +204,12 @@ jobs:
       - name: Swap API
         working-directory: worker
         run: node test/swap-api.test.mjs
+
+      # GeckoTerminal snapshots: the cron fetches, page views read, the
+      # trending filter drops thin pools, and live calls stay under budget.
+      - name: Market data
+        working-directory: worker
+        run: node test/market.test.mjs
 
       # Traits, rarity ranking and the sales feed the Moon Rangers page reads.
       - name: Collection API
@@ -290,6 +302,11 @@ jobs:
           done
           [ "$fail" -eq 0 ] && echo "Every CDN script carries an integrity hash."
           exit $fail
+
+      # The browser tests use a fake Privy SDK, so this checks the real bundle
+      # exports every SDK.x the pages call. A missing one broke email sign-in.
+      - name: Privy bundle has what the pages call
+        run: node test/privy-bundle.test.mjs
 
       # These break on anyone else's machine, including a fresh clone.
       - name: No machine-specific paths

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { vercelHeaders } from './vercel-headers.mjs';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
@@ -50,15 +51,21 @@ const eq = (name, got, want) => ok(name, got === want, `got ${JSON.stringify(got
 const section = (s) => console.log('\n── ' + s + ' ──');
 
 // ── the site, served as files ────────────────────────────────────────────────
-const TYPES = { '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+// The clean URLs (/fees, /launch) are plain rewrites in vercel.json. They are
+// read from there rather than copied here, so the test serves exactly what
+// Vercel is told to serve.
+const VERCEL = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
+  .filter((r) => !/[:(]/.test(r.source)).map((r) => [r.source, r.destination]));
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   // /c/<slug> is a creator's site, which is index.html deciding it is theirs.
   // Vercel is configured to rewrite the same way.
   const creator = /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel);
-  const file = siteFile(rel === '/' || creator ? 'index.html' : rel);
+  const file = siteFile(rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
+  res.writeHead(200, { ...vercelHeaders(VERCEL, rel), 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -216,6 +223,12 @@ function workerAnswer(p, url, body) {
       treasury: '4vieeGHPYPG2MmyPRcYjdiDmmhN3ww7hsFNap8pVN3Ey',
       topTabs: ['swap', 'store', 'book'], moreTabs: ['cleanup']
     } } : { site: null };
+  }
+  if (p === '/api/game/pending' || p === '/api/game/pending/claim') {
+    const g = net.game || (net.game = { earned: 80, claimed: 0, approved: 50 });
+    if (p === '/api/game/pending/claim') { net.gameClaims = (net.gameClaims || 0) + 1; const n = g.earned ? 1 : 0; g.claimed += g.earned; g.earned = 0;
+      return { ok: true, claimed: n, items: [], totals: Object.assign({ rejected: 0 }, g), holderBoost: 1.25 }; }
+    return { items: [], totals: Object.assign({ rejected: 0 }, g), holderBoost: 1.25 };
   }
   if (p === '/api/invite') return inviteState();
   if (p === '/api/invite/bind') {
@@ -528,7 +541,7 @@ async function standIns(context) {
       // ends is what lets the signature the page actually sends be inspected,
       // rather than a signature the test made for itself.
       if (u.pathname === '/api/reflect/apy') {
-        if (net.reflectUnpublished) return json(route, { error: 'no rate published yet', published: false }, 503);
+        if (net.reflectUnpublished) return json(route, { apy: null, published: false });
         if (net.reflectMeasured) {
           return json(route, { apy: 7.4, at: new Date().toISOString(), measured: true,
             since: Date.now() - 3 * 86400000, readings: 144 });
@@ -558,6 +571,10 @@ async function standIns(context) {
         net.reflectBuilds.push({ path: u.pathname, body: b });
         return json(route, { transaction: net.reflectTx, wallet: b.wallet, amount: b.amount });
       }
+      if (u.pathname === '/api/logout') {
+        net.logouts = (net.logouts || []).concat([req.headers()['authorization'] || null]);
+        return json(route, { ok: true });
+      }
       if (u.pathname === '/api/nonce') {
         return json(route, { nonce: 'n-1', message: 'prove it' });
       }
@@ -586,6 +603,12 @@ async function standIns(context) {
             ? { error: 'too many quotes at once — trying again in a moment', retry: true }
             : { error: 'no route for that pair right now' })
         });
+      }
+      // What the worker now says to a hold with no session (security fix
+      // 2026-10-29): sign in first. The page has to say so and open the picker.
+      if (net.holdNeedsSignIn && /^\/api\/(booking|banner|bundle)\/hold$/.test(u.pathname)) {
+        net.signInAsks = (net.signInAsks || 0) + 1;
+        return json(route, { error: 'Connect your wallet first — it keeps this booking tied to you.', signIn: true }, 401);
       }
       if (u.pathname === '/api/swap/quote') {
         net.lastQuote = u.searchParams.get('in');
@@ -778,8 +801,7 @@ try {
   await page.goto(SITE, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
   eq('the tab title', await page.title(), '@solquicks | The Most Famous Fox');
-  eq('Calendly links to the booking page',
-    await page.locator('a.link-card', { hasText: 'Calendly' }).getAttribute('href'), 'https://calendly.com/solquicks/30min');
+  ok('Calendly is gone', !/calendly/i.test(await page.content()));
   ok('WhatsApp is gone', !/whatsapp/i.test(await page.content()));
 
   section('every tab opens');
@@ -1443,6 +1465,33 @@ try {
       await mc.locator('.bk-inc li', { hasText: 'up to 2 days' }).count(), 0);
   }
 
+  section('booking: a hold without a session asks you to connect, not a bare error');
+  {
+    await page.evaluate(() => { try { localStorage.removeItem('sq.book.cart'); } catch (e) {} });
+    await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
+    await page.waitForSelector('.bk-card', { timeout: 15000 });
+    await page.locator('.bk-card', { hasText: 'Hosted X Space' }).locator('button.bk-go').click();
+    await page.waitForSelector('.bk-slot', { timeout: 10000 });
+    await page.locator('.bk-slot').first().click();
+    await page.fill('#bk-name', 'Test Guest');
+    await page.fill('#bk-contact', '@guest');
+    const tokenWas = await page.evaluate(() => FoxPoints.token);
+    net.holdNeedsSignIn = true;
+    const before = net.signInAsks || 0;
+    await page.click('#bk-submit');
+    await page.waitForFunction(() => /Connect your wallet first/.test(document.getElementById('bk-msg').textContent), null, { timeout: 10000 });
+    net.holdNeedsSignIn = false;
+    eq('the worker was asked once', (net.signInAsks || 0) - before, 1);
+    const m = await page.textContent('#bk-msg');
+    ok('it says what to do next', /press the button again/i.test(m), m);
+    eq('and no payment screen opens', await page.evaluate(() => {
+      const f = document.querySelector('.bk-pay, #bk-pay'); return !!(f && f.offsetParent);
+    }), false);
+    ok('and the wallet picker opens', await page.evaluate(() => !!document.getElementById('wm-backdrop')));
+    // Put things back as they were for the sections after this one.
+    await page.evaluate((t) => { const w = document.getElementById('wm-backdrop'); if (w) w.remove(); FoxPoints.token = t; if (typeof backToRateCard === 'function') backToRateCard(); }, tokenWas);
+  }
+
   section('booking: a basket survives wandering off and coming back');
   {
     await page.evaluate(() => { try { localStorage.removeItem('sq.book.cart'); } catch (e) {} });
@@ -1599,6 +1648,27 @@ try {
   ok('Auto slippage shows the value the server picked', /Auto · 0\.5%/.test(await page.textContent('#sw-slip-auto')));
   ok('the swap button is ready', /Swap SOL for USDC/.test(await page.textContent('#sw-go')));
   // Scoped: the same small-print style is used on the store panel too.
+  // A wallet that throws a plain object used to be logged as "[object Object]".
+  const errs = await page.evaluate(() => {
+    const circ = { code: 7 }; circ.self = circ;
+    return {
+      plain: errorText({ code: -32603, data: { message: 'Transaction simulation failed' } }),
+      bare: errorText({ reason: 'blockhash not found' }),
+      err: errorText(new Error('boom')),
+      str: errorText('nope'),
+      circ: errorText(circ),
+      none: errorText(null),
+      friendly: friendlySwapError({ code: 4001, message: 'User rejected the request.' })
+    };
+  });
+  ok('a plain-object wallet error keeps its code and nested message',
+    /code -32603/.test(errs.plain) && /simulation failed/.test(errs.plain), errs.plain);
+  ok('an object with no message is shown as itself', /blockhash not found/.test(errs.bare), errs.bare);
+  eq('an ordinary Error is just its message', errs.err, 'boom');
+  eq('a string stays a string', errs.str, 'nope');
+  ok('a circular object does not throw', /code 7/.test(errs.circ), errs.circ);
+  eq('nothing is empty', errs.none, '');
+  ok('and a rejection object still reads as cancelled', /cancelled/.test(errs.friendly), errs.friendly);
   ok('the swap names who routes it', /Jupiter/.test(await page.textContent('#panel-swap .sw-foot')));
   ok('and who is coming', /Titan/.test(await page.textContent('#panel-swap .sw-foot')));
 
@@ -1742,6 +1812,65 @@ try {
     await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
   }
 
+  section('clean URLs: /fees and /launch, with the .html links forwarding to them');
+  {
+    const rw = VERCEL.rewrites || [];
+    for (const name of ['fees', 'launch']) {
+      ok('vercel.json rewrites /' + name + ' to /' + name + '.html',
+        rw.some((r) => r.source === '/' + name && r.destination === '/' + name + '.html'));
+      // The old address forwards to the clean one, so each page has one
+      // address. Redirects only apply to what was asked for, never to the
+      // rewrite's internal target, so this cannot loop.
+      ok('and forwards the old /' + name + '.html to /' + name + ' for good',
+        (VERCEL.redirects || []).some((r) => r.source === '/' + name + '.html' &&
+          r.destination === '/' + name && r.permanent === true));
+      for (const url of [name, name + '.html']) {
+        const res = await fetch(SITE + url);
+        const body = await res.text();
+        ok('/' + url + ' opens the page', res.status === 200 && /<title>/.test(body), 'status ' + res.status);
+      }
+    }
+    ok('vercel.json does not turn on cleanUrls site-wide', VERCEL.cleanUrls !== true);
+    const sitemap = fs.readFileSync(siteFile('sitemap.xml'), 'utf8');
+    ok('the sitemap lists the Launchpad by its clean URL', /<loc>https:\/\/solquicks\.com\/launch<\/loc>/.test(sitemap));
+    eq('and no .html address at all', (sitemap.match(/<loc>[^<]*\.html<\/loc>/g) || []).join(','), '');
+  }
+
+  section('games page: the line under the title');
+  {
+    // Read from the file rather than opened in a tab: this section only checks
+    // wording, and a page stuck waiting on its fonts must not abort the run.
+    const html = fs.readFileSync(siteFile('games/index.html'), 'utf8');
+    eq('it reads exactly as approved',
+      ((html.match(/<p class="page-sub">([^<]*)<\/p>/) || [])[1] || '').trim(), 'Play for free, earn Fox Points.');
+    ok('and the old wording is gone', !/Play free, earn/.test(html));
+    ok('and holders are not mentioned anywhere on it', !/holder/i.test(html));
+  }
+
+  section('games: the tab the FPS shipped into');
+  {
+    // Games was a coming-soon page until Moon Rangers went live. The test that
+    // still expected one did not merely fail — it ABORTED the run, so every
+    // section after it, the referral cards included, stopped being checked at
+    // all: 505 of about 680 assertions, for a week.
+    await page.evaluate(() => switchTab('games'));
+    const panel = page.locator('#panel-games');
+    eq('the games tab opens', await panel.count(), 1);
+    eq('it is not a coming-soon page any more', await page.locator('#panel-games .soon-lead').count(), 0);
+    ok('it links to the game', await panel.locator('a[href="/games/moon-rangers/"]').count() >= 1);
+    const text = (await panel.textContent()).replace(/\s+/g, ' ');
+    ok('and names it', /Moon Rangers/.test(text), text.slice(0, 90));
+    ok('and says it is live rather than coming', /Live/.test(text) && !/still open/.test(text), text.slice(0, 90));
+    eq('its menu note matches the games page',
+      await page.locator('.nav-item[data-tab="games"] .nav-item-note').first().textContent(),
+      'Play for free, earn Fox Points');
+
+    // Put the tab back: the swap sections that follow expect to find it open,
+    // and a section that wanders off breaks whatever runs next.
+    await page.evaluate(() => switchTab('swap'));
+    await page.waitForSelector('#panel-swap.active', { timeout: 10000 });
+  }
+
   section('swap: being busy does not become "No route"');
   {
     // The failure people were hitting: Jupiter throttles us, the worker said
@@ -1828,7 +1957,7 @@ try {
         out[src] = r.status;
       }
       return out;
-    }, manifest.body.icons.map((i) => i.src).concat(['icons/apple-touch-icon.png']));
+    }, manifest.body.icons.map((i) => i.src).concat(['/icons/apple-touch-icon.png']));
     ok('every icon it points at exists', Object.values(icons).every((c) => c === 200), JSON.stringify(icons));
   }
 
@@ -2290,9 +2419,14 @@ try {
       if (ext) await Wallet.connect(ext);
     });
     await page.waitForFunction(() => !!Wallet.pubkey, null, { timeout: 10000 });
-    await page.evaluate(() => Wallet.disconnect());
+    net.logouts = [];
+    await page.evaluate(() => { FoxPoints.token = 't-logout'; Wallet.disconnect(); });
     eq('asking to disconnect forgets it',
       await page.evaluate(() => localStorage.getItem('wallet_last')), null);
+    // Security fix 2026-10-29 (L6): the session is ended on the server too.
+    await page.waitForFunction(() => true);
+    for (let i = 0; i < 50 && !net.logouts.length; i++) await new Promise((r) => setTimeout(r, 100));
+    eq('and ends the session on the server, not just in this browser', net.logouts[0], 'Bearer t-logout');
 
     await page.evaluate(async () => {
       const ext = Wallet.discover().find((w) => w.kind === 'standard');
@@ -2771,7 +2905,7 @@ try {
     // Solana's top fifty. The page must show what is traded here first.
     const fees = await context.newPage();
     fees.on('pageerror', (e) => pageErrors.push('[fees] ' + e.message));
-    await fees.goto(SITE + 'fees.html', { waitUntil: 'domcontentloaded' });
+    await fees.goto(SITE + 'fees', { waitUntil: 'domcontentloaded' });
     await fees.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
 
     // Every mint is a real token mint; no fee account exists yet except USDC's.
@@ -2809,6 +2943,9 @@ try {
     eq('the tokens swapped here are ticked', tickedNow.join(','), 'BONK,WIF');
     ok('and nothing else is', ticks.every((t) => t.ticked === (t.symbol === 'BONK' || t.symbol === 'WIF')));
 
+    // The table is painted before the simulations finish, so the summary
+    // line is waited for rather than read the instant the table appears.
+    await fees.waitForFunction(() => /pay their rent back/.test(document.getElementById('log').textContent), null, { timeout: 20000 }).catch(() => {});
     const logged = await fees.textContent('#log');
     ok('the page names the ones that would pay their rent back', /BONK/.test(logged) && /pay their rent back/.test(logged), logged);
     ok('and no longer says a human has to be told about it', !/Tell Claude/.test(await fees.content()));
@@ -3001,6 +3138,24 @@ try {
       await page.evaluate(() => document.getElementById('iv-card').hidden), true);
   }
 
+  section('game points: claimed for review, not credited');
+  {
+    await page.evaluate(() => { FoxPoints.clearToken(); switchTab('leaderboard'); return loadGamePoints(); });
+    eq('signed out there is no game points card', await page.evaluate(() => document.getElementById('gp-card').hidden), true);
+    await page.evaluate(() => { FoxPoints.token = 'test-session'; return loadGamePoints(); });
+    await page.waitForSelector('#gp-card', { state: 'visible', timeout: 10000 });
+    const lead = await page.textContent('#gp-lead');
+    ok('it says how much is ready to claim', /80/.test(lead) && /ready to claim/.test(lead), lead);
+    ok('and that holders get +25%', /\+25%/.test(lead), lead);
+    ok('the stats show what was already added', /50 added/.test(await page.textContent('#gp-stats')), await page.textContent('#gp-stats'));
+    await page.click('#gp-claim');
+    await page.waitForFunction(() => /in review/.test(document.getElementById('gp-msg').textContent), null, { timeout: 10000 });
+    ok('claiming says the points are in review', /approved/.test(await page.textContent('#gp-msg')));
+    ok('the stats move them to review', /80 in review/.test(await page.textContent('#gp-stats')), await page.textContent('#gp-stats'));
+    eq('and the claim button goes away', await page.evaluate(() => document.getElementById('gp-claim').hidden), true);
+    await page.evaluate(() => FoxPoints.clearToken());
+  }
+
   section('invite: arriving on somebody else\'s link');
   {
     // The whole point: the code arrives long before there is a wallet to tie
@@ -3071,9 +3226,6 @@ try {
       ['wishlist', 'Wishlist', /without a card/],
       ['mine', 'Mine Bitcoin', /no rig, no electricity bill/],
       ['travel', 'Travel', /Flights and stays/],
-      // Deliberately generic: there are too many projects worth building this
-      // with to name one before it is decided.
-      ['games', 'Games', /still open/],
       // Money and chance in the same sentence: whatever the machine ends up
       // being, the page must not imply the odds are a surprise.
       ['gacha', 'Gacha', /odds will be written down before anyone spends/]
@@ -3149,7 +3301,7 @@ try {
       ok(tab + ': ' + name + ' shows its mark', shown.there);
       ok(tab + ': and the file behind it really loads', shown.loaded, JSON.stringify(shown));
       ok(tab + ': served from our own repo, not somebody else\'s host',
-        /^img\/partners\//.test(shown.src || ''), shown.src);
+        /^\/img\/partners\//.test(shown.src || ''), shown.src);
       // The name is right beside it, so reading the logo out as well would say
       // everything twice.
       eq(tab + ': and is not read out twice to a screen reader', shown.alt, '');
@@ -3222,7 +3374,7 @@ try {
       eq('the one that does not route yet is marked', row[1].later, true);
       eq('and says so in words, not just in grey', (row[1].tag || '').trim(), 'Soon');
       ok('both marks load', row.every((m) => m.loaded), JSON.stringify(row));
-      ok('both from our own repo', row.every((m) => /^img\/partners\//.test(m.src || '')), JSON.stringify(row));
+      ok('both from our own repo', row.every((m) => /^\/img\/partners\//.test(m.src || '')), JSON.stringify(row));
       // The sentence underneath is what actually explains it, and it stays.
       const foot = (await page.textContent('#panel-swap .sw-foot')).replace(/\s+/g, ' ');
       ok('the line underneath still says it in full',
@@ -3257,11 +3409,6 @@ try {
     ok('a mark with no line yet still draws', /<img/.test(noLine), noLine);
     ok('and leaves no empty line behind it', !/<span>/.test(noLine), noLine);
 
-    // The two with nobody to name yet must not grow an empty credit box.
-    for (const tab of ['games']) {
-      await page.evaluate((t) => switchTab(t), tab);
-      eq(tab + ': has no partner line, having no partner', await page.locator('#panel-' + tab + ' .soon-with').count(), 0);
-    }
 
     // The badge is how anyone reaches the Launchpad, and it is on every page
     // of every site built from this template — which is the whole plan for
@@ -3342,8 +3489,57 @@ try {
     await page.waitForTimeout(300);
     eq('and on a desktop too', (await clears()).join(','), '');
 
+    // On a phone the corner sat over the link cards' arrows. Scrolling down
+    // through the cards, it steps aside; scrolling up brings it back.
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.evaluate(() => switchTab('links'));
+    await page.waitForTimeout(300);
+    const settle = () => page.evaluate(async () => {
+      for (let last = -1; last !== window.scrollY;) {
+        last = window.scrollY;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+    });
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await settle();
+    ok('at the top of a phone page the badge is there', !(await page.evaluate(() => document.body.classList.contains('corner-tucked'))));
+    for (const y of [200, 320, 440]) {
+      await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), y);
+      await settle();
+    }
+    const tucked = await page.evaluate(async () => {
+      await new Promise((r) => setTimeout(r, 350));
+      const b = document.getElementById('powered');
+      const r = b.getBoundingClientRect();
+      const arrows = [...document.querySelectorAll('.link-arrow')].filter((a) => {
+        const q = a.getBoundingClientRect();
+        return q.height && !(q.right < r.left || r.right < q.left || q.bottom < r.top || r.bottom < q.top);
+      }).length;
+      return { cls: document.body.classList.contains('corner-tucked'),
+               opacity: getComputedStyle(b).opacity, pe: getComputedStyle(b).pointerEvents,
+               blocking: arrows && getComputedStyle(b).opacity !== '0' };
+    });
+    ok('scrolling down on a phone, the corner steps aside', tucked.cls, JSON.stringify(tucked));
+    eq('so it is not drawn over the cards', tucked.opacity, '0');
+    eq('and taps go through to the card underneath', tucked.pe, 'none');
+    ok('no link arrow sits under a visible badge', !tucked.blocking, JSON.stringify(tucked));
+    await page.evaluate(() => window.scrollTo({ top: 300, behavior: 'instant' }));
+    await settle();
+    await page.waitForTimeout(350);
+    ok('scrolling back up brings it straight back', await page.evaluate(() =>
+      !document.body.classList.contains('corner-tucked') && getComputedStyle(document.getElementById('powered')).opacity === '1'));
+    ok('and it is still the way to the Launchpad', await badge.isVisible());
+    await page.setViewportSize({ width: 900, height: 700 });
+    await page.evaluate(() => window.scrollTo({ top: 600, behavior: 'instant' }));
+    await settle();
+    await page.evaluate(() => window.scrollTo({ top: 900, behavior: 'instant' }));
+    await settle();
+    ok('on a desktop the corner never tucks away', !(await page.evaluate(() => document.body.classList.contains('corner-tucked'))));
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await settle();
+
     // It has to go to the Launchpad from whatever page you were on.
-    eq('it points at the Launchpad', await page.locator('#powered').getAttribute('href'), 'launch.html');
+    eq('it points at the Launchpad, by its clean URL', await page.locator('#powered').getAttribute('href'), '/launch');
 
     // A link straight to one of them has to work: these get shared before the
     // page behind them exists, which is rather the point of having them.
@@ -3535,8 +3731,54 @@ try {
     // Only the calls this page makes, not the ones the main site made earlier
     // in the run — those correctly carry no site at all.
     const fromHere = net.worker.length;
+    // Every request the page makes to this site, by path. /c/<slug> is a
+    // rewrite to index.html, so a relative asset path resolves under /c/ and
+    // gets the page back instead of the image, script or JSON it asked for.
+    const ownPaths = [];
+    const onRequest = (req) => {
+      const u = new URL(req.url());
+      if (u.origin + '/' === SITE) ownPaths.push(u.pathname);
+    };
+    page.on('request', onRequest);
     await page.goto(SITE + 'c/ripple', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.documentElement.dataset.creator === 'ripple', null, { timeout: 20000 });
+    await page.waitForLoadState('load');
+    // The ones only fetched later, on a click, are asked for here so they are
+    // in the list too.
+    await page.evaluate(async () => {
+      await Promise.allSettled([loadReferrals(), renderLeaderboard()]);
+    });
+    await page.waitForTimeout(300);
+    page.off('request', onRequest);
+    const underC = ownPaths.filter((p) => p.startsWith('/c/') && p !== '/c/ripple');
+    eq('nothing the creator page loads resolves under /c/', underC.join(', '), '');
+    ok('and it did load the site\'s own files', ['/css/site.css', '/js/main.js', '/avatar.png', '/referrals.json']
+      .every((p) => ownPaths.includes(p)), ownPaths.join(', '));
+
+    // Some paths are only used on a click (the sign-in script, the share
+    // card's avatar, partner marks), so the source is checked as well: no
+    // relative URL in the page, in its scripts, or in the logos the referral
+    // file hands to an <img>. Module imports ('./app.js') resolve against the
+    // script's own URL and are fine. A #hash is not a path.
+    const relative = /^(?![a-z][a-z0-9+.-]*:|\/|#|\.\/|$)/i;
+    const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    const attrs = [...html.matchAll(/\s(?:src|href|poster|action)="([^"]*)"/g)]
+      .map((m) => m[1]).filter((v) => relative.test(v) && !v.includes('${'));
+    eq('index.html has no relative src or href', attrs.join(', '), '');
+    const scripts = fs.readdirSync(path.join(ROOT, 'js')).filter((f) => f.endsWith('.js'));
+    const literals = [];
+    for (const f of scripts) {
+      const src = fs.readFileSync(path.join(ROOT, 'js', f), 'utf8');
+      for (const m of src.matchAll(/['"`]([a-z0-9_-]+(?:\/[\w.\/-]*)?\.(?:json|png|jpe?g|webp|gif|svg|html|webmanifest|js|css))(?:[?#][^'"`]*)?['"`]/gi)) {
+        // A download's file name, not a URL.
+        if (m[1] === 'solquicks-swap.png') continue;
+        literals.push(f + ': ' + m[1]);
+      }
+    }
+    eq('the scripts name no file by a relative path', literals.join(', '), '');
+    const logos = JSON.parse(fs.readFileSync(siteFile('referrals.json'), 'utf8')).items
+      .map((r) => r.logo).filter((l) => l && relative.test(l));
+    eq('referrals.json gives no relative logo', logos.join(', '), '');
 
     eq('the page is theirs', await page.title(), 'Ripple | @ripple');
     eq('their handle is at the top', (await page.textContent('#site-handle')).trim(), '@ripple');
@@ -3602,8 +3844,26 @@ try {
     await page.goto(SITE + 'c/nobody', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => /No site at this address/.test(document.body.textContent), null, { timeout: 20000 });
     ok('an unclaimed address says so rather than showing mine', true);
-    ok('and points them at the Launchpad',
-      /launch\.html/.test(await page.evaluate(() => document.body.innerHTML)));
+    ok('and points them at the Launchpad, by its clean URL',
+      /\/launch"/.test(await page.evaluate(() => document.body.innerHTML)));
+    eq('its tab says there is nothing here, not my name',
+      await page.evaluate(() => document.title), 'No site at this address | solquicks.com');
+    ok('its description is not mine either',
+      /not been claimed/.test(await page.evaluate(() => document.querySelector('meta[name="description"]').content)));
+    eq('and search engines are asked not to index it',
+      await page.evaluate(() => document.querySelector('meta[name="robots"]').content), 'noindex');
+    const nsLink = await page.evaluate(() => {
+      const a = document.querySelector('#no-site a');
+      const cs = getComputedStyle(a);
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--orange-deep)';
+      document.body.appendChild(probe);
+      const want = getComputedStyle(probe).color;
+      probe.remove();
+      return { color: cs.color, want, deco: cs.textDecorationLine };
+    });
+    eq('the Launchpad link wears the site link colour', nsLink.color, nsLink.want);
+    eq('without the browser default underline', nsLink.deco, 'none');
 
     await page.goto(SITE, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });

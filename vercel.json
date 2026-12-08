@@ -3,6 +3,12 @@
   "framework": "nextjs",
   "buildCommand": "next build",
   "outputDirectory": "out",
+  "proxy": {
+    "entrypoint": "vercel-proxy.js",
+    "matcher": [
+      "/((?!_next/static|_next/image|favicon.ico|img/|icons/|css/|js/|vendor/|games/moon-rangers/assets/).*)"
+    ]
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -10,10 +16,6 @@
         {
           "key": "X-Frame-Options",
           "value": "DENY"
-        },
-        {
-          "key": "Content-Security-Policy",
-          "value": "frame-ancestors 'none'"
         },
         {
           "key": "X-Content-Type-Options",
@@ -34,11 +36,38 @@
       ]
     },
     {
+      "source": "/((?!games/).*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://solquicks-points.solquicks-45c.workers.dev https://solquicks-rpc-proxy.solquicks-45c.workers.dev https://sender.helius-rpc.com https://api.mainnet-beta.solana.com https://api.devnet.solana.com https://solflare.com https://*.solflare.com https://auth.privy.io; frame-src https://auth.privy.io; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
+      "source": "/games/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-vdFNI8/aSnnIVhqVVMLhy3pJn4xEMBOV1z6N3rBJfIQ='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' data: blob: https://solquicks-points.solquicks-45c.workers.dev; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        }
+      ]
+    },
+    {
       "source": "/img/(.*)",
       "headers": [
         {
           "key": "Cache-Control",
           "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/games/moon-rangers/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
         }
       ]
     }
@@ -49,8 +78,29 @@
       "destination": "/index.html"
     },
     {
-      "source": "/games/moon-rangers/(.*)",
-      "destination": "/games/moon-rangers/index.html"
+      "source": "/fees",
+      "destination": "/fees.html"
+    },
+    {
+      "source": "/launch",
+      "destination": "/launch.html"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/c/:slug/",
+      "destination": "/c/:slug",
+      "permanent": true
+    },
+    {
+      "source": "/fees.html",
+      "destination": "/fees",
+      "permanent": true
+    },
+    {
+      "source": "/launch.html",
+      "destination": "/launch",
+      "permanent": true
     }
   ]
 }

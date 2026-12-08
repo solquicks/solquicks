@@ -1,3 +1,7 @@
+-- SUPERSEDED — do not apply. No worker route reads any table defined here; the
+-- game schema is in worker/schema.sql and migrations/004-game-tables.sql.
+-- Kept for reference only.
+--
 -- Moon Rangers FPS — additive DB migrations v2
 -- Apply to production with: npx wrangler d1 execute solquicks-points --file=worker/src/game/schema_v2.sql
 -- ADDITIVE ONLY: no DROP, ALTER COLUMN, or RENAME — only ADD COLUMN and CREATE TABLE IF NOT EXISTS.
@@ -27,6 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_game_matches_creator ON game_matches(creator_id, 
 
 -- ── Match players ────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS game_match_players (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   match_id   TEXT NOT NULL,
   wallet     TEXT,
   role       TEXT,
@@ -35,11 +40,11 @@ CREATE TABLE IF NOT EXISTS game_match_players (
   deaths     INTEGER NOT NULL DEFAULT 0,
   assists    INTEGER NOT NULL DEFAULT 0,
   points_earned INTEGER NOT NULL DEFAULT 0,
-  creator_id TEXT NOT NULL DEFAULT 'solquicks',
-  PRIMARY KEY (match_id, COALESCE(wallet, rowid))
+  creator_id TEXT NOT NULL DEFAULT 'solquicks'
 );
 CREATE INDEX IF NOT EXISTS idx_gmp_wallet    ON game_match_players(wallet);
 CREATE INDEX IF NOT EXISTS idx_gmp_creator   ON game_match_players(creator_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_gmp_match_wallet ON game_match_players(match_id, wallet) WHERE wallet IS NOT NULL;
 
 -- ── In-game purchases ────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS game_purchases (
