@@ -303,6 +303,11 @@ jobs:
           [ "$fail" -eq 0 ] && echo "Every CDN script carries an integrity hash."
           exit $fail
 
+      # The browser tests use a fake Privy SDK, so this checks the real bundle
+      # exports every SDK.x the pages call. A missing one broke email sign-in.
+      - name: Privy bundle has what the pages call
+        run: node test/privy-bundle.test.mjs
+
       # These break on anyone else's machine, including a fresh clone.
       - name: No machine-specific paths
         run: |
