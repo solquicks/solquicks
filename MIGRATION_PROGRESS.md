@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–11 done (2026-12-09; money/NFT transactions of F6, F9, F10, F11 awaiting review); next: Feature 12 (Reflect savings) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–12 done (2026-12-09; money/NFT transactions of F6, F9–F12 awaiting review); next: Feature 13 (Jupiter swap) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -245,6 +245,10 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 ### Feature 12 — USDC savings (Reflect) — **moves funds**
 - [ ] Deposit / Withdraw toggle, amount, `/api/reflect/apy`, `/api/reflect/quote`, `/api/reflect/deposit`, `/api/reflect/withdraw`,
       `/api/reflect/record`, `/api/reflect/history?wallet=`; tx via `sendBuiltTransaction`; "Your savings" history
+      — **built (`src/components/Savings.tsx`, `sendBuiltTransaction` in `src/lib/send.ts`); the Worker-built deposit and withdraw
+      transactions reach the wallet byte for byte as on the old page, with the same quoted floor (`minReceived`). Awaiting your review.**
+- Proof: `test/browser/next-feature12.test.mjs` (58 checks: four rate states, typing rules, chips, every button reason, quote failure,
+  build refused, deposit → receipt → withdraw, history, position and earnings).
 
 ### Feature 13 — Swap (Jupiter) — **moves funds**
 - [ ] Token pickers (`/api/swap/tokens`, `/api/swap/search?q=`, `/api/swap/token?mint=`, `/api/swap/prices?ids=`, `/api/swap/holdings?wallet=`)
@@ -303,6 +307,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 12: Savings (Reflect). Test 58/58; deposit and withdraw transactions match. Left unticked for review.
 
 - 2026-12-09 — Feature 11: wallet cleanup. Test 67/67; close, unwrap and burn transactions match byte for byte. Left unticked for review.
 

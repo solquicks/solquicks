@@ -154,3 +154,45 @@ export async function usdcTransferIx(to: string, units: number | bigint, referen
 export async function sendUsdc(to: string, units: number | bigint, reference?: string): Promise<string> {
   return sendInstructions([await usdcTransferIx(to, units, reference)]);
 }
+
+/**
+ * Signs and sends a transaction somebody else built (Reflect), unchanged, with
+ * whatever wallet is connected. Unlike sendVersionedTx it does not wait for
+ * confirmation, as on the old page.
+ */
+export async function sendBuiltTransaction(base64: string): Promise<string> {
+  const provider = getState().wallet.active;
+  if (!provider) throw new Error('Connect a wallet first.');
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const tx = VersionedTransaction.deserialize(bytes);
+  const connection = rpc();
+  if (provider.kind === 'privy') {
+    const out = await privyProvider.request({ method: 'signAndSendTransaction', params: { transaction: tx, connection } });
+    return signatureOf(out.signature);
+  }
+  if (provider.kind === 'injected' && provider.w.signAndSendTransaction) {
+    const res = await provider.w.signAndSendTransaction(tx);
+    return signatureOf(res.signature || res);
+  }
+  if (provider.kind === 'injected' && provider.w.signTransaction) {
+    const signed = await provider.w.signTransaction(tx);
+    return await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
+  }
+  if (provider.kind === 'standard') {
+    const feat = provider.w.features['solana:signAndSendTransaction'];
+    if (!feat) throw new Error('This wallet cannot send transactions.');
+    const out = await feat.signAndSendTransaction({ account: walletAccount(provider), chain: 'solana:mainnet', transaction: tx.serialize() });
+    return signatureOf(out[0].signature);
+  }
+  throw new Error('This wallet cannot send transactions.');
+}
+
+/** A wallet's balance of one mint (SOL for the wrapped-SOL mint), as the old page read it. */
+export async function tokenBalance(owner: string, mint: string): Promise<number> {
+  const conn = rpc();
+  if (mint === 'So11111111111111111111111111111111111111112') return (await conn.getBalance(new PublicKey(owner))) / 1e9;
+  const res = await conn.getParsedTokenAccountsByOwner(new PublicKey(owner), { mint: new PublicKey(mint) });
+  let total = 0;
+  for (const a of res.value) total += Number(a.account.data.parsed.info.tokenAmount.uiAmount || 0);
+  return total;
+}
