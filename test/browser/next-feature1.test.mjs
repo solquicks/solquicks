@@ -1,0 +1,175 @@
+// Feature 1 (Contact tab + sponsored slot) on the Next.js build (out/), served as Vercel will serve it.
+// The Worker is stubbed; nothing leaves the machine.
+//
+//   npm run build && node test/browser/next-contact.test.mjs
+
+import { chromium } from 'playwright';
+import { createServer } from '../../tools/serve-out.mjs';
+
+let passed = 0;
+let failed = 0;
+function ok(name, cond, detail) {
+  if (cond) { passed++; console.log('  ✓ ' + name); return; }
+  failed++;
+  console.log('  ✗ ' + name + (detail !== undefined ? ' — got ' + JSON.stringify(detail) : ''));
+}
+const eq = (name, got, want) => ok(name, got === want, got);
+
+const RIPPLE = {
+  slug: 'ripple', name: 'Ripple', handle: '@ripple', tagline: 'Making waves',
+  avatar: 'https://img.test/ripple.png',
+  socials: [
+    { id: 'x', name: 'X (Twitter)', label: '@ripple', href: 'https://x.com/ripple' },
+    { id: 'email', name: 'Email', label: 'hi@ripple.io', href: 'mailto:hi@ripple.io' },
+    // Never stored by the Worker, but if it ever were, it must not become a link.
+    { id: 'bad', name: 'Bad', label: 'x', href: 'javascript:alert(1)' },
+  ],
+  topTabs: ['swap', 'store', 'book'], moreTabs: ['cleanup'],
+};
+const EMPTY = { ...RIPPLE, slug: 'quiet', name: 'Quiet', tagline: 'Nothing yet', socials: [] };
+
+const server = createServer().listen(0);
+await new Promise((r) => server.once('listening', r));
+const base = 'http://localhost:' + server.address().port;
+const browser = await chromium.launch();
+
+async function open(path, { live = null, override = null } = {}) {
+  const page = await browser.newPage();
+  const errors = [];
+  const events = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  if (override) {
+    await page.route('**/banner.json', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ active: override }) }));
+  }
+  await page.route(/workers\.dev/, (route) => {
+    const url = new URL(route.request().url());
+    let body = {};
+    if (url.pathname === '/api/banner/live') body = { slot: live };
+    if (url.pathname === '/api/banner/event') events.push(JSON.parse(route.request().postData() || '{}'));
+    if (url.pathname === '/api/site') {
+      const slug = url.searchParams.get('slug');
+      body = { site: slug === 'ripple' ? RIPPLE : slug === 'quiet' ? EMPTY : null };
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await page.goto(base + path);
+  return { page, errors, events };
+}
+
+const cards = (page) => page.$$eval('#panel-links .link-card', (els) => els.map((e) => ({
+  href: e.getAttribute('href'),
+  name: e.querySelector('.link-name').textContent.trim(),
+  label: e.querySelector('.link-handle').textContent.trim(),
+  target: e.getAttribute('target') || '',
+  rel: e.getAttribute('rel') || '',
+})));
+
+try {
+  console.log('main site');
+  {
+    const { page, errors } = await open('/');
+    await page.waitForSelector('#panel-links.active .link-card');
+    const mine = await cards(page);
+    eq('seven links, as before', mine.map((c) => c.name).join(','),
+      'X (Twitter),YouTube,TikTok,Twitch,Kick,Discord,GitHub');
+    eq('same addresses', mine.map((c) => c.href).join(' '),
+      'https://x.com/solquicks https://youtube.com/@solquicks https://tiktok.com/@solquicks https://twitch.tv/solquicks ' +
+      'https://kick.com/solquicks https://discord.gg/Zt7WDvcaxA https://github.com/solquicks');
+    ok('all open in a new tab without the referrer', mine.every((c) => c.target === '_blank' && /noopener/.test(c.rel) && /noreferrer/.test(c.rel)));
+    eq('section label', (await page.textContent('#panel-links .section-label')).trim(), 'Find me on');
+    ok('every link has its icon', (await page.locator('#panel-links .link-icon svg path').count()) === 7);
+    ok('my Telegram and Email are shown', await page.locator('#site-contact').isVisible());
+    eq('no page errors', errors.join(' | '), '');
+    await page.close();
+  }
+
+  console.log('creator site');
+  {
+    const { page, errors } = await open('/c/ripple');
+    await page.waitForFunction(() => document.querySelector('#site-handle')?.textContent.includes('ripple'));
+    const theirs = await cards(page);
+    eq('only the safe links they gave', theirs.length, 2);
+    eq('a handle is a link to the platform', theirs[0].href, 'https://x.com/ripple');
+    eq('named as the platform', theirs[0].name, 'X (Twitter)');
+    eq('showing what they typed', theirs[0].label, '@ripple');
+    ok('opened without the referrer', /noopener/.test(theirs[0].rel), theirs[0].rel);
+    eq('an email is a mailto', theirs[1].href, 'mailto:hi@ripple.io');
+    ok('not opened in a new tab', theirs[1].target === '' && theirs[1].rel === '', theirs[1]);
+    ok('my name is nowhere on their contact page', !/solquicks/i.test(await page.textContent('#panel-links')));
+    ok('my contact buttons are hidden', !(await page.locator('#site-contact').isVisible()));
+    eq('no page errors', errors.join(' | '), '');
+    await page.close();
+  }
+
+  console.log('creator site with no links yet');
+  {
+    const { page } = await open('/c/quiet');
+    await page.waitForSelector('#panel-links .soon');
+    eq('no link cards', await page.locator('#panel-links .link-card').count(), 0);
+    eq('their name instead', (await page.textContent('#panel-links .soon-lead')).trim(), 'Quiet');
+    eq('and their tagline', (await page.textContent('#panel-links .soon-what')).trim(), 'Nothing yet');
+    await page.close();
+  }
+
+  console.log('sponsored slot, unsold');
+  {
+    const { page, errors, events } = await open('/');
+    await page.waitForSelector('#banner.visible');
+    eq('says it is available', (await page.textContent('#banner-tag')).trim(), 'Available');
+    eq('pitches itself', (await page.textContent('#banner-art')).trim(), 'Your advertising space here');
+    eq('one click to book', (await page.textContent('#banner .banner-go')).trim(), 'Book it →');
+    ok('dashed for-sale look', await page.$eval('#banner', (e) => e.classList.contains('for-sale')));
+    await page.click('#banner');
+    await page.waitForFunction(() => document.querySelector('#panel-book')?.classList.contains('active'));
+    eq('clicking it opens Book The Fox', await page.evaluate(() => location.hash), '#book');
+    eq('nothing counted for an unsold slot', events.length, 0);
+    eq('no page errors', errors.join(' | '), '');
+    await page.close();
+  }
+
+  console.log('sponsored slot, booked');
+  {
+    const live = { sponsor: 'Acme', headline: 'Rockets, cheap', url: 'https://acme.test/go', image_url: 'https://img.test/acme.png' };
+    const { page, errors, events } = await open('/', { live });
+    await page.waitForSelector('#banner.visible');
+    eq('sponsored tag', (await page.textContent('#banner-tag')).trim(), 'Sponsored');
+    eq('their headline', (await page.textContent('#banner-headline')).trim(), 'Rockets, cheap');
+    eq('their name', (await page.textContent('#banner-sponsor')).trim(), 'Acme');
+    eq('their art', await page.getAttribute('#banner-art img', 'src'), 'https://img.test/acme.png');
+    eq('links to them', await page.getAttribute('#banner', 'href'), 'https://acme.test/go');
+    ok('in a new tab, marked sponsored', /sponsored/.test(await page.getAttribute('#banner', 'rel')) &&
+      (await page.getAttribute('#banner', 'target')) === '_blank');
+    await page.waitForFunction(() => true);
+    await page.waitForTimeout(200);
+    eq('a view is counted', JSON.stringify(events), JSON.stringify([{ slot: 'ad:Acme', kind: 'view' }]));
+    const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#banner')]);
+    await popup.close();
+    await page.waitForTimeout(200);
+    eq('and the click', JSON.stringify(events[1]), JSON.stringify({ slot: 'ad:Acme', kind: 'click' }));
+    eq('no page errors', errors.join(' | '), '');
+    await page.close();
+  }
+
+  console.log('sponsored slot, manual override and a bad link');
+  {
+    const { page } = await open('/', { override: { sponsor: 'Off-platform', headline: 'Hi', url: 'javascript:alert(1)', emoji: '🚀' } });
+    await page.waitForSelector('#banner.visible');
+    eq('banner.json is used when nothing is booked', (await page.textContent('#banner-sponsor')).trim(), 'Off-platform');
+    eq('its emoji when it has no image', (await page.textContent('#banner-art')).trim(), '🚀');
+    eq('a non-https link is never used', await page.getAttribute('#banner', 'href'), '#');
+    await page.close();
+  }
+  {
+    const { page } = await open('/', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
+    await page.waitForSelector('#banner.visible');
+    eq('an expired override is not shown', (await page.textContent('#banner-tag')).trim(), 'Available');
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

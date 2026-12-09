@@ -7,6 +7,7 @@ import { useSiteState } from '@/lib/store';
 import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
+import Contact from './Contact';
 import Nav from './Nav';
 import Panel from './Panel';
 import Particles from './Particles';
@@ -103,13 +104,15 @@ export default function SiteApp() {
       <Particles />
       <div className="container">
         <Nav active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab} onWalletClick={onWalletClick} />
-        <SponsorSlot />
+        <SponsorSlot onBook={() => switchTab('book')} />
         <Profile collapsed={active !== 'links'} creator={creator} />
         <div className="divider"></div>
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
-            {t.soon ? (
+            {t.tab === 'links' ? (
+              <Contact creator={creator} />
+            ) : t.soon ? (
               <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
             ) : (
               // Placeholder until this feature is migrated (Step 3). Only on the preview branch.

@@ -332,6 +332,14 @@ jobs:
         working-directory: test/browser
         run: npm test
 
+      # The Next.js version, built and served the way Vercel serves it.
+      - name: Build the Next.js site
+        run: npm ci && npx tsc --noEmit && npm run build
+
+      - name: Next.js site, migrated features
+        working-directory: test/browser
+        run: node next-feature1.test.mjs
+
   # The site used to publish on every push to main, whether or not the checks
   # above passed — a push that failed CI still went live. Publishing from here
   # means a red check stops the deploy. Pages settings: Source = GitHub Actions.

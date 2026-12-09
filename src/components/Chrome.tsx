@@ -1,6 +1,7 @@
 'use client';
 
-import { LAUNCHPAD } from '@/lib/config';
+import { useEffect, useState, type MouseEvent } from 'react';
+import { LAUNCHPAD, POINTS_API } from '@/lib/config';
 import type { Partner } from '@/lib/tabs';
 
 // Small pieces of the page frame: footer, the "Powered by" corner badge,
@@ -32,21 +33,94 @@ export function PoweredBadge() {
   );
 }
 
+interface Slot { sponsor?: string; headline?: string; url?: string; image?: string; emoji?: string }
+
+/** Live ads come from the booking system; banner.json `active` is the manual override for anything sold off-platform. */
+async function loadSlot(): Promise<Slot | null> {
+  try {
+    const d = await (await fetch(POINTS_API + '/api/banner/live')).json();
+    if (d && d.slot) return { sponsor: d.slot.sponsor, headline: d.slot.headline, url: d.slot.url, image: d.slot.image_url };
+  } catch { /* fall through to the manual override */ }
+  try {
+    const cfg = await (await fetch('/banner.json', { cache: 'no-store' })).json();
+    const today = new Date().toISOString().slice(0, 10);
+    if (cfg.active && (!cfg.active.until || cfg.active.until >= today)) return cfg.active as Slot;
+  } catch { /* nothing booked */ }
+  return null;
+}
+
+function countBanner(slot: string, kind: 'view' | 'click'): void {
+  fetch(POINTS_API + '/api/banner/event', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slot, kind }),
+  }).catch(() => { /* stats are not worth an error */ });
+}
+
 /**
- * The sponsored slot. Hidden until its data loads; the loading, the "book this
- * space" state and click/impression counting are migrated in Step 3 (feature 1).
+ * The sponsored slot. Hidden until it knows what to show; an unsold slot
+ * advertises itself and is one click from booking it.
  */
-export function SponsorSlot() {
+export function SponsorSlot({ onBook }: { onBook: () => void }) {
+  const [state, setSlotState] = useState<{ slot: Slot | null } | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void loadSlot().then((slot) => {
+      if (!live) return;
+      setSlotState({ slot });
+      if (slot) countBanner('ad:' + (slot.sponsor || 'unknown'), 'view');
+    });
+    return () => { live = false; };
+  }, []);
+
+  if (!state) return <a className="banner" id="banner" />;
+
+  const { slot } = state;
+  if (!slot) {
+    const book = (ev: MouseEvent) => {
+      ev.preventDefault();
+      onBook();
+      setTimeout(() => {
+        const card = document.querySelector('.bk-ad');
+        if (!card) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.add('bk-ad-flash');
+        setTimeout(() => card.classList.remove('bk-ad-flash'), 1600);
+      }, 300);
+    };
+    return (
+      <a className="banner visible for-sale" id="banner" href="#" onClick={book}>
+        <span className="banner-canvas">
+          <span className="banner-tag house" id="banner-tag">Available</span>
+          <span className="banner-art banner-pitch-text" id="banner-art">Your advertising space here</span>
+        </span>
+        <span className="banner-foot">
+          <span className="banner-body">
+            <span className="banner-headline" id="banner-headline">Book this space</span>
+            <span className="banner-sponsor" id="banner-sponsor"></span>
+          </span>
+          <span className="banner-go">Book it →</span>
+        </span>
+      </a>
+    );
+  }
+
+  // Only ever an https page: anything else in a reviewed slot is a mistake, not a destination.
+  const href = /^https:\/\//i.test(slot.url || '') ? slot.url : '#';
   return (
-    <a className="banner" id="banner" target="_blank" rel="noopener sponsored">
+    <a className="banner visible" id="banner" href={href} target="_blank" rel="noopener sponsored"
+      onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>
       <span className="banner-canvas">
         <span className="banner-tag" id="banner-tag">Sponsored</span>
-        <span className="banner-art" id="banner-art"></span>
+        <span className="banner-art" id="banner-art">
+          {slot.image ? <img src={slot.image} alt="" loading="lazy" /> : slot.emoji || '🦊'}
+        </span>
       </span>
       <span className="banner-foot">
         <span className="banner-body">
-          <span className="banner-headline" id="banner-headline"></span>
-          <span className="banner-sponsor" id="banner-sponsor"></span>
+          <span className="banner-headline" id="banner-headline">{slot.headline || ''}</span>
+          <span className="banner-sponsor" id="banner-sponsor">{slot.sponsor || ''}</span>
         </span>
         <span className="banner-go">Visit →</span>
       </span>

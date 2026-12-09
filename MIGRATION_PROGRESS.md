@@ -5,7 +5,7 @@ Branch: `nextjs-migration`, checked out as a **separate folder**: `~/Developer/s
 (a git worktree, so the other session working in `~/Developer/solquicks.com` on `main` is never disturbed).
 To resume in a new session: "continue from MIGRATION_PROGRESS.md" → open this folder, pick up at the first step not ✅.
 
-Last updated: 2026-10-17
+Last updated: 2026-12-09
 
 ## Steps
 
@@ -13,7 +13,7 @@ Last updated: 2026-10-17
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | ⬜ TODO | |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Feature 1 done (2026-12-09); next: Feature 2 (Fox Points display) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -105,7 +105,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Tabs (14) — menu, quick bar, hash routing
 
-- [ ] Contact (`links`) — landing tab
+- [x] Contact (`links`) — landing tab
 - [ ] Fox Points (`leaderboard`)
 - [ ] Store (`store`) — quick-bar
 - [ ] Book The Fox (`book`) — quick-bar
@@ -122,9 +122,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Shared / site-wide
 
-- [ ] Sponsored banner slot: `/api/banner/live`, `/api/banner/rates`, `/api/banner/hold`, `/api/banner/creative`,
-      `/api/banner/confirm`, `/api/banner/watch`, `/api/banner/event` (impressions/clicks; signs a message)
-- [ ] Profile header (avatar, @handle, tagline, Telegram, Email)
+- [x] Sponsored banner slot (display): `/api/banner/live`, `banner.json` override, `/api/banner/event` (views/clicks),
+      unsold slot → "Book this space" → Book tab. Booking an ad (`rates`/`hold`/`creative`/`confirm`/`watch`) moves with Feature 6.
+- [x] Profile header (avatar, @handle, tagline, Telegram, Email)
 - [x] Footer (SOLQUICKS LLC · @solquicks)
 - [ ] Visit tracking `/api/visit`; analytics `/api/analytics`, `/api/analytics/wallet`
 - [ ] Creator config `/api/site?slug=` (multi-creator template)
@@ -141,8 +141,11 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] `@solana/web3.js@1.98.0` (now CDN with SRI hash) → npm, same version
 
 ### Feature 1 — Header, profile, social links, contact, sponsored slot
-- [ ] Social links: X, Calendly, YouTube, TikTok, Twitch, Kick, Discord, GitHub; Telegram + Email buttons
-- [ ] Sponsored slot (see Shared)
+- [x] Social links: X, YouTube, TikTok, Twitch, Kick, Discord, GitHub (Calendly is no longer on the live page); Telegram + Email buttons;
+      creator sites show their own links (https/mailto only) or their name + tagline when they have none — `src/components/Contact.tsx`
+- [x] Sponsored slot (see Shared) — `SponsorSlot` in `src/components/Chrome.tsx`. One hardening: the ad's link must be https, else `#`.
+- Proof: `test/browser/next-feature1.test.mjs` (40 checks, against `out/` via serve-out, Worker stubbed; in CI);
+  `screenshots/after/step3-contact-{desktop,mobile}-{new,live}.png` — new and live identical.
 
 ### Feature 2 — Fox Points display, activity, how-to-earn, Top Foxes
 - [ ] Points balance + pending, recent activity list, "How to earn" list (incl. SOON chips)
@@ -246,6 +249,10 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Merged main (#22, #33, #34, #35; .vercelignore conflict: kept both lines). Feature 1 migrated:
+  Contact tab + sponsored slot. New test 40/40; old suites unchanged (site 735/735, launch 174/174, CSP 51/51).
+  CI now builds the Next.js site and runs the new test.
 
 - 2026-12-08 — Merged main (39 commits). Vercel previews had never built: `outputDirectory: "out"`
   made Vercel's Next.js builder look for `out/routes-manifest.json`; removed, Vercel handles the static
