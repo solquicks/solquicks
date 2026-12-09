@@ -1,0 +1,28 @@
+name = "solquicks-rpc-proxy"
+main = "src/index.js"
+compatibility_date = "2025-09-23"
+workers_dev = true
+
+# Secret: HELIUS_API_KEY (already set on the deployed Worker; `wrangler deploy`
+# keeps it).
+
+[vars]
+ALLOWED_ORIGINS = "https://solquicks.com,https://www.solquicks.com"
+
+# Per visitor. A swap polls signature status about once a second for up to a
+# minute, plus a handful of reads, so 120 leaves room for a real user.
+[[ratelimits]]
+name = "RL_IP"
+namespace_id = "2001"
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
+# Everyone together, per Cloudflare location: the ceiling a pool of IPs runs
+# into, where a per-IP limit does nothing.
+[[ratelimits]]
+name = "RL_ALL"
+namespace_id = "2002"
+  [ratelimits.simple]
+  limit = 1200
+  period = 60

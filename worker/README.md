@@ -35,9 +35,20 @@ earnings and a sold Ranger stops earning.
 Secrets: `HELIUS_API_KEY`, and `COINGECKO_DEMO_KEY` (free CoinGecko Demo key for Swap-tab market data; without it the Worker uses keyless GeckoTerminal, which rate-limits Cloudflare IPs). Schema: `schema.sql`.
 
 ## solquicks-rpc-proxy
-Read-only Solana RPC proxy from `helius-labs/helius-rpc-proxy`, so the browser
-can check NFT ownership without the Helius key ever being public.
+Lets the browser read Solana and send transactions through Helius without the
+Helius key ever being public. Source: `rpc-proxy/` (deploy from that folder
+with `npx wrangler deploy`; `/health` names the build).
 `https://solquicks-rpc-proxy.solquicks-45c.workers.dev`
+
+It forwards only `POST /`, only the JSON-RPC methods in `ALLOWED_METHODS`,
+one request at a time, and refuses other websites' origins. Rate limits are
+120 a minute per IP and 1,200 a minute per Cloudflare location. A page or
+script that needs a new RPC method gets a 403 until the method is added
+there.
+
+It replaced the stock `helius-labs/helius-rpc-proxy` on 2026-12-08, which
+forwarded any other path to `api.helius.xyz` (Helius's account API,
+webhooks included) with the key attached (audit INFRA-16).
 
 > A Helius **domain restriction breaks both workers** — they call Helius
 > server-to-server with no browser Origin and get a 403. Leave it off.
