@@ -738,7 +738,9 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
   const pubkey = wallet.pubkey;
   const { token, player } = session;
   const signedIn = token && player ? token : null;
-  const devnet = useMemo(() => devnetMode(), []);
+  // Read after mount: the static prerender has no URL, and hydration would keep its answer.
+  const [devnet, setDevnet] = useState(false);
+  useEffect(() => setDevnet(devnetMode()), []);
 
   // null = checking, -1 = check failed, -2 = checks not configured, 0+ = verified count
   const [rangerCount, setRangerCount] = useState<number | null>(null);

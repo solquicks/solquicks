@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–8 done (2026-12-09; F6 payment awaiting review); next: Feature 9 (staking tx) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–9 done (2026-12-09; F6 payment + F9 staking tx awaiting review); next: Feature 10 (point top-ups) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -218,6 +218,10 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Feature 9 — Moon Rangers staking — **moves NFTs: show tx old vs new**
 - [ ] Select Rangers / select all, Stake / Unstake (`chainStake`, `chainUnstake` → `sendChainTx`), `/api/stake`, `/api/unstake`
+      — **built; on `?devnet=1` the stake and unstake transactions (2 Rangers each way) are byte for byte the old page's. Awaiting your review.**
+- Fixes kept on purpose: the "devnet" note now shows on `?devnet=1` (the prerender hid it); when every transaction fails the status
+  goes back to "Ready to stake" (the old page left "Staking 2 of 2…" up).
+- Proof: `test/browser/next-feature9.test.mjs` (23 checks: stake → unstake, and a failing transaction).
 
 ### Feature 10 — Point top-ups (USDC) — **moves funds**
 - [ ] `/api/points/packs`, `/api/points/buy`, `/api/points/confirm`
@@ -288,6 +292,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 9: devnet on-chain staking compared. Test 23/23; four transactions match byte for byte. Left unticked for review.
 
 - 2026-12-09 — Feature 6 migrated: Book The Fox (rate card, lookup, slots, basket, bundles, ad slot, Solana Pay). Test 94/94; the USDC
   payment transaction matches the old page byte for byte. Payment item left unticked for review.
