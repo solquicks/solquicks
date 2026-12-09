@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5, 7 done (2026-12-09); next: Feature 8 (Moon Rangers) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5, 7, 8 done (2026-12-09); next: Feature 6 (Book The Fox) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -114,7 +114,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] Savings (`defi`) — Reflect USDC
 - [ ] Cleanup (`cleanup`)
 - [ ] Swap (`swap`) — quick-bar
-- [ ] Moon Rangers (`moon`)
+- [x] Moon Rangers (`moon`) — `src/components/Moon.tsx` (on-chain staking is Feature 9)
 - [x] Coming-soon pages generated from `SOON_TABS`: Mine Bitcoin (`mine`), Gacha (`gacha`), Travel (`travel`), Wishlist (`wishlist`) — with partner credits
 - [x] Nav: burger menu (Contact first, rest alphabetical), quick bar (Swap/Store/Book), current-tab label, wallet chip
 - [x] "Powered by solquicks — Launch your own website" corner badge (`LAUNCHPAD` config)
@@ -201,10 +201,14 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   markup, re-read count same as old).
 
 ### Feature 8 — Moon Rangers: stats, floor, market, wallet lookup, missions
-- [ ] The Collection: holders, rangers, floor, avg held, distribution, on the market (Magic Eden), recent sales, floor & holders charts, taking part
-      (`/api/collection`, `/api/collection/sales`, `/api/rangers`)
-- [ ] Explore grid with trait filters + Show more; wallet lookup
-- [ ] Quarterly missions `/api/mission`, `/api/mission/claim`; perks list
+- [x] The Collection: holders, rangers, floor, avg held, distribution, on the market (Magic Eden), recent sales, floor & holders charts, taking part
+      (`/api/analytics` every 5 min while open, `/api/collection/sales`)
+- [x] Explore grid with trait filters + Show more + Ranger detail (`/api/collection`, fetched once — the old page fetched twice when opened on #moon); wallet lookup
+- [x] Quarterly missions `/api/mission`, `/api/mission/claim`; perks list (buttons switch to Swap / Book)
+- [x] Ranger picker + stake card (`/api/rangers`, DAS ranger count, `/api/stake`, `/api/unstake`, `/api/claim`). One old bug fixed: the stake button
+      kept its first label, so after clearing the selection it read "Stake 2 more" while a click would unstake everything; it now says what it will do.
+- Proof: `test/browser/next-feature8.test.mjs` (657 checks: seven analytics states, explore step by step, lookup answers, three connected states,
+  a failed ranger check, picker clicks with the requests and alerts compared).
 
 ### Feature 9 — Moon Rangers staking — **moves NFTs: show tx old vs new**
 - [ ] Select Rangers / select all, Stake / Unstake (`chainStake`, `chainUnstake` → `sendChainTx`), `/api/stake`, `/api/unstake`
@@ -278,6 +282,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 8 migrated: Moon Rangers tab (stats, charts, explore, lookup, missions, picker, stake card). Test 657/657.
+  Devnet on-chain staking code ported in `src/lib/stake.ts`; its transaction comparison is Feature 9.
 
 - 2026-12-09 — Feature 7 migrated: Referrals. Test 33/33.
 

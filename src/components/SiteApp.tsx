@@ -11,6 +11,7 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Games from './Games';
+import Moon from './Moon';
 import Referrals from './Referrals';
 import Store from './Store';
 import Nav from './Nav';
@@ -126,6 +127,8 @@ export default function SiteApp() {
               <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (
               <Games />
+            ) : t.tab === 'moon' ? (
+              <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (
               <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
             ) : (

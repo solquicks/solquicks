@@ -14,9 +14,10 @@ export const WALLET = '6N1NhZc8CAk3eZYyRWMkKXAqZrV8LSycURz2aMhmUhAd';
 let passed = 0;
 let failed = 0;
 export function ok(name, cond, detail) {
-  if (cond) { passed++; console.log('  ✓ ' + name); return; }
+  if (cond) { passed++; console.log('  ✓ ' + name); return true; }
   failed++;
   console.log('  ✗ ' + name + (detail !== undefined ? ' — got ' + JSON.stringify(detail) : ''));
+  return false;
 }
 export const eq = (name, got, want) => ok(name, got === want, got);
 export function done() {
@@ -162,7 +163,7 @@ export async function compare(env, label, urlPath, opts, read, { skip = [] } = {
   const newR = await read(b.page, b);
   for (const k of Object.keys(oldR)) {
     if (skip.includes(k)) continue;
-    eq(label + ': ' + k + ' same as old', JSON.stringify(newR[k]), JSON.stringify(oldR[k]));
+    if (!eq(label + ": " + k + " same as old", JSON.stringify(newR[k]), JSON.stringify(oldR[k])) && process.env.SHOW) console.log("     old:", JSON.stringify(oldR[k]));
   }
   eq(label + ': no page errors', b.errors.join(' | '), '');
   await a.close();
