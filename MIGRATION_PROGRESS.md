@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–4 done (2026-12-09); next: Feature 5 (Shop) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5 done (2026-12-09); next: Feature 7 (Referrals) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -107,10 +107,10 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 - [x] Contact (`links`) — landing tab
 - [x] Fox Points (`leaderboard`)
-- [ ] Store (`store`) — quick-bar
+- [x] Store (`store`) — quick-bar (points top-ups card = F10, mint button = F14)
 - [ ] Book The Fox (`book`) — quick-bar
 - [ ] Referrals (`referrals`)
-- [ ] Games (`games`)
+- [x] Games (`games`) — static card, moved with Feature 5
 - [ ] Savings (`defi`) — Reflect USDC
 - [ ] Cleanup (`cleanup`)
 - [ ] Swap (`swap`) — quick-bar
@@ -178,8 +178,15 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   coin, outcome, button, wagers, sides and balance compared at 7 steps; identical requests.
 
 ### Feature 5 — Shop (plushie / store.fun) + soulbound mint display
-- [ ] Store items `/api/store`, cart `/api/cart/checkout`, `/api/cart/watch` (store.fun link)
-- [ ] Plushie images; collectible display `/api/collectible` (mint button wired in feature 14)
+- [x] Plushie: photos turning every 3.5 s + dots, stock from `GET /api/store` ("stock unavailable" when it can't be read,
+      never the typed-in number), store.fun link. (`/api/cart/checkout` and `/api/cart/watch` belong to the Book tab's
+      basket, so they move with Feature 6.)
+- [x] Collectible card: count and progress from `GET /api/collectible[?wallet=]`, "You have one ✓" for a holder, fractions of a
+      percent never rounded up. `src/components/Store.tsx` (+ `MINT` config in `src/lib/config.ts`). Mint button = Feature 14.
+- [x] Games tab (`src/components/Games.tsx`).
+- Proof: `test/browser/next-feature5.test.mjs` (118 checks; old vs new for 6 stock/mint states, a holder wallet connected
+  through the sheet, the photo carousel, Games card text/size/background). New shared helper `test/browser/next-harness.mjs`.
+  CI now runs every `next-feature*.test.mjs`.
 
 ### Feature 6 — Book The Fox
 - [ ] Booking types/slots/hold/brief/confirm/watch/lookup: `/api/booking/types`, `/api/booking/slots?type=`, `/api/booking/hold`,
@@ -268,6 +275,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 5 migrated: Store (plushie, collectible card) + Games tab. Test 118/118.
+  `site.test.mjs` gained `TARGET=next` (serves out/); it needs the old page's globals, so wiring it up is Step 4.
 
 - 2026-12-09 — Feature 4 migrated: Points Flip (one old bug fixed: the button now names the wager it sends). Points test 271/271.
 

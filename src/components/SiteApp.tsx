@@ -10,6 +10,8 @@ import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
+import Games from './Games';
+import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
 import Particles from './Particles';
@@ -117,6 +119,10 @@ export default function SiteApp() {
               <Contact creator={creator} />
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
+            ) : t.tab === 'store' ? (
+              <Store active={active === 'store'} />
+            ) : t.tab === 'games' ? (
+              <Games />
             ) : t.soon ? (
               <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
             ) : (

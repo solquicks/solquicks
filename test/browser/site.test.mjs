@@ -12,6 +12,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { vercelHeaders } from './vercel-headers.mjs';
+import { createServer as serveOut } from '../../tools/serve-out.mjs';
+
+// TARGET=next runs every check against the Next.js build (out/) instead of index.html.
+const NEXT = process.env.TARGET === 'next';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
@@ -58,7 +62,7 @@ const VERCEL = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'
 const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
   .filter((r) => !/[:(]/.test(r.source)).map((r) => [r.source, r.destination]));
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
-const server = http.createServer((req, res) => {
+const server = NEXT ? serveOut() : http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   // /c/<slug> is a creator's site, which is index.html deciding it is theirs.
   // Vercel is configured to rewrite the same way.
