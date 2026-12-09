@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–9 done (2026-12-09; F6 payment + F9 staking tx awaiting review); next: Feature 10 (point top-ups) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–10 done (2026-12-09; money/NFT transactions of F6, F9, F10 awaiting review); next: Feature 11 (wallet cleanup) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -225,6 +225,12 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Feature 10 — Point top-ups (USDC) — **moves funds**
 - [ ] `/api/points/packs`, `/api/points/buy`, `/api/points/confirm`
+      — **built (`Points` in `src/components/Store.tsx`, paid on the Book tab's payment screen); the USDC transaction is byte for byte the
+      old page's (TransferChecked, 20 USDC, Solana Pay reference). Awaiting your review.**
+- Fixes kept on purpose: "Connect a wallet first" now appears only once the wallet sheet is closed without connecting (the old page
+  said it as the sheet opened); the packs are fetched once per visit to the tab (the old page fetched twice on landing); a rate card
+  that cannot be drawn shows "Could not load" instead of breaking the page.
+- Proof: `test/browser/next-feature10.test.mjs` (36 checks); `next-feature6` gained the bad-rate-card cases (98).
 
 ### Feature 11 — Wallet cleanup — **destructive (closes / burns)**
 - [ ] Scan `/api/cleanup/scan?wallet=`; Empty accounts → Close; Wrapped SOL → Unwrap and close; Tokens; NFTs; Locked elsewhere;
@@ -292,6 +298,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 10: Fox Points top-ups. Test 36/36; the USDC transaction matches byte for byte. Left unticked for review.
 
 - 2026-12-09 — Feature 9: devnet on-chain staking compared. Test 23/23; four transactions match byte for byte. Left unticked for review.
 

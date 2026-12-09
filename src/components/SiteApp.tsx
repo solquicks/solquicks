@@ -11,6 +11,7 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
+import type { PointsHold } from './Store';
 import Games from './Games';
 import Moon from './Moon';
 import Referrals from './Referrals';
@@ -80,7 +81,9 @@ export default function SiteApp() {
     // Remember the tab so a refresh lands where you were, and a tab can be linked to.
     try {
       window.history.replaceState(null, '', tab === 'links' ? window.location.pathname : '#' + hashFor(tab));
-    } catch { /* ignore */ }
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   // Restore the tab from the address on load, and follow hash changes.
@@ -122,6 +125,16 @@ export default function SiteApp() {
     }
   };
 
+  // A Fox Points top-up is paid on the Book tab's payment screen.
+  const [pointsHold, setPointsHold] = useState<PointsHold | null>(null);
+  const buyPoints = useCallback(
+    (d: PointsHold) => {
+      setPointsHold(d);
+      switchTab('book');
+    },
+    [switchTab],
+  );
+
   return (
     <>
       <Particles />
@@ -138,13 +151,19 @@ export default function SiteApp() {
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
             ) : t.tab === 'store' ? (
-              <Store active={active === 'store'} />
+              <Store active={active === 'store'} onConnect={connectAndWait} onBuyPoints={buyPoints} />
             ) : t.tab === 'referrals' ? (
               <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (
               <Games />
             ) : t.tab === 'book' ? (
-              <Book active={active === 'book'} onConnect={connectAndWait} />
+              <Book
+                active={active === 'book'}
+                onConnect={connectAndWait}
+                incoming={pointsHold}
+                onIncomingTaken={() => setPointsHold(null)}
+                onSwitch={switchTab}
+              />
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (
@@ -161,11 +180,25 @@ export default function SiteApp() {
       </div>
 
       {noSite && (
-        <div id="no-site" style={{ position: 'fixed', inset: 0, zIndex: 999, background: 'var(--bg)', display: 'grid', placeItems: 'center', padding: 20, overflow: 'auto' }}>
+        <div
+          id="no-site"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 999,
+            background: 'var(--bg)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: 20,
+            overflow: 'auto',
+          }}
+        >
           <div className="soon">
             <div className="soon-tag">Nothing here yet</div>
             <div className="soon-lead">No site at this address</div>
-            <p className="soon-what">This name has not been claimed. <a href="https://solquicks.com/launch.html">Launch your own website</a>.</p>
+            <p className="soon-what">
+              This name has not been claimed. <a href="https://solquicks.com/launch.html">Launch your own website</a>.
+            </p>
           </div>
         </div>
       )}

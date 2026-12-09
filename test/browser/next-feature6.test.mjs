@@ -173,6 +173,19 @@ try {
     META = 'Delivered in a week · digital';
   }
 
+  for (const [what, body] of [['no types', { policy: POLICY }], ['types without includes', { types: [{ id: 'x', name: 'X', mode: 'slot', price: 1 }], policy: POLICY }]]) {
+    const seen = {};
+    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
+      const b = await open(env, base, '/#book', { worker: (p) => (p === '/api/booking/types' ? body : undefined) });
+      await b.page.waitForSelector('#panel-book.active');
+      await b.page.waitForTimeout(600);
+      seen[who] = { list: await b.page.$eval('#bk-list', (e) => e.innerText.trim()), errors: b.errors };
+      await b.close();
+    }
+    eq('bad rate card (' + what + '): same as old', seen.new.list, seen.old.list);
+    eq('bad rate card (' + what + '): no page errors', seen.new.errors.join(' | '), '');
+  }
+
   console.log('reference lookup');
   await both('lookup', {}, async (page, s) => {
     await click(page, '.bk-find-row button'); await s('empty');

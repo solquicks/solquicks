@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { clearSession } from '@/lib/api';
+import { clearSession, refreshPlayer } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendUsdc, USDC_MINT } from '@/lib/send';
 import { siteKnown, siteParam, withSite } from '@/lib/site';
@@ -25,16 +25,39 @@ const BRIEF_PROMPTS: Record<string, string> = {
   podcast: 'Guest handles, the topic, links I should read first, and anything to steer clear of.',
   stream: 'What we are streaming, which account it runs from, and anything to steer clear of.',
   custom: 'What you want made, any references, and when you need it.',
-  consult:
-    'Your timezone and a few times that suit you, plus what you are building, ' + 'where you are stuck, and links I should look at before we talk.',
+  consult: 'Your timezone and a few times that suit you, plus what you are building, ' + 'where you are stuck, and links I should look at before we talk.',
 };
 
-const DAY_LONG: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long' };
+const DAY_LONG: Intl.DateTimeFormatOptions = {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+};
 const TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
-const WHEN_LONG: Intl.DateTimeFormatOptions = { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' };
-const WHEN_SHORT: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' };
-const WHEN_WEEKDAY: Intl.DateTimeFormatOptions = { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' };
-const DAY_SHORT: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'short' };
+const WHEN_LONG: Intl.DateTimeFormatOptions = {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+const WHEN_SHORT: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+const WHEN_WEEKDAY: Intl.DateTimeFormatOptions = {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+const DAY_SHORT: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+};
 
 const when = (ts: number, o: Intl.DateTimeFormatOptions) => new Date(ts).toLocaleString(undefined, o);
 const day = (ts: number, o: Intl.DateTimeFormatOptions) => new Date(ts).toLocaleDateString(undefined, o);
@@ -65,7 +88,9 @@ class SignInError extends Error {
  */
 async function bookingApi(path: string, body: unknown, onConnect: () => void): Promise<Any> {
   const token = getState().session.token;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
   if (token) headers.Authorization = 'Bearer ' + token;
   const init: RequestInit = body === undefined ? { headers } : { method: 'POST', headers, body: JSON.stringify(body) };
   const res = await fetch(POINTS_API + path, init);
@@ -293,7 +318,10 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       if (paying.current) return;
       setBtn({ text: 'Hold ended', disabled: true });
       if (withStatus)
-        setStatus({ cls: 'ended', text: "This hold has ended, so please don't pay now. If you already paid, it is still matched to " + d.ref + ' on its own.' });
+        setStatus({
+          cls: 'ended',
+          text: "This hold has ended, so please don't pay now. If you already paid, it is still matched to " + d.ref + ' on its own.',
+        });
     },
     [d.ref],
   );
@@ -374,11 +402,17 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     try {
       const sig = await sendUsdc(d.payTo, d.usdc, d.reference);
       setBtn({ text: 'Confirming…', disabled: true });
-      const endpoint = kind === 'ad' ? '/api/banner/confirm' : kind === 'bundle' ? '/api/bundle/confirm' : kind === 'points' ? '/api/points/confirm' : '/api/booking/confirm';
+      const endpoint =
+        kind === 'ad' ? '/api/banner/confirm' : kind === 'bundle' ? '/api/bundle/confirm' : kind === 'points' ? '/api/points/confirm' : '/api/booking/confirm';
       const token = getState().session.token;
       const res = await fetch(POINTS_API + endpoint, {
         method: 'POST',
-        headers: token ? { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token } : { 'Content-Type': 'application/json' },
+        headers: token
+          ? {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + token,
+            }
+          : { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ref: d.ref, signature: sig }),
       });
       const r = await res.json();
@@ -433,7 +467,10 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
           {q.discountPct ? (
             <div className="bk-line">
               <span className="bk-save">Moon Ranger holder (−{q.discountPct}%)</span>
-              <span className="num bk-save">−${((q.base * (1 + q.rushPct / 100) * q.discountPct) / 100).toFixed(2)}</span>
+              <span className="num bk-save">
+                −$
+                {((q.base * (1 + q.rushPct / 100) * q.discountPct) / 100).toFixed(2)}
+              </span>
             </div>
           ) : null}
           <div className="bk-line total">
@@ -494,7 +531,15 @@ type Screen =
   | { k: 'cart' }
   | { k: 'cart-done'; d: Any; sig?: string }
   | { k: 'found'; d: Any; ref: string }
-  | { k: 'pack'; bundle: Any; mode: 'now' | 'later' | null; slots: number[]; open: Any[] | null; failed?: boolean; form: boolean }
+  | {
+      k: 'pack';
+      bundle: Any;
+      mode: 'now' | 'later' | null;
+      slots: number[];
+      open: Any[] | null;
+      failed?: boolean;
+      form: boolean;
+    }
   | { k: 'pack-done'; d: Any; sig?: string }
   | { k: 'bundle'; d: Any }
   | { k: 'bundle-error'; text: string }
@@ -502,9 +547,22 @@ type Screen =
   | { k: 'session-done'; d: Any; ref: string }
   | { k: 'ad' }
   | { k: 'ad-art'; ref: string; sig?: string }
-  | { k: 'ad-sent'; ref: string };
+  | { k: 'ad-sent'; ref: string }
+  | { k: 'points-done'; d: Any; sig?: string };
 
-export default function Book({ active, onConnect }: { active: boolean; onConnect: () => Promise<void> }) {
+export default function Book({
+  active,
+  onConnect,
+  incoming,
+  onIncomingTaken,
+  onSwitch,
+}: {
+  active: boolean;
+  onConnect: () => Promise<void>;
+  incoming?: Any;
+  onIncomingTaken?: () => void;
+  onSwitch?: (tab: string) => void;
+}) {
   useSiteState();
   const [types, setTypes] = useState<Any>(null);
   const [typesFailed, setTypesFailed] = useState(false);
@@ -542,7 +600,10 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
         try {
           const res = await fetch(POINTS_API + '/api/booking/types' + siteParam('?'), authInit());
           if (!res.ok) return;
-          setTypes(await res.json());
+          const d = await res.json();
+          // A rate card that would not draw reads as one that did not load (as on the old page).
+          if (!d || !Array.isArray(d.types) || !d.policy || !d.types.every((t: Any) => Array.isArray(t.includes))) throw new Error('bad rate card');
+          setTypes(d);
         } catch {
           setTypesFailed(true);
         }
@@ -565,6 +626,28 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
     paintCart();
     go(null, 'bk-list');
   }, [go, paintCart]);
+
+  // A Fox Points top-up from the Store, paid on this tab's payment screen.
+  useEffect(() => {
+    if (!incoming) return;
+    const d = incoming;
+    onIncomingTaken?.();
+    go(
+      {
+        k: 'pay',
+        ctx: {
+          d,
+          kind: 'points',
+          title: d.points.toLocaleString() + ' Fox Points',
+          onPaid: (sig) => {
+            go({ k: 'points-done', d, sig }, null);
+            void refreshPlayer();
+          },
+        },
+      },
+      null,
+    );
+  }, [incoming, onIncomingTaken, go]);
 
   // ── single services ──
 
@@ -606,11 +689,27 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
         rememberDetails(name, contact);
         const items = cartRead();
         if (!items.some((i) => i.ref === d.ref))
-          cartWrite(items.concat({ kind: 'booking', ref: d.ref, total: d.quote.total, holdUntil: d.holdUntil, label: t.name + (d.startsAt ? ' · ' + when(d.startsAt, WHEN_SHORT) : '') }));
+          cartWrite(
+            items.concat({
+              kind: 'booking',
+              ref: d.ref,
+              total: d.quote.total,
+              holdUntil: d.holdUntil,
+              label: t.name + (d.startsAt ? ' · ' + when(d.startsAt, WHEN_SHORT) : ''),
+            }),
+          );
         back();
         return;
       }
-      go({ k: 'pay', ctx: { d, kind: 'booking', title: t.name, onPaid: (sig) => go({ k: 'booked', d, enquiry: false, sig }, null) } });
+      go({
+        k: 'pay',
+        ctx: {
+          d,
+          kind: 'booking',
+          title: t.name,
+          onPaid: (sig) => go({ k: 'booked', d, enquiry: false, sig }, null),
+        },
+      });
     } catch (e) {
       setMsg(bad((e as Error).message || 'Something went wrong. Try again.'));
       setBusy(null);
@@ -692,18 +791,39 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
 
   const startBundle = (b: Any) => {
     const canSchedule = b.mode === 'slot';
-    go({ k: 'pack', bundle: b, mode: canSchedule ? null : 'later', slots: [], open: null, form: !canSchedule });
+    go({
+      k: 'pack',
+      bundle: b,
+      mode: canSchedule ? null : 'later',
+      slots: [],
+      open: null,
+      form: !canSchedule,
+    });
   };
 
   // keep: "← Change times" goes back to the picker with the times already chosen.
   const packMode = async (b: Any, mode: 'now' | 'later', keep: number[] = []) => {
     setMsg(NO_MSG);
     if (mode === 'later') {
-      setScreen({ k: 'pack', bundle: b, mode, slots: [], open: null, form: true });
+      setScreen({
+        k: 'pack',
+        bundle: b,
+        mode,
+        slots: [],
+        open: null,
+        form: true,
+      });
       scrollTo('bk-flow');
       return;
     }
-    setScreen({ k: 'pack', bundle: b, mode, slots: keep, open: null, form: false });
+    setScreen({
+      k: 'pack',
+      bundle: b,
+      mode,
+      slots: keep,
+      open: null,
+      form: false,
+    });
     try {
       const res = await fetch(POINTS_API + '/api/booking/slots?type=' + b.typeId);
       const d = await res.json();
@@ -726,11 +846,25 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
     try {
       const d = await bookingApi(
         '/api/bundle/hold',
-        withSite({ bundle: p.bundle.id, name, contact, brief, slots: p.mode === 'now' ? p.slots : undefined }),
+        withSite({
+          bundle: p.bundle.id,
+          name,
+          contact,
+          brief,
+          slots: p.mode === 'now' ? p.slots : undefined,
+        }),
         connect,
       );
       if (d.error) throw new Error(d.error);
-      go({ k: 'pay', ctx: { d, kind: 'bundle', title: p.bundle.name, onPaid: (sig) => go({ k: 'pack-done', d, sig }, null) } });
+      go({
+        k: 'pay',
+        ctx: {
+          d,
+          kind: 'bundle',
+          title: p.bundle.name,
+          onPaid: (sig) => go({ k: 'pack-done', d, sig }, null),
+        },
+      });
     } catch (e) {
       setMsg(bad((e as Error).message || 'Something went wrong. Try again.'));
       setBusy(null);
@@ -744,7 +878,13 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
       if (d.error) throw new Error(d.error);
       go({ k: 'bundle', d });
     } catch (e) {
-      go({ k: 'bundle-error', text: (e as Error).message || 'Nothing found with that reference.' }, null);
+      go(
+        {
+          k: 'bundle-error',
+          text: (e as Error).message || 'Nothing found with that reference.',
+        },
+        null,
+      );
     }
   };
 
@@ -785,7 +925,10 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
       const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'));
       data = await res.json();
     } catch {
-      setScreen({ k: 'text', text: 'Could not load advertising rates just now.' });
+      setScreen({
+        k: 'text',
+        text: 'Could not load advertising rates just now.',
+      });
       return;
     }
     setAd({ data, weeks: data.rates[0].weeks });
@@ -808,11 +951,28 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
       if (toBasket) {
         rememberDetails(name, contact);
         const items = cartRead();
-        if (!items.some((i) => i.ref === d.ref)) cartWrite(items.concat({ kind: 'banner', ref: d.ref, total: d.totalUsd, holdUntil: d.holdUntil, label: 'Advertising · ' + runs }));
+        if (!items.some((i) => i.ref === d.ref))
+          cartWrite(
+            items.concat({
+              kind: 'banner',
+              ref: d.ref,
+              total: d.totalUsd,
+              holdUntil: d.holdUntil,
+              label: 'Advertising · ' + runs,
+            }),
+          );
         back();
         return;
       }
-      go({ k: 'pay', ctx: { d, kind: 'ad', title: d.weeks + ' week' + (d.weeks > 1 ? 's' : '') + ' · ' + runs, onPaid: (sig) => go({ k: 'ad-art', ref: d.ref, sig }, null) } });
+      go({
+        k: 'pay',
+        ctx: {
+          d,
+          kind: 'ad',
+          title: d.weeks + ' week' + (d.weeks > 1 ? 's' : '') + ' · ' + runs,
+          onPaid: (sig) => go({ k: 'ad-art', ref: d.ref, sig }, null),
+        },
+      });
     } catch (e) {
       setMsg(bad((e as Error).message || 'Something went wrong.'));
       setBusy(null);
@@ -825,7 +985,13 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
     try {
       const d = await bookingApi(
         '/api/banner/creative',
-        { ref, sponsor: val('ad-sponsor'), headline: val('ad-headline'), url: val('ad-url'), image: val('ad-image') },
+        {
+          ref,
+          sponsor: val('ad-sponsor'),
+          headline: val('ad-headline'),
+          url: val('ad-url'),
+          image: val('ad-image'),
+        },
         connect,
       );
       if (d.error) throw new Error(d.error);
@@ -862,8 +1028,8 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
           </div>
           <div className="bk-meta">Top of every tab · one advertiser at a time</div>
           <div className="bk-blurb">
-            Your banner at the top of solquicks.com — by the week, by the month, or the whole year. Nobody else shares the spot, and the longer the run the
-            less it costs per week, down to $215 on three months or more.
+            Your banner at the top of solquicks.com — by the week, by the month, or the whole year. Nobody else shares the spot, and the longer the run the less
+            it costs per week, down to $215 on three months or more.
           </div>
           <button className="bk-go" onClick={startAd}>
             Book the space
@@ -1056,7 +1222,18 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
               <Receipt sig={sig} />
             </p>
             {d.calendly ? (
-              <a className="bk-go" href={d.calendly} target="_blank" rel="noopener noreferrer" style={{ display: 'block', textAlign: 'center', textDecoration: 'none', marginTop: 12 }}>
+              <a
+                className="bk-go"
+                href={d.calendly}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'block',
+                  textAlign: 'center',
+                  textDecoration: 'none',
+                  marginTop: 12,
+                }}
+              >
                 Pick your hour →
               </a>
             ) : d.type === 'consult' ? (
@@ -1112,8 +1289,8 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
               <div className="bk-done-tick">✓</div>
               <div className="bk-step">That is all booked</div>
               <p className="bk-hint">
-                Reference <strong>{d.ref}</strong> — {d.items.length} item{d.items.length === 1 ? '' : 's'}, ${Number(d.total).toLocaleString()} paid. I will be in touch
-                to confirm each one.
+                Reference <strong>{d.ref}</strong> — {d.items.length} item
+                {d.items.length === 1 ? '' : 's'}, ${Number(d.total).toLocaleString()} paid. I will be in touch to confirm each one.
               </p>
               {sig ? <p className="bk-hint">Payment {String(sig).slice(0, 12)}…</p> : null}
               {ads.map((a: Any) => (
@@ -1202,8 +1379,8 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
                 );
               })}
               <p className="bk-hint" style={{ marginTop: 10 }}>
-                Times shown in your own timezone. A session runs {b.minutes || 60} minutes, so picking one greys out the ones it overlaps. No rush fee on a bundle,
-                whichever times you choose.
+                Times shown in your own timezone. A session runs {b.minutes || 60} minutes, so picking one greys out the ones it overlaps. No rush fee on a
+                bundle, whichever times you choose.
               </p>
               <div className="bk-picked">
                 <div className="bk-picked-n">
@@ -1363,7 +1540,15 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
             {paid ? (
               <p className="bk-sub">
                 {c.left} of {c.qty} session{c.qty === 1 ? '' : 's'} left to book
-                {c.expiresAt ? ', until ' + day(c.expiresAt, { day: 'numeric', month: 'long', year: 'numeric' }) : ''}.
+                {c.expiresAt
+                  ? ', until ' +
+                    day(c.expiresAt, {
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                    })
+                  : ''}
+                .
               </p>
             ) : (
               <p className="bk-msg bad">This bundle is {d.bundle.status} — it has not been paid for, so there are no credits on it yet.</p>
@@ -1484,15 +1669,18 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
         const d = ad!.data;
         const base = d.rates[0].price;
         const picked = d.rates.find((r: Any) => r.weeks === ad!.weeks);
-        const starts = day((picked && picked.startsAt) || d.nextFree, { day: 'numeric', month: 'long' });
+        const starts = day((picked && picked.startsAt) || d.nextFree, {
+          day: 'numeric',
+          month: 'long',
+        });
         return (
           <div className="bk-flow">
             <Back onClick={back} />
             <div className="bk-step">Advertising space · top of every tab</div>
             {d.taken ? <p className="bk-hint">The slot is running someone else&apos;s campaign right now. Yours would start when theirs ends.</p> : null}
             <p className="bk-blurb">
-              A 3:1 banner above the fold, on every tab of the site. Yours alone for the whole run — no rotation, no one else sharing it. Book it by the week, by
-              the month, or take the year: the longer the run, the less it costs per week, down to a floor at three months.
+              A 3:1 banner above the fold, on every tab of the site. Yours alone for the whole run — no rotation, no one else sharing it. Book it by the week,
+              by the month, or take the year: the longer the run, the less it costs per week, down to a floor at three months.
             </p>
             <div className="bk-weeks">
               {d.rates.map((r: Any) => {
@@ -1540,8 +1728,8 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
             <Back onClick={back} />
             <div className="bk-step">Paid · reference {s.ref}</div>
             <p className="bk-blurb">
-              Now the artwork. I review every banner before it runs — if I turn yours down you get a full refund. Nothing is lost if you leave this page: the slot
-              is paid for and held. Keep the reference above and send the artwork whenever you have it.
+              Now the artwork. I review every banner before it runs — if I turn yours down you get a full refund. Nothing is lost if you leave this page: the
+              slot is paid for and held. Keep the reference above and send the artwork whenever you have it.
             </p>
             <div className="bk-field">
               <label htmlFor="ad-sponsor">Name shown on the banner</label>
@@ -1569,6 +1757,23 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
                 <Receipt sig={s.sig} label="View your receipt" />
               </p>
             ) : null}
+          </div>
+        );
+
+      case 'points-done':
+        return (
+          <div className="bk-flow bk-done">
+            <div className="bk-tick">🪙</div>
+            <div className="bk-lead">{s.d.points.toLocaleString()} Fox Points</div>
+            <p className="bk-sub">Added to your balance.</p>
+            <div className="bk-ref">{s.d.ref}</div>
+            <p className="bk-hint">
+              Keep that reference.
+              <Receipt sig={s.sig} />
+            </p>
+            <button className="bk-go ghost" style={{ marginTop: 14 }} onClick={() => onSwitch?.('leaderboard')}>
+              See your points
+            </button>
           </div>
         );
 
@@ -1630,7 +1835,10 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
         {bundles && (
           <>
             {bundles.map((b: Any) => {
-              const yours = b.yours || { total: b.price, perSession: b.perSession };
+              const yours = b.yours || {
+                total: b.price,
+                perSession: b.perSession,
+              };
               const off = Math.round((1 - yours.total / b.fullPrice) * 100);
               return (
                 <div className="bk-pack" key={b.id}>
@@ -1641,8 +1849,16 @@ export default function Book({ active, onConnect }: { active: boolean; onConnect
                     </div>
                   </div>
                   <div className="bk-pack-each">
-                    ${money(yours.perSession)} each · <span style={{ textDecoration: 'line-through', color: 'var(--muted)' }}>${b.fullPrice.toLocaleString()}</span> bought
-                    singly
+                    ${money(yours.perSession)} each ·{' '}
+                    <span
+                      style={{
+                        textDecoration: 'line-through',
+                        color: 'var(--muted)',
+                      }}
+                    >
+                      ${b.fullPrice.toLocaleString()}
+                    </span>{' '}
+                    bought singly
                   </div>
                   <span className="bk-pack-save">
                     Save ${(b.fullPrice - yours.total).toLocaleString()} · {off}% off

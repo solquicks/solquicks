@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { POINTS_API, mintConfigured } from '@/lib/config';
-import { useSiteState } from '@/lib/store';
+import { getState, useSiteState } from '@/lib/store';
 
 // The Store tab: the plushie (stock from the shop that holds it), the soulbound
 // collectible (count from the Worker; the mint itself is Feature 14) and the
@@ -15,7 +15,11 @@ const SLIDES = [
 ];
 
 type Stock = { stock: string; progress: string; fill: string };
-const PLACEHOLDER: Stock = { stock: '93 available', progress: '7 / 100', fill: '' };
+const PLACEHOLDER: Stock = {
+  stock: '93 available',
+  progress: '7 / 100',
+  fill: '',
+};
 // Not a fallback: leaving the typed-in numbers up when the shop can't be
 // reached would claim stock nobody checked.
 const UNKNOWN: Stock = { stock: 'stock unavailable', progress: '—', fill: '0' };
@@ -142,7 +146,11 @@ export interface CollectibleProps {
 
 export function Collectible({ active, onMint, refreshKey = 0, note = null, button = null }: CollectibleProps) {
   const { wallet } = useSiteState();
-  const [s, setS] = useState<MintState>({ minted: null, cap: 0, holder: false });
+  const [s, setS] = useState<MintState>({
+    minted: null,
+    cap: 0,
+    holder: false,
+  });
   const loaded = useRef(false);
   // Read after hydration: it depends on the address (?mint=preview).
   const [configured, setConfigured] = useState(false);
@@ -208,8 +216,8 @@ export function Collectible({ active, onMint, refreshKey = 0, note = null, butto
           </li>
         </ul>
         <p className="mint-warning">
-          Soulbound means soulbound. It cannot be sold, sent or burned, by you or by us — there is no key anywhere that can unlock it. One per wallet.
-          Already hold a Moon Ranger? You keep the better Ranger rates.
+          Soulbound means soulbound. It cannot be sold, sent or burned, by you or by us — there is no key anywhere that can unlock it. One per wallet. Already
+          hold a Moon Ranger? You keep the better Ranger rates.
         </p>
         <button className="buy-btn" id="collectible-mint" onClick={onMint} disabled={btn.disabled}>
           {btn.text}
@@ -222,13 +230,122 @@ export function Collectible({ active, onMint, refreshKey = 0, note = null, butto
   );
 }
 
-export default function Store({ active, collectible, points }: { active: boolean; collectible?: ReactNode; points?: ReactNode }) {
+// ── Fox Points, bought rather than earned ──
+// Paid the same way a booking is: the Worker quotes it, the wallet pays in
+// USDC, and the Worker credits the points only once it has seen the money on
+// chain. The page never credits anything. Re-read on every open of the tab.
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+export type PointsHold = any;
+
+function Points({ active, onConnect, onBuy }: { active: boolean; onConnect: () => Promise<void>; onBuy: (d: PointsHold) => void }) {
+  const [packs, setPacks] = useState<{
+    packs: { usd: number; points: number; bonusPct?: number }[];
+    note: string;
+  } | null>(null);
+  const [msg, setMsg] = useState<{ cls: string; text: string }>({
+    cls: 'bk-msg',
+    text: '',
+  });
+
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      const token = getState().session.token;
+      try {
+        const res = await fetch(POINTS_API + '/api/points/packs', token ? { headers: { Authorization: 'Bearer ' + token } } : {});
+        const d = await res.json();
+        if (d.error || !d.packs || !d.packs.length) throw new Error(d.error || 'no packs');
+        if (live) setPacks(d);
+      } catch {
+        // An unreachable rate card leaves no empty shell behind.
+        if (live) setPacks(null);
+      }
+    }, 0);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [active]);
+
+  const buy = async (usd: number) => {
+    setMsg({ cls: 'bk-msg', text: '' });
+    if (!getState().session.token) {
+      await onConnect();
+      if (!getState().session.token) {
+        setMsg({
+          cls: 'bk-msg bad',
+          text: 'Connect a wallet first, so the points have somewhere to go.',
+        });
+        return;
+      }
+    }
+    setMsg({ cls: 'bk-msg', text: 'Working…' });
+    try {
+      const res = await fetch(POINTS_API + '/api/points/buy', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + getState().session.token,
+        },
+        body: JSON.stringify({ usd }),
+      });
+      const d = await res.json();
+      if (d.error) throw new Error(d.error);
+      setMsg({ cls: 'bk-msg', text: '' });
+      // The same payment screen bookings and bundles use.
+      onBuy(d);
+    } catch (e) {
+      setMsg({
+        cls: 'bk-msg bad',
+        text: (e as Error).message || 'That did not work. Try again.',
+      });
+    }
+  };
+
+  return (
+    <div className="product-card pts-card" id="pts-card" hidden={!packs}>
+      <div className="product-info">
+        <div className="product-name">🪙 Fox Points</div>
+        <div className="product-desc">Top up your score. Paid in USDC, credited the moment the payment lands.</div>
+        <div className="pts-packs" id="pts-packs">
+          {packs?.packs.map((p) => (
+            <button className="pts-pack" key={p.usd} onClick={() => buy(p.usd)}>
+              <b>{p.points.toLocaleString()} pts</b>
+              {p.bonusPct ? <em className="pts-bonus">+{p.bonusPct}%</em> : null}
+              <span>${p.usd}</span>
+            </button>
+          ))}
+        </div>
+        <p className="mint-warning" id="pts-note">
+          {packs?.note}
+        </p>
+        <div className={msg.cls} id="pts-msg">
+          {msg.text}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function Store({
+  active,
+  collectible,
+  onConnect,
+  onBuyPoints,
+}: {
+  active: boolean;
+  collectible?: ReactNode;
+  onConnect: () => Promise<void>;
+  onBuyPoints: (d: PointsHold) => void;
+}) {
   return (
     <>
       <p className="section-label">Shop</p>
       <Plushie active={active} />
       {collectible ?? <Collectible active={active} />}
-      {points ?? <div className="product-card pts-card" id="pts-card" hidden></div>}
+      <Points active={active} onConnect={onConnect} onBuy={onBuyPoints} />
     </>
   );
 }
