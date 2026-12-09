@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–13 done (2026-12-09; money/NFT transactions of F6, F9–F13 awaiting review); next: Feature 14 (soulbound mint) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | All 14 features built (2026-12-09); money/NFT transactions of F6, F9–F14 awaiting your review; next: Step 4 |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -267,6 +267,11 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Feature 14 — Soulbound mint (0.1 SOL) — **moves funds**
 - [ ] `mintCollectible` → `sendVersionedTx`; `/api/collectible/claim`; fixture `test/browser/mint-ix.fixture.json` must match
+  — **built (`src/lib/mint.ts`, wired in `Store.tsx`) but left unticked for your review.** With the same asset key on both pages the
+  signed transaction is byte for byte the old one: compute limit 400,000 + Candy Guard `mint_v1` (data `9162c076b8937668 00000000 00`,
+  same as the Metaplex SDK fixture, same 15 account flags), 0.1 SOL to `FndhEj…V37m`, signed by the asset.
+- Proof: `test/browser/next-feature14.test.mjs` (26 checks: connect first, minted + claimed 250 points, refused by the guard, chain
+  error "already has one", existing holder).
 
 ### Third-party services (all must keep working)
 
@@ -314,6 +319,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 14: soulbound mint. Test 26/26; mint transaction matches old page and SDK fixture. Left unticked for review.
 
 - 2026-12-09 — Feature 13: Swap. Test 81/81; three swap transactions match byte for byte. Send path left unticked for review. globals.css re-synced with css/site.css.
 

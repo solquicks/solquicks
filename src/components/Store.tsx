@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { refreshPlayer } from '@/lib/api';
 import { POINTS_API, mintConfigured } from '@/lib/config';
+import { mintCollectible, mintError } from '@/lib/mint';
 import { getState, useSiteState } from '@/lib/store';
 
 // The Store tab: the plushie (stock from the shop that holds it), the soulbound
-// collectible (count from the Worker; the mint itself is Feature 14) and the
+// collectible (count from the Worker, and the mint) and the
 // Fox Points top-up card (Feature 10). Same ids and classes as the old page.
 
 const SLIDES = [
@@ -136,7 +138,7 @@ function progressLabel(minted: number, cap: number): { count: string; label: str
 
 export interface CollectibleProps {
   active: boolean;
-  /** The mint action (Feature 14). Until then the button is shown but does nothing. */
+  /** The mint action. */
   onMint?: () => void;
   /** Bumped after a mint so the count and holder state are read again. */
   refreshKey?: number;
@@ -228,6 +230,36 @@ export function Collectible({ active, onMint, refreshKey = 0, note = null, butto
       </div>
     </div>
   );
+}
+
+/** The collectible card with its mint wired in: the button and note follow the mint as on the old page. */
+function MintableCollectible({ active }: { active: boolean }) {
+  const [note, setNote] = useState<{ text: string; kind: string } | null>(null);
+  const [button, setButton] = useState<{ text: string; disabled: boolean } | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const onMint = async () => {
+    if (!mintConfigured()) return;
+    if (!getState().wallet.active) {
+      setNote({ text: 'Connect a wallet first.', kind: 'bad' });
+      return;
+    }
+    const was = button || { text: 'Mint — 0.1 SOL', disabled: false };
+    setButton({ text: 'Minting…', disabled: true });
+    setNote({ text: 'Approve it in your wallet.', kind: '' });
+    try {
+      const { points } = await mintCollectible(() => {
+        setNote({ text: 'Minted. It is yours for good.', kind: 'ok' });
+        setButton({ text: 'You have one ✓', disabled: true });
+      });
+      if (points) setNote({ text: 'Minted, and ' + points + ' Fox Points are yours.', kind: 'ok' });
+      setRefreshKey((k) => k + 1);
+      if (getState().session.token) void refreshPlayer();
+    } catch (e) {
+      setButton({ text: was.text, disabled: false });
+      setNote({ text: mintError(e), kind: 'bad' });
+    }
+  };
+  return <Collectible active={active} onMint={() => void onMint()} refreshKey={refreshKey} note={note} button={button} />;
 }
 
 // ── Fox Points, bought rather than earned ──
@@ -344,7 +376,7 @@ export default function Store({
     <>
       <p className="section-label">Shop</p>
       <Plushie active={active} />
-      {collectible ?? <Collectible active={active} />}
+      {collectible ?? <MintableCollectible active={active} />}
       <Points active={active} onConnect={onConnect} onBuy={onBuyPoints} />
     </>
   );
