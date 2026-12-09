@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5 done (2026-12-09); next: Feature 7 (Referrals) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5, 7 done (2026-12-09); next: Feature 8 (Moon Rangers) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -109,7 +109,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] Fox Points (`leaderboard`)
 - [x] Store (`store`) — quick-bar (points top-ups card = F10, mint button = F14)
 - [ ] Book The Fox (`book`) — quick-bar
-- [ ] Referrals (`referrals`)
+- [x] Referrals (`referrals`)
 - [x] Games (`games`) — static card, moved with Feature 5
 - [ ] Savings (`defi`) — Reflect USDC
 - [ ] Cleanup (`cleanup`)
@@ -195,7 +195,10 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`) — **moves funds: show tx old vs new**
 
 ### Feature 7 — Referrals / partner links
-- [ ] Referrals panel (`referrals.json`, `img/referrals/`, `img/partners/`)
+- [x] Referrals panel (`referrals.json`, read on every open; empty/missing → "Coming soon"; logo falls back to its letter;
+      only http(s) links; `rel="noopener noreferrer sponsored"`) — `src/components/Referrals.tsx`.
+- Proof: `test/browser/next-feature7.test.mjs` (33 checks; real file, empty, missing, awkward entries incl. javascript: URL and
+  markup, re-read count same as old).
 
 ### Feature 8 — Moon Rangers: stats, floor, market, wallet lookup, missions
 - [ ] The Collection: holders, rangers, floor, avg held, distribution, on the market (Magic Eden), recent sales, floor & holders charts, taking part
@@ -275,6 +278,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 7 migrated: Referrals. Test 33/33.
 
 - 2026-12-09 — Feature 5 migrated: Store (plushie, collectible card) + Games tab. Test 118/118.
   `site.test.mjs` gained `TARGET=next` (serves out/); it needs the old page's globals, so wiring it up is Step 4.

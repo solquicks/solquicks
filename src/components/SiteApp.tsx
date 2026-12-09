@@ -11,6 +11,7 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Games from './Games';
+import Referrals from './Referrals';
 import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
@@ -121,6 +122,8 @@ export default function SiteApp() {
               <FoxPoints />
             ) : t.tab === 'store' ? (
               <Store active={active === 'store'} />
+            ) : t.tab === 'referrals' ? (
+              <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (
               <Games />
             ) : t.soon ? (

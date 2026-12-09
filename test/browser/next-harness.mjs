@@ -101,7 +101,7 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
  * `rpc(method, params)` answers RPC calls. `signedIn` seeds fox_session;
  * `wallet` adds the fake wallet. Records Worker calls in `calls`.
  */
-export async function open(env, base, urlPath, { worker = () => undefined, rpc = () => null, signedIn = false, wallet = false, viewport, init } = {}) {
+export async function open(env, base, urlPath, { worker = () => undefined, rpc = () => null, signedIn = false, wallet = false, viewport, init, before } = {}) {
   const ctx = await env.browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport });
   const page = await ctx.newPage();
   const errors = [];
@@ -138,6 +138,7 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
     }
     return route.abort();
   });
+  if (before) await before(page);
   await page.goto(base + urlPath);
   return { page, errors, calls, rpcCalls, close: () => ctx.close() };
 }
