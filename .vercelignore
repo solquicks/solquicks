@@ -15,3 +15,5 @@ wrangler.toml
 # Admin-only page for the one-off moon-stake initialise (security fix
 # 2026-10-29, L10). Phase 2 of program/MAINNET.md says when to serve it again.
 stake-init.html
+# Source of middleware.js, which is what Vercel runs (audit 2026-12-08).
+d3-node-middleware.ts
