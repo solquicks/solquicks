@@ -9,8 +9,7 @@ import { getState, setState, useSiteState, type Player } from '@/lib/store';
 // The Fox Points tab: balance, Moon Rangers game points, invite, "Got a code?",
 // Top Foxes, how to earn, recent activity. Port of FoxPoints.render,
 // renderLeaderboard, loadInvite and loadGamePoints from the old page, with the
-// same ids and class names. Points Flip (Feature 4) is added to this tab when
-// it moves over.
+// same ids and class names.
 
 const FOX_EVENTS: Record<string, string> = {
   visit: 'Daily points 👋',
@@ -462,6 +461,89 @@ function DailyClaim({ token, player }: { token: string | null; player: Player | 
   );
 }
 
+// ── Points Flip ──────────────────────────────────────────────────────
+// Points only, and the outcome is decided by the server — nothing here
+// determines the result, it just shows it. Signed-in only: the balance has to
+// be one the server can verify.
+
+const CF_WAGERS = [10, 50, 100, 500, 1000];
+
+function PointsFlip({ token, player }: { token: string | null; player: Player | null }) {
+  const [call, setCall] = useState<'heads' | 'tails'>('heads');
+  const [wager, setWager] = useState(10);
+  const [busy, setBusy] = useState(false);
+  const [coin, setCoin] = useState('🪙');
+  const [out, setOut] = useState({ cls: 'cf-outcome', text: '' });
+  const balance = pointsTotal(player);
+  const canAfford = balance >= wager;
+
+  // As before: once a wager can't be afforded the note stays until the next flip.
+  useEffect(() => {
+    if (token && player && !canAfford && !busy) setOut((o) => ({ ...o, text: 'Not enough points for that wager.' }));
+  }, [token, player, canAfford, busy]);
+
+  const flip = async () => {
+    if (busy) return;
+    setBusy(true);
+    setOut({ cls: 'cf-outcome', text: '' });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let r: any;
+    try {
+      r = await api('/api/flip', { method: 'POST', body: { wager, call } });
+    } catch {
+      r = { error: 'Could not reach the server.' };
+    }
+    // Let the coin actually spin a moment, otherwise the result feels fake.
+    await new Promise((res) => setTimeout(res, 700));
+    setBusy(false);
+    if (!r || r.error) {
+      setOut({ cls: 'cf-outcome', text: (r && r.error) || 'Something went wrong.' });
+      return;
+    }
+    if (r.player && getState().session.token === token) setState({ session: { token, player: r.player } });
+    setCoin(r.result === 'heads' ? '🪙' : '🌕');
+    setOut({
+      cls: 'cf-outcome ' + (r.won ? 'win' : 'lose'),
+      text: r.won ? 'It was ' + r.result + ' — you won ' + wager.toLocaleString() + '!' : 'It was ' + r.result + ' — you lost ' + wager.toLocaleString() + '.',
+    });
+  };
+
+  return (
+    <div className="cf-card" id="cf-card" hidden={!(token && player)}>
+      <div className="lb-title">🪙 Points Flip</div>
+      <div className={'cf-coin' + (busy ? ' spinning' : '')} id="cf-coin">
+        {coin}
+      </div>
+      <div className="cf-sides">
+        <button className={'cf-side' + (call === 'heads' ? ' on' : '')} id="cf-heads" onClick={() => setCall('heads')}>
+          Heads
+        </button>
+        <button className={'cf-side' + (call === 'tails' ? ' on' : '')} id="cf-tails" onClick={() => setCall('tails')}>
+          Tails
+        </button>
+      </div>
+      <div className="cf-wagers" id="cf-wagers">
+        {token &&
+          player &&
+          CF_WAGERS.map((w) => (
+            <button key={w} className={'cf-wager' + (w === wager ? ' on' : '')} disabled={balance < w} onClick={() => setWager(w)}>
+              {w.toLocaleString()}
+            </button>
+          ))}
+      </div>
+      <button className="cf-go" id="cf-go" onClick={flip} disabled={busy || !canAfford}>
+        {busy ? 'Flipping…' : 'Flip ' + wager.toLocaleString()}
+      </button>
+      <div className={out.cls} id="cf-outcome">
+        {out.text}
+      </div>
+      <div className="cf-fine" id="cf-fine">
+        Double your wager or lose it. Points only — no money in, no money out.
+      </div>
+    </div>
+  );
+}
+
 // ── The tab ──────────────────────────────────────────────────────────
 
 export default function FoxPoints() {
@@ -502,6 +584,7 @@ export default function FoxPoints() {
       <GamePoints token={signedIn} />
       <Invite token={signedIn} />
       <TopFoxes mine={wallet.pubkey} player={player} />
+      <PointsFlip token={signedIn} player={player} />
 
       <div className="lb-card">
         <div className="lb-title">How to earn</div>

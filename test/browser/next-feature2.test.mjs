@@ -1,4 +1,4 @@
-// Features 2 and 3 (Fox Points tab + daily claim: balance, activity, how to earn, Top Foxes, invite,
+// Features 2, 3 and 4 (Fox Points tab, daily claim, Points Flip: balance, activity, how to earn, Top Foxes, invite,
 // "Got a code?", Moon Rangers game points) on the Next.js build (out/).
 // Each case loads the OLD page (index.html) and the NEW build with the same
 // stubbed Worker, then checks the two say the same thing. The Worker is
@@ -63,7 +63,7 @@ const INVITE = {
  * Opens a page with a stubbed Worker. `signedIn` seeds the same fox_session
  * both versions read. Records every Worker call in `calls`.
  */
-async function open(base, path, { signedIn = false, player = PLAYER, board = BOARD, invite = INVITE, game = null, pending = null, bindReply = null, claimReply = null, visitReply = null, visitDelay = 0 } = {}) {
+async function open(base, path, { signedIn = false, player = PLAYER, board = BOARD, invite = INVITE, game = null, pending = null, bindReply = null, claimReply = null, visitReply = null, visitDelay = 0, flipReplies = [] } = {}) {
   const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   const page = await ctx.newPage();
   const errors = [];
@@ -92,6 +92,7 @@ async function open(base, path, { signedIn = false, player = PLAYER, board = BOA
         log: [{ e: 'visit', t: Date.UTC(2026, 11, 9), p: 10 }, ...(player.log || [])] } };
       if (visitDelay) return new Promise((r) => setTimeout(r, visitDelay)).then(() => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
     }
+    if (p === '/api/flip') body = flipReplies.shift() || { error: 'no reply set' };
     if (p === '/api/game/pending/claim') body = { claimed: 40, holderBoost: 1.25, totals: { earned: 0, claimed: 40, approved: 0 } };
     if (p === '/api/site') body = { site: null };
     if (p === '/api/banner/live') body = { slot: null };
@@ -102,7 +103,7 @@ async function open(base, path, { signedIn = false, player = PLAYER, board = BOA
 }
 
 // What a visitor reads in each part of the tab ('' when it is hidden).
-const READ = ['#lb-total', '#lb-rank-note', '#daily-claim', '#gp-card', '#iv-card', '#iv-enter-card', '#lb-table', '#lb-log', '.lb-chain-note'];
+const READ = ['#lb-total', '#lb-rank-note', '#daily-claim', '#gp-card', '#iv-card', '#iv-enter-card', '#lb-table', '#lb-log', '.lb-chain-note', '#cf-card'];
 async function readTab(page) {
   await page.waitForFunction(() => !document.querySelector('#lb-table')?.textContent.includes('Loading'));
   await page.waitForTimeout(300); // invite and game cards arrive a moment after
@@ -329,6 +330,82 @@ try {
     await b.page.waitForTimeout(200);
     ok('…and pressing it asks nothing', !b.calls.some((c) => c.path === '/api/visit'));
     await b.close();
+  }
+
+  console.log('points flip (feature 4)');
+  {
+    const win = (pl, n) => ({ won: true, result: 'tails', player: { ...pl, total: pl.total + n, points: pl.points + n } });
+    const lose = (pl, n) => ({ won: false, result: 'heads', player: { ...pl, total: pl.total - n, points: pl.points - n } });
+    const p1 = { ...PLAYER, total: 120, points: 120, pending: 0 };
+    const replies = () => [win(p1, 50), lose({ ...p1, total: 170, points: 170 }, 50), { error: 'Slow down a little.' }, lose({ ...p1, total: 120, points: 120 }, 100)];
+    const read = async (page) => ({
+      coin: (await page.textContent('#cf-coin')).trim(),
+      out: (await page.textContent('#cf-outcome')).trim(), outCls: await page.getAttribute('#cf-outcome', 'class'),
+      go: (await page.textContent('#cf-go')).trim(), goOff: await page.isDisabled('#cf-go'),
+      wagers: await page.$$eval('#cf-wagers .cf-wager', (els) => els.map((e) => e.textContent + (e.disabled ? '-' : '') + (e.classList.contains('on') ? '*' : '')).join(' ')),
+      sides: await page.$$eval('.cf-side', (els) => els.map((e) => e.textContent + (e.classList.contains('on') ? '*' : '')).join(' ')),
+      total: (await page.textContent('#lb-total')).trim(),
+    });
+    const seen = {};
+    for (const [who, base] of [['old', OLD], ['new', NEW]]) {
+      const b = await open(base, '/#leaderboard', { signedIn: true, player: p1, flipReplies: replies() });
+      await b.page.waitForSelector('#cf-card:not([hidden]) .cf-wager');
+      const steps = [await read(b.page)];
+      await b.page.click('#cf-tails');
+      await b.page.click('#cf-wagers .cf-wager:nth-child(2)');
+      steps.push(await read(b.page));
+      await b.page.click('#cf-go');
+      await b.page.waitForFunction(() => /Flipping/.test(document.querySelector('#cf-go').textContent));
+      steps.push(await read(b.page));
+      await b.page.waitForFunction(() => /won/.test(document.querySelector('#cf-outcome').textContent));
+      await b.page.waitForTimeout(200);
+      steps.push(await read(b.page));
+      await b.page.click('#cf-go');
+      await b.page.waitForFunction(() => /lost/.test(document.querySelector('#cf-outcome').textContent));
+      await b.page.waitForTimeout(200);
+      steps.push(await read(b.page));
+      await b.page.click('#cf-wagers .cf-wager:nth-child(1)');
+      await b.page.click('#cf-go');
+      await b.page.waitForFunction(() => /Slow down/.test(document.querySelector('#cf-outcome').textContent));
+      steps.push(await read(b.page));
+      // A loss that leaves too little for the same wager: the old page replaces
+      // "you lost" with the not-enough note at once. Kept as it was.
+      await b.page.click('#cf-wagers .cf-wager:nth-child(3)');
+      await b.page.click('#cf-go');
+      await b.page.waitForFunction(() => /Flipping/.test(document.querySelector('#cf-go').textContent));
+      await b.page.waitForFunction(() => !/Flipping/.test(document.querySelector('#cf-go').textContent));
+      await b.page.waitForTimeout(200);
+      steps.push(await read(b.page));
+      seen[who] = { steps, posts: b.calls.filter((c) => c.path === '/api/flip').map((c) => JSON.stringify(c.body)), errors: b.errors.join(' | ') };
+      await b.close();
+    }
+    const names = ['first look', 'tails + 50 picked', 'while flipping', 'after a win', 'after a loss', 'after a refusal', 'after a loss below the wager'];
+    seen.old.steps.forEach((st, i) => {
+      for (const k of Object.keys(st)) {
+        // Fixed on purpose: the old page left the button saying "Flip 10" after
+        // 50 was picked, while the flip it sent was for 50.
+        if (i === 1 && k === 'go') {
+          eq('old bug kept out: the button names the wager picked', seen.new.steps[i][k], 'Flip 50');
+          eq('(the old page said)', st[k], 'Flip 10');
+          continue;
+        }
+        eq('flip ' + names[i] + ': ' + k + ' same as old', seen.new.steps[i][k], st[k]);
+      }
+    });
+    eq('the flips sent the same requests', seen.new.posts.join(' '), seen.old.posts.join(' '));
+    eq('…which were', seen.new.posts.join(' '), '{"wager":50,"call":"tails"} {"wager":50,"call":"tails"} {"wager":10,"call":"tails"} {"wager":100,"call":"tails"}');
+    ok('wagers over the balance cannot be picked', seen.new.steps[0].wagers === '10* 50 100 500- 1,000-', seen.new.steps[0].wagers);
+    eq('a win reads', seen.new.steps[3].out, 'It was tails — you won 50!');
+    eq('a loss reads', seen.new.steps[4].out, 'It was heads — you lost 50.');
+    eq('no page errors', seen.new.errors, '');
+  }
+  {
+    // Too poor for the smallest wager.
+    await compare('flip, 5 points', { signedIn: true, player: { ...PLAYER, total: 5, points: 5, pending: 0 } }).then(async (b) => {
+      ok('flip is disabled', await b.page.isDisabled('#cf-go'));
+      eq('and says why', (await b.page.textContent('#cf-outcome')).trim(), 'Not enough points for that wager.');
+      await b.close();
+    });
   }
 } finally {
   await browser.close();

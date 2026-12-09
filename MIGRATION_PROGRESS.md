@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–3 done (2026-12-09); next: Feature 4 (Coin flip) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–4 done (2026-12-09); next: Feature 5 (Shop) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -106,7 +106,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 ### Tabs (14) — menu, quick bar, hash routing
 
 - [x] Contact (`links`) — landing tab
-- [x] Fox Points (`leaderboard`) — Points Flip (F4) joins this tab when it moves
+- [x] Fox Points (`leaderboard`)
 - [ ] Store (`store`) — quick-bar
 - [ ] Book The Fox (`book`) — quick-bar
 - [ ] Referrals (`referrals`)
@@ -169,7 +169,13 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   with the session token, same as the old page. Screenshots `step3-points-*` now identical to live, button included.
 
 ### Feature 4 — Coin flip (points only)
-- [ ] Heads/Tails pick, Flip → `/api/flip`
+- [x] Heads/Tails pick, wagers 10–1,000 (over-balance ones disabled), Flip → `POST /api/flip {wager, call}`, 700 ms spin,
+      win/lose/refusal messages; signed-in only. `PointsFlip` in `src/components/FoxPoints.tsx`.
+- **One deliberate difference:** the old page left the button saying "Flip 10" after another wager was picked, while the
+  flip it sent was for the new wager. The new button names the wager it will send. Kept as before (odd but harmless):
+  a loss that leaves too little for the same wager replaces "you lost" with "Not enough points for that wager."
+- Proof: flip section of `next-feature2.test.mjs` — the same 4 flips (win, loss, refusal, loss below the wager) on old and new,
+  coin, outcome, button, wagers, sides and balance compared at 7 steps; identical requests.
 
 ### Feature 5 — Shop (plushie / store.fun) + soulbound mint display
 - [ ] Store items `/api/store`, cart `/api/cart/checkout`, `/api/cart/watch` (store.fun link)
@@ -262,6 +268,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 4 migrated: Points Flip (one old bug fixed: the button now names the wager it sends). Points test 271/271.
 
 - 2026-12-09 — Feature 3 migrated: daily claim. Points test now 183/183; feature 1 40/40; site 735/735, launch 174/174, CSP 51/51.
 
