@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–5, 7, 8 done (2026-12-09); next: Feature 6 (Book The Fox) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–8 done (2026-12-09; F6 payment awaiting review); next: Feature 9 (staking tx) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -108,7 +108,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] Contact (`links`) — landing tab
 - [x] Fox Points (`leaderboard`)
 - [x] Store (`store`) — quick-bar (points top-ups card = F10, mint button = F14)
-- [ ] Book The Fox (`book`) — quick-bar
+- [x] Book The Fox (`book`) — quick-bar — `src/components/Book.tsx`
 - [x] Referrals (`referrals`)
 - [x] Games (`games`) — static card, moved with Feature 5
 - [ ] Savings (`defi`) — Reflect USDC
@@ -189,10 +189,16 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   CI now runs every `next-feature*.test.mjs`.
 
 ### Feature 6 — Book The Fox
-- [ ] Booking types/slots/hold/brief/confirm/watch/lookup: `/api/booking/types`, `/api/booking/slots?type=`, `/api/booking/hold`,
+- [x] Booking types/slots/hold/brief/confirm/watch/lookup: `/api/booking/types`, `/api/booking/slots?type=`, `/api/booking/hold`,
       `/api/booking/brief`, `/api/booking/confirm`, `/api/booking/watch`, `/api/booking/lookup?ref=`
-- [ ] Bundles: `/api/bundle/types`, `/api/bundle/hold`, `/api/bundle/confirm`, `/api/bundle/watch`, `/api/bundle/lookup?ref=`, `/api/bundle/redeem`
-- [ ] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`) — **moves funds: show tx old vs new**
+- [x] Bundles: `/api/bundle/types`, `/api/bundle/hold`, `/api/bundle/confirm`, `/api/bundle/watch`, `/api/bundle/lookup?ref=`, `/api/bundle/redeem`
+- [x] Basket (`/api/cart/checkout`, `/api/cart/watch`), ad slot (`/api/banner/rates|hold|creative|watch|confirm`), Solana Pay QR (same vendored lib + hash)
+- [ ] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`, now `src/lib/send.ts`) — **built; the transaction the wallet is asked to sign is
+      byte for byte the old page's (TransferChecked, 262.50 USDC, Solana Pay reference). Awaiting your review before this is ticked.**
+- Fixes kept on purpose: the basket now shows "That time has gone — taken out of your basket" (the old page wiped it as it set it) and the review
+  screen drops a removed line (the old one kept it, with the old total); a service's meta line is shown as text, not HTML (creator-set).
+- Proof: `test/browser/next-feature6.test.mjs` (94 checks: rate card ±discount, every lookup kind, slot → wallet payment, consult paid by scan,
+  enquiry, basket incl. a line that went, both bundle timings, redeeming a credit, ad artwork, refund, a hold already over, sign-in-first).
 
 ### Feature 7 — Referrals / partner links
 - [x] Referrals panel (`referrals.json`, read on every open; empty/missing → "Coming soon"; logo falls back to its letter;
@@ -282,6 +288,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 6 migrated: Book The Fox (rate card, lookup, slots, basket, bundles, ad slot, Solana Pay). Test 94/94; the USDC
+  payment transaction matches the old page byte for byte. Payment item left unticked for review.
 
 - 2026-12-09 — Feature 8 migrated: Moon Rangers tab (stats, charts, explore, lookup, missions, picker, stake card). Test 657/657.
   Devnet on-chain staking code ported in `src/lib/stake.ts`; its transaction comparison is Feature 9.

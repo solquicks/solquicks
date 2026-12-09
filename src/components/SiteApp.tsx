@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { restoreSession } from '@/lib/api';
 import { inviteFromUrl } from '@/lib/invite';
 import { loadCreator } from '@/lib/site';
@@ -10,6 +10,7 @@ import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
+import Book from './Book';
 import Games from './Games';
 import Moon from './Moon';
 import Referrals from './Referrals';
@@ -41,6 +42,21 @@ export default function SiteApp() {
   const { creator, noSite, wallet } = useSiteState();
   const [active, setActive] = useState('links');
   const [modal, setModal] = useState(false);
+  // Anything waiting on the connect sheet (paying with a wallet) carries on once it closes.
+  const modalWaiters = useRef<(() => void)[]>([]);
+  const connectAndWait = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        modalWaiters.current.push(resolve);
+        setModal(true);
+      }),
+    [],
+  );
+  const closeModal = useCallback(() => {
+    setModal(false);
+    const waiting = modalWaiters.current.splice(0);
+    waiting.forEach((r) => r());
+  }, []);
 
   // Which tabs this site offers: all of them here, the creator's choice on theirs.
   const { quickTabs, menuTabs, available } = useMemo(() => {
@@ -127,6 +143,8 @@ export default function SiteApp() {
               <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (
               <Games />
+            ) : t.tab === 'book' ? (
+              <Book active={active === 'book'} onConnect={connectAndWait} />
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (
@@ -152,7 +170,7 @@ export default function SiteApp() {
         </div>
       )}
 
-      {modal && <WalletModal onClose={() => setModal(false)} />}
+      {modal && <WalletModal onClose={closeModal} />}
     </>
   );
 }
