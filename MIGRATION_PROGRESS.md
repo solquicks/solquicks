@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | All 14 features built (2026-12-09); money/NFT transactions of F6, F9–F14 awaiting your review; next: Step 4 |
+| 3 — Migrate features (14, lowest risk first) | ✅ DONE | All 14 features done (2026-12-09; money/NFT transactions of F6, F9–F14 reviewed and approved); next: Step 4 |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -111,9 +111,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] Book The Fox (`book`) — quick-bar — `src/components/Book.tsx`
 - [x] Referrals (`referrals`)
 - [x] Games (`games`) — static card, moved with Feature 5
-- [ ] Savings (`defi`) — Reflect USDC
-- [ ] Cleanup (`cleanup`)
-- [ ] Swap (`swap`) — quick-bar
+- [x] Savings (`defi`) — Reflect USDC
+- [x] Cleanup (`cleanup`)
+- [x] Swap (`swap`) — quick-bar
 - [x] Moon Rangers (`moon`) — `src/components/Moon.tsx` (on-chain staking is Feature 9)
 - [x] Coming-soon pages generated from `SOON_TABS`: Mine Bitcoin (`mine`), Gacha (`gacha`), Travel (`travel`), Wishlist (`wishlist`) — with partner credits
 - [x] Nav: burger menu (Contact first, rest alphabetical), quick bar (Swap/Store/Book), current-tab label, wallet chip
@@ -193,8 +193,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
       `/api/booking/brief`, `/api/booking/confirm`, `/api/booking/watch`, `/api/booking/lookup?ref=`
 - [x] Bundles: `/api/bundle/types`, `/api/bundle/hold`, `/api/bundle/confirm`, `/api/bundle/watch`, `/api/bundle/lookup?ref=`, `/api/bundle/redeem`
 - [x] Basket (`/api/cart/checkout`, `/api/cart/watch`), ad slot (`/api/banner/rates|hold|creative|watch|confirm`), Solana Pay QR (same vendored lib + hash)
-- [ ] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`, now `src/lib/send.ts`) — **built; the transaction the wallet is asked to sign is
-      byte for byte the old page's (TransferChecked, 262.50 USDC, Solana Pay reference). Awaiting your review before this is ticked.**
+- [x] Payments (USDC transfer built by `sendUsdc` → `sendInstructions`, now `src/lib/send.ts`) — **built; the transaction the wallet is asked to sign is
+      byte for byte the old page's (TransferChecked, 262.50 USDC, Solana Pay reference). Reviewed and approved 2026-12-09.**
 - Fixes kept on purpose: the basket now shows "That time has gone — taken out of your basket" (the old page wiped it as it set it) and the review
   screen drops a removed line (the old one kept it, with the old total); a service's meta line is shown as text, not HTML (creator-set).
 - Proof: `test/browser/next-feature6.test.mjs` (94 checks: rate card ±discount, every lookup kind, slot → wallet payment, consult paid by scan,
@@ -217,47 +217,47 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   a failed ranger check, picker clicks with the requests and alerts compared).
 
 ### Feature 9 — Moon Rangers staking — **moves NFTs: show tx old vs new**
-- [ ] Select Rangers / select all, Stake / Unstake (`chainStake`, `chainUnstake` → `sendChainTx`), `/api/stake`, `/api/unstake`
-      — **built; on `?devnet=1` the stake and unstake transactions (2 Rangers each way) are byte for byte the old page's. Awaiting your review.**
+- [x] Select Rangers / select all, Stake / Unstake (`chainStake`, `chainUnstake` → `sendChainTx`), `/api/stake`, `/api/unstake`
+      — **built; on `?devnet=1` the stake and unstake transactions (2 Rangers each way) are byte for byte the old page's. Reviewed and approved 2026-12-09.**
 - Fixes kept on purpose: the "devnet" note now shows on `?devnet=1` (the prerender hid it); when every transaction fails the status
   goes back to "Ready to stake" (the old page left "Staking 2 of 2…" up).
 - Proof: `test/browser/next-feature9.test.mjs` (23 checks: stake → unstake, and a failing transaction).
 
 ### Feature 10 — Point top-ups (USDC) — **moves funds**
-- [ ] `/api/points/packs`, `/api/points/buy`, `/api/points/confirm`
+- [x] `/api/points/packs`, `/api/points/buy`, `/api/points/confirm`
       — **built (`Points` in `src/components/Store.tsx`, paid on the Book tab's payment screen); the USDC transaction is byte for byte the
-      old page's (TransferChecked, 20 USDC, Solana Pay reference). Awaiting your review.**
+      old page's (TransferChecked, 20 USDC, Solana Pay reference). Reviewed and approved 2026-12-09.**
 - Fixes kept on purpose: "Connect a wallet first" now appears only once the wallet sheet is closed without connecting (the old page
   said it as the sheet opened); the packs are fetched once per visit to the tab (the old page fetched twice on landing); a rate card
   that cannot be drawn shows "Could not load" instead of breaking the page.
 - Proof: `test/browser/next-feature10.test.mjs` (36 checks); `next-feature6` gained the bad-rate-card cases (98).
 
 ### Feature 11 — Wallet cleanup — **destructive (closes / burns)**
-- [ ] Scan `/api/cleanup/scan?wallet=`; Empty accounts → Close; Wrapped SOL → Unwrap and close; Tokens; NFTs; Locked elsewhere;
+- [x] Scan `/api/cleanup/scan?wallet=`; Empty accounts → Close; Wrapped SOL → Unwrap and close; Tokens; NFTs; Locked elsewhere;
       Burn and close (selected) — `sendCleanupBatch` → `sendInstructions`; `/api/cleanup/award`
-- [ ] Rules kept: unpriced ≠ worthless, wSOL never burned, frozen excluded
+- [x] Rules kept: unpriced ≠ worthless, wSOL never burned, frozen excluded
       — **built (`src/components/Cleanup.tsx`); close (18 + 2, two signatures), unwrap and burn transactions are byte for byte the old
-      page's, Token and Token-2022 accounts mixed. Awaiting your review.**
+      page's, Token and Token-2022 accounts mixed. Reviewed and approved 2026-12-09.**
 - Fixes kept on purpose: a scan that fails now says why (the old page wrote it into the hidden results); after a burn the button reads
   "Burn and close" again (the old one kept "Signing 1 of 1…" for the next selection).
 - Proof: `test/browser/next-feature11.test.mjs` (67 checks).
 
 ### Feature 12 — USDC savings (Reflect) — **moves funds**
-- [ ] Deposit / Withdraw toggle, amount, `/api/reflect/apy`, `/api/reflect/quote`, `/api/reflect/deposit`, `/api/reflect/withdraw`,
+- [x] Deposit / Withdraw toggle, amount, `/api/reflect/apy`, `/api/reflect/quote`, `/api/reflect/deposit`, `/api/reflect/withdraw`,
       `/api/reflect/record`, `/api/reflect/history?wallet=`; tx via `sendBuiltTransaction`; "Your savings" history
       — **built (`src/components/Savings.tsx`, `sendBuiltTransaction` in `src/lib/send.ts`); the Worker-built deposit and withdraw
-      transactions reach the wallet byte for byte as on the old page, with the same quoted floor (`minReceived`). Awaiting your review.**
+      transactions reach the wallet byte for byte as on the old page, with the same quoted floor (`minReceived`). Reviewed and approved 2026-12-09.**
 - Proof: `test/browser/next-feature12.test.mjs` (58 checks: four rate states, typing rules, chips, every button reason, quote failure,
   build refused, deposit → receipt → withdraw, history, position and earnings).
 
 ### Feature 13 — Swap (Jupiter) — **moves funds**
 - [x] Token pickers (`/api/swap/tokens`, `/api/swap/search?q=`, `/api/swap/token?mint=`, `/api/swap/prices?ids=`, `/api/swap/holdings?wallet=`)
 - [x] Quote / refresh / slippage (auto + presets) `/api/swap/quote?in=`; build `/api/swap/build`
-- [ ] Send: `sendProtectedSwap` (Helius Sender with tip, `signOnlyFor`) / `sendVersionedTx`; `/api/swap/record`, `/api/swap/failed`,
+- [x] Send: `sendProtectedSwap` (Helius Sender with tip, `signOnlyFor`) / `sendVersionedTx`; `/api/swap/record`, `/api/swap/failed`,
       `/api/swap/pending`, `/api/swap/award`, `/api/swap/points`
 - [x] Your swaps `/api/swap/history?wallet=` (+ show more), Top swappers this week `/api/swap/leaderboard`, Share this swap
 - [x] Jupiter + Titan (SOON) attribution, token info card (market cap, liquidity, holders)
-- Send path **built (`src/components/Swap.tsx`, `src/lib/swaptx.ts`) but left unticked for your review.** The transaction the wallet
+- Send path **built (`src/components/Swap.tsx`, `src/lib/swaptx.ts`) — reviewed and approved 2026-12-09.** The transaction the wallet
   signs matches the old page byte for byte with bot protection off (Jupiter's swap + 0.0003 SOL fee to the treasury), on (+ 5,000
   lamport Sender tip, re-packed through an address lookup table) and with the fee taken in the token (Jupiter's swap unchanged).
 - Proof: `test/browser/next-feature13.test.mjs` (81 checks). Two old bugs fixed and asserted: stale "≈ $" lines under the emptied
@@ -266,8 +266,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   corner-tuck rules); copied from `css/site.css` again.
 
 ### Feature 14 — Soulbound mint (0.1 SOL) — **moves funds**
-- [ ] `mintCollectible` → `sendVersionedTx`; `/api/collectible/claim`; fixture `test/browser/mint-ix.fixture.json` must match
-  — **built (`src/lib/mint.ts`, wired in `Store.tsx`) but left unticked for your review.** With the same asset key on both pages the
+- [x] `mintCollectible` → `sendVersionedTx`; `/api/collectible/claim`; fixture `test/browser/mint-ix.fixture.json` must match
+  — **built (`src/lib/mint.ts`, wired in `Store.tsx`) — reviewed and approved 2026-12-09.** With the same asset key on both pages the
   signed transaction is byte for byte the old one: compute limit 400,000 + Candy Guard `mint_v1` (data `9162c076b8937668 00000000 00`,
   same as the Metaplex SDK fixture, same 15 account flags), 0.1 SOL to `FndhEj…V37m`, signed by the asset.
 - Proof: `test/browser/next-feature14.test.mjs` (26 checks: connect first, minted + claimed 250 points, refused by the guard, chain
@@ -319,6 +319,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Money/NFT items of Features 6 and 9–14 reviewed and approved by the owner; ticked.
 
 - 2026-12-09 — Feature 14: soulbound mint. Test 26/26; mint transaction matches old page and SDK fixture. Left unticked for review.
 
