@@ -11,6 +11,7 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
+import Cleanup from './Cleanup';
 import type { PointsHold } from './Store';
 import Games from './Games';
 import Moon from './Moon';
@@ -164,6 +165,8 @@ export default function SiteApp() {
                 onIncomingTaken={() => setPointsHold(null)}
                 onSwitch={switchTab}
               />
+            ) : t.tab === 'cleanup' ? (
+              <Cleanup onConnect={connectAndWait} />
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (

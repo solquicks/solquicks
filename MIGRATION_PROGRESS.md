@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–10 done (2026-12-09; money/NFT transactions of F6, F9, F10 awaiting review); next: Feature 11 (wallet cleanup) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–11 done (2026-12-09; money/NFT transactions of F6, F9, F10, F11 awaiting review); next: Feature 12 (Reflect savings) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -236,6 +236,11 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] Scan `/api/cleanup/scan?wallet=`; Empty accounts → Close; Wrapped SOL → Unwrap and close; Tokens; NFTs; Locked elsewhere;
       Burn and close (selected) — `sendCleanupBatch` → `sendInstructions`; `/api/cleanup/award`
 - [ ] Rules kept: unpriced ≠ worthless, wSOL never burned, frozen excluded
+      — **built (`src/components/Cleanup.tsx`); close (18 + 2, two signatures), unwrap and burn transactions are byte for byte the old
+      page's, Token and Token-2022 accounts mixed. Awaiting your review.**
+- Fixes kept on purpose: a scan that fails now says why (the old page wrote it into the hidden results); after a burn the button reads
+  "Burn and close" again (the old one kept "Signing 1 of 1…" for the next selection).
+- Proof: `test/browser/next-feature11.test.mjs` (67 checks).
 
 ### Feature 12 — USDC savings (Reflect) — **moves funds**
 - [ ] Deposit / Withdraw toggle, amount, `/api/reflect/apy`, `/api/reflect/quote`, `/api/reflect/deposit`, `/api/reflect/withdraw`,
@@ -298,6 +303,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 11: wallet cleanup. Test 67/67; close, unwrap and burn transactions match byte for byte. Left unticked for review.
 
 - 2026-12-09 — Feature 10: Fox Points top-ups. Test 36/36; the USDC transaction matches byte for byte. Left unticked for review.
 
