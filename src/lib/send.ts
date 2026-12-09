@@ -53,7 +53,7 @@ export function errorText(e: Any, depth = 0): string {
 }
 
 /** Hands a signature to the worker the moment it exists; never awaited, never visible. */
-function registerPendingSwap(signature: string): void {
+export function registerPendingSwap(signature: string): void {
   try {
     fetch(POINTS_API + '/api/swap/pending', {
       method: 'POST',

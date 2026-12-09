@@ -1,0 +1,285 @@
+// Feature 13 (Swap, Jupiter through the Worker): market strip, trending, the
+// picker, quotes and their failures, balances, settings, shared links, history,
+// the weekly board — and the swap itself. The transaction the wallet is asked to
+// sign must be byte for byte the old page's, with bot protection off (Jupiter's
+// transaction plus the SOL fee) and on (plus the Sender tip, re-packed through
+// an address lookup table). Nothing is sent anywhere real.
+//
+//   npm run build && node test/browser/next-feature13.test.mjs
+
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+
+const require = createRequire(import.meta.url);
+const { PublicKey, TransactionMessage, VersionedTransaction, TransactionInstruction, AddressLookupTableAccount, Keypair } = require('@solana/web3.js');
+
+const env = await start();
+const NOW = Date.now();
+const SOL = { mint: 'So11111111111111111111111111111111111111112', symbol: 'SOL', name: 'Solana', decimals: 9, icon: null };
+const USDC = { mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', symbol: 'USDC', name: 'USD Coin', decimals: 6, icon: null };
+const BONK = { mint: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', symbol: 'BONK', name: 'Bonk', decimals: 5, icon: null };
+const ODD = { mint: 'Odd1111111111111111111111111111111111111111', symbol: 'ODD', name: 'Odd token', decimals: 6, icon: null, verified: false, warnings: ['Freeze authority is set'] };
+const BLOCKHASH = 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N';
+const TREASURY = 'GmH5dCCSkCJiM5ndYGHH8M6KKxKDn9SnkmNPDZKzk5R7';
+const key = (n) => Keypair.fromSeed(new Uint8Array(32).fill(n)).publicKey;
+const ALT = key(40);
+const ALT_ADDRS = [key(41), key(42), key(43)];
+
+// Stands in for Jupiter's transaction: v0, paid by the wallet, reaching two
+// accounts through a lookup table, so re-packing has to resolve it.
+function jupiterTx(tag) {
+  const table = new AddressLookupTableAccount({ key: ALT, state: { deactivationSlot: BigInt('18446744073709551615'), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, authority: undefined, addresses: ALT_ADDRS } });
+  const ix = new TransactionInstruction({
+    programId: new PublicKey('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'),
+    keys: [{ pubkey: new PublicKey(WALLET), isSigner: true, isWritable: true }, { pubkey: ALT_ADDRS[0], isSigner: false, isWritable: true }, { pubkey: ALT_ADDRS[2], isSigner: false, isWritable: false }],
+    data: Buffer.from(tag),
+  });
+  const msg = new TransactionMessage({ payerKey: new PublicKey(WALLET), recentBlockhash: BLOCKHASH, instructions: [ix] }).compileToV0Message([table]);
+  return Buffer.from(new VersionedTransaction(msg).serialize()).toString('base64');
+}
+const altAccount = () => {
+  const bytes = Buffer.alloc(56 + 32 * ALT_ADDRS.length);
+  ALT_ADDRS.forEach((a, i) => a.toBuffer().copy(bytes, 56 + 32 * i));
+  return { data: [bytes.toString('base64'), 'base64'], executable: false, lamports: 1, owner: 'AddressLookupTab1e1111111111111111111111111', rentEpoch: 0, space: bytes.length };
+};
+
+const rpc = (b) => (m, params) => {
+  if (m === 'getBalance') return { context: { slot: 1 }, value: Math.round(b.sol * 1e9) };
+  if (m === 'getTokenAccountsByOwner') {
+    const mint = params[1].mint;
+    const ui = b[mint] || 0;
+    return { context: { slot: 1 }, value: ui ? [{ pubkey: WALLET, account: { data: { parsed: { info: { mint, tokenAmount: { uiAmount: ui, amount: '1', decimals: 6 } }, type: 'account' }, program: 'spl-token', space: 165 }, executable: false, lamports: 2039280, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 165 } }] : [] };
+  }
+  if (m === 'getMultipleAccounts') return { context: { slot: 1 }, value: params[0].map(() => altAccount()) };
+  if (m === 'sendTransaction') return '5'.repeat(88);
+  if (m === 'getSignatureStatuses') return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+  if (m === 'getBlockHeight') return 10;
+  if (m === 'getLatestBlockhash') return { context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 1000 } };
+  return null;
+};
+
+const PRICES = { [SOL.mint]: 150, [USDC.mint]: 1, [BONK.mint]: 0.00002, [ODD.mint]: 0.5 };
+const RATE = (inM, outM) => PRICES[inM] / PRICES[outM];
+const DEC = { [SOL.mint]: 9, [USDC.mint]: 6, [BONK.mint]: 5, [ODD.mint]: 6 };
+
+const makeWorker = (o) => (p, url, body) => {
+  const q = url.searchParams;
+  if (p === '/api/swap/tokens') return { tokens: [SOL, USDC, BONK] };
+  if (p === '/api/swap/prices') return { prices: Object.fromEntries(q.get('ids').split(',').map((m) => [m, PRICES[m]])) };
+  if (p === '/api/swap/quote') {
+    if (o.quote) { const r = o.quote(q); if (r) return r; }
+    const inM = q.get('in'), outM = q.get('out');
+    const amount = Number(q.get('amount'));
+    const out = Math.floor((amount / 10 ** DEC[inM]) * RATE(inM, outM) * 0.997 * 10 ** DEC[outM]);
+    return {
+      quote: { inputMint: inM, outputMint: outM, inAmount: String(amount), outAmount: String(out), otherAmountThreshold: String(Math.floor(out * 0.995)), priceImpactPct: o.impact || '0.0012', slippageBps: 50, swapUsdValue: String((amount / 10 ** DEC[inM]) * PRICES[inM]), platformFee: { amount: String(Math.floor(out * 0.002)), feeBps: 20 }, routePlan: [{ swapInfo: { label: 'Raydium' }, percent: 100 }, { swapInfo: { label: 'Orca' }, percent: 100 }] },
+      ...(o.solFee ? { feeLamports: 300000, feeBps: 20, fullFeeBps: 20 } : { feeMint: outM, feeBps: o.holder ? 10 : 20, fullFeeBps: 20 }),
+      holder: !!o.holder, tier: o.holder ? 'ranger' : null, autoSlippage: q.get('slippage') === 'auto', slippageBps: 50,
+    };
+  }
+  if (p === '/api/swap/build') {
+    if (o.buildError) return { error: o.buildError };
+    return { swapTransaction: jupiterTx('swap ' + body.quote.inAmount + ' ' + body.speed), lastValidBlockHeight: 1000, ...(o.solFee ? { feeTransfer: { to: TREASURY, lamports: 300000 } } : {}) };
+  }
+  if (p === '/api/swap/token') {
+    const mint = q.get('mint');
+    const t = [SOL, USDC, BONK, ODD].find((x) => x.mint === mint);
+    return t ? { token: { ...t, verified: t !== ODD, warnings: t.warnings || [], price: PRICES[mint], change24h: mint === BONK.mint ? -4.2 : 1.5, mcap: 1.2e9, liquidity: 4.5e7, holders: 812345 } } : {};
+  }
+  if (p === '/api/swap/search') return { tokens: /odd/i.test(q.get('q')) ? [ODD] : [] };
+  if (p === '/api/swap/holdings') return { totalUsd: 500, tokens: [{ ...SOL, amount: 2, usd: 300, verified: true }, { ...USDC, amount: 200, usd: 200, verified: true }, { mint: key(9).toBase58(), symbol: 'SPAM', name: 'spam', decimals: 0, amount: 1000, usd: 0, verified: false }] };
+  if (p === '/api/swap/history') return { swaps: o.history || [], savedUsd: o.history ? 1.25 : 0 };
+  if (p === '/api/swap/leaderboard') return { top: o.board || [], weekEnd: NOW + 3 * 86400000 + 5 * 3600000, prizes: [500, 250, 100], minUsd: 10, lastWeek: [] };
+  if (p === '/api/market/tokens') return { tokens: [{ ...BONK, price: 0.00002, change24h: 12.5, volume24h: 3.4e8 }, { ...USDC, price: 1, change24h: 0, volume24h: 9e9 }] };
+  if (p === '/api/market/trending') return { pools: [{ mint: BONK.mint, symbol: 'BONK', price: 0.00002, change: 3.1, liquidity: 2e6, volume: 9e6, createdAt: NOW - 3600000 }], at: NOW - 600000 };
+  if (p === '/api/swap/points') return { minUsd: 5, perUsd: 2, remaining: 400 };
+  if (p === '/api/swap/award') return { awarded: 60, player: { points: 60, total: 60, log: [] } };
+  if (p === '/api/swap/record') return { ok: true };
+  if (p === '/api/swap/pending' || p === '/api/swap/failed') return { ok: true };
+};
+
+const read = async (page, tag) => {
+  await page.waitForTimeout(900);
+  return tag + ' ' + JSON.stringify({
+    text: await page.$eval('#panel-swap', (e) => e.innerText.replace(/↻ \d+s/g, '↻').replace(/\s+/g, ' ').trim()),
+    go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
+    msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
+    out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
+    on: await page.$$eval('#panel-swap button.on', (bs) => bs.map((b) => b.textContent.trim()).join(',')),
+    warn: await page.$$eval('#panel-swap .sw-warn', (es) => es.length),
+  });
+};
+
+async function both(label, o, script, path = '/#swap') {
+  const seen = {};
+  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
+    const b = await open(env, base, path, { rpc: rpc(o.bal || { sol: 0 }), wallet: o.wallet, signedIn: o.signedIn, worker: makeWorker(o) });
+    await b.page.waitForSelector('#panel-swap.active');
+    await b.page.waitForFunction(() => document.querySelector('#sw-unit').textContent !== '$' || document.querySelector('#sw-unit').classList.contains('on'), null, { timeout: 10000 }).catch(() => {});
+    const snaps = [];
+    try {
+      await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
+    } catch (e) {
+      console.log('   [' + who + '] stopped; errors:', b.errors.join(' | '));
+      throw e;
+    }
+    seen[who] = {
+      snaps,
+      posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body).replace(/ @ at [^"]*/, '')),
+      quotes: b.calls.filter((c) => c.path === '/api/swap/quote').map((c) => c.search),
+      signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
+      errors: b.errors,
+    };
+    await b.close();
+  }
+  for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
+    const old = seen.old.snaps[i] || '';
+    const step = old.split(' {')[0];
+    // Deliberate fixes: the old page left stale "≈ $" lines under emptied boxes after a swap.
+    const norm = (x) => ((o.fixed || []).includes('stale-usd') && step === 'swapped' ? String(x).replace(/≈ \$[\d,.]+ /g, '') : x);
+    if (!eq(label + ': ' + step + ' same as old', norm(seen.new.snaps[i]), norm(old)) && process.env.SHOW) console.log('     old:', old);
+  }
+  if ((o.fixed || []).includes('stale-usd')) ok(label + ': fixed — no stale dollar lines under the emptied boxes', !/≈ \$/.test(seen.new.snaps[seen.new.snaps.length - 1]), seen.new.snaps.at(-1));
+  const lastQuote = (s) => s.quotes[s.quotes.length - 1] || '';
+  eq(label + ': last quote asked the same', lastQuote(seen.new), lastQuote(seen.old));
+  if (!eq(label + ': requests sent the same', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
+  eq(label + ': transactions signed', seen.new.signed.length, seen.old.signed.length);
+  for (let i = 0; i < seen.old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.old.signed[i]));
+  if (process.env.DUMP && seen.old.signed.length) { const f = process.env.DUMP; const all = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {}; all[label] = { old: seen.old.signed[0], new: seen.new.signed[0] }; fs.writeFileSync(f, JSON.stringify(all)); }
+  eq(label + ': no page errors', seen.new.errors.join(' | '), '');
+  return seen;
+}
+
+const type = async (page, v) => { await page.fill('#sw-in-amount', v); };
+const fixRandom = (page) => page.evaluate(() => { Math.random = () => 0.35; });
+const swapped = (page) => page.waitForFunction(() => /Swapped|Sent|cancel|price|Not enough|took too long/.test(document.querySelector('#sw-msg').innerText), null, { timeout: 15000 });
+
+try {
+  console.log('landing and quoting, signed out');
+  await both('signed out', {}, async (page, s) => {
+    await s('landed');
+    await type(page, '2');
+    await s('quoted');
+    await page.click('#sw-unit');
+    await s('dollars');
+    await page.click('#sw-unit');
+    await page.click('[data-bps="100"]');
+    await s('slippage 1%');
+    await page.click('[data-speed="turbo"]');
+    await page.click('[data-protect="off"]');
+    await s('turbo, protection off');
+    await page.click('.sw-flip button');
+    await s('flipped');
+    await type(page, '');
+    await s('cleared');
+  });
+
+  console.log('the picker');
+  await both('picker', {}, async (page, s) => {
+    await page.click('#sw-out-token');
+    await s('open');
+    await page.click('.sw-star >> nth=2');
+    await s('starred');
+    await page.fill('#sw-search', 'odd');
+    await s('searched');
+    await page.click('.sw-result-pick >> nth=0');
+    await s('chose ODD');
+    await page.click('#sw-in-token');
+    await page.fill('#sw-search', 'zzz');
+    await s('nothing found');
+    await page.click('.sw-picker-x');
+    await page.click('.mk-chip >> nth=0');
+    await s('market pick');
+    await page.click('[data-win="1h"]');
+    await s('trend 1h');
+  });
+
+  console.log('quote trouble');
+  await both('no route', { quote: () => ({ error: 'No route found for this pair.' }) }, async (page, s) => { await type(page, '1'); await s('no route'); });
+  await both('big impact', { impact: '0.05' }, async (page, s) => { await type(page, '1'); await s('impact'); });
+
+  console.log('a wallet');
+  const bal = { sol: 2.5, [USDC.mint]: 40 };
+  const board = [{ rank: 1, wallet: WALLET, usd: 120, swaps: 3, tier: 'ranger' }, { rank: 2, wallet: TREASURY, usd: 50, swaps: 1, tier: 'collectible' }];
+  const history = Array.from({ length: 7 }, (_, i) => ({ in_amount: 1 + i, in_symbol: 'SOL', in_mint: SOL.mint, out_amount: 150 * (1 + i), out_symbol: '', out_mint: USDC.mint, usd: 150 * (1 + i), points: i ? 10 : 0, signature: 'sig' + i, ts: NOW - i * 86400000 }));
+  await both('wallet', { wallet: true, bal, board, history, holder: true }, async (page, s) => {
+    await connect(page);
+    await s('connected');
+    await page.click('#sw-pcts button >> nth=1');
+    await s('half');
+    await page.click('#sw-pcts button >> nth=2');
+    await s('max');
+    await type(page, '2.49');
+    await s('leaves too little SOL');
+    await type(page, '9');
+    await s('not enough');
+    await page.click('#sw-history-more');
+    await s('all history');
+    await page.click('#sw-in-token');
+    await s('your tokens');
+    await page.click('.sw-hidden-toggle');
+    await s('spam shown');
+  });
+
+  console.log('swapping');
+  const swapOff = await both('protection off, SOL fee', { wallet: true, bal, solFee: true, signedIn: true, fixed: ['stale-usd'] }, async (page, s) => {
+    await connect(page);
+    await type(page, '0.5');
+    await page.waitForTimeout(800);
+    await page.click('[data-protect="off"]');
+    await s('quoted');
+    await page.click('#sw-go');
+    await swapped(page);
+    await s('swapped');
+  });
+  ok('protection off: the signed swap carries the SOL fee to the treasury', swapOff.new.signed.length === 1 && swapOff.new.posts.some((p) => p.startsWith('/api/swap/award')), swapOff.new.posts);
+  const swapOn = await both('protection on, Sender tip', { wallet: true, bal, solFee: true, fixed: ['stale-usd'] }, async (page, s) => {
+    await connect(page);
+    await fixRandom(page);
+    await type(page, '0.5');
+    await page.waitForTimeout(800);
+    await page.click('[data-protect="on"]');
+    await page.click('#sw-go');
+    await swapped(page);
+    await s('swapped');
+  });
+  ok('protection on: signed without sending, re-packed through the lookup table', swapOn.new.signed.length === 1, swapOn.new.signed.length);
+  await both('fee in the token, protection off', { wallet: true, bal, fixed: ['stale-usd'] }, async (page, s) => {
+    await connect(page);
+    await type(page, '0.5');
+    await page.waitForTimeout(800);
+    await page.click('[data-protect="off"]');
+    await page.click('#sw-go');
+    await swapped(page);
+    await s('swapped');
+  });
+  await both('slippage refusal', { wallet: true, bal, buildError: 'Simulation failed: custom program error: 0x1771' }, async (page, s) => {
+    await connect(page);
+    await type(page, '0.5');
+    await page.waitForTimeout(800);
+    await page.click('#sw-go');
+    await swapped(page);
+    await s('refused');
+    await page.click('.sw-fixbtn');
+    await s('raised to 1%');
+  });
+
+  console.log('a shared link');
+  // Old page: loadSwap ran twice on landing and the second run reset the pair to
+  // SOL → USDC after the link had set it, keeping only the amount. Fixed; the
+  // new page must open the pair the link names.
+  {
+    const b = await open(env, env.NEW, '/?swap=USDC-BONK&amount=25', { rpc: rpc({ sol: 0 }), worker: makeWorker({}) });
+    await b.page.waitForSelector('#panel-swap.active');
+    await b.page.waitForTimeout(1500);
+    const got = await b.page.evaluate(() => [document.querySelector('#sw-in-token').textContent, document.querySelector('#sw-out-token').textContent, document.querySelector('#sw-in-amount').value, location.search + location.hash].join(' '));
+    eq('link: fixed — opens USDC → BONK with 25, and the address loses the link', got, 'USDC BONK 25 #swap');
+    eq('link: no page errors', b.errors.join(' | '), '');
+    await b.close();
+  }
+  await both('bad link', {}, async (page, s) => { await s('opened'); }, '/?swap=USDC-Nope&amount=25');
+} finally {
+  await env.stop();
+}
+done();

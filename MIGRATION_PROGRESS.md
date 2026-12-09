@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–12 done (2026-12-09; money/NFT transactions of F6, F9–F12 awaiting review); next: Feature 13 (Jupiter swap) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–13 done (2026-12-09; money/NFT transactions of F6, F9–F13 awaiting review); next: Feature 14 (soulbound mint) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -251,12 +251,19 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   build refused, deposit → receipt → withdraw, history, position and earnings).
 
 ### Feature 13 — Swap (Jupiter) — **moves funds**
-- [ ] Token pickers (`/api/swap/tokens`, `/api/swap/search?q=`, `/api/swap/token?mint=`, `/api/swap/prices?ids=`, `/api/swap/holdings?wallet=`)
-- [ ] Quote / refresh / slippage (auto + presets) `/api/swap/quote?in=`; build `/api/swap/build`
+- [x] Token pickers (`/api/swap/tokens`, `/api/swap/search?q=`, `/api/swap/token?mint=`, `/api/swap/prices?ids=`, `/api/swap/holdings?wallet=`)
+- [x] Quote / refresh / slippage (auto + presets) `/api/swap/quote?in=`; build `/api/swap/build`
 - [ ] Send: `sendProtectedSwap` (Helius Sender with tip, `signOnlyFor`) / `sendVersionedTx`; `/api/swap/record`, `/api/swap/failed`,
       `/api/swap/pending`, `/api/swap/award`, `/api/swap/points`
-- [ ] Your swaps `/api/swap/history?wallet=` (+ show more), Top swappers this week `/api/swap/leaderboard`, Share this swap
-- [ ] Jupiter + Titan (SOON) attribution, token info card (market cap, liquidity, holders)
+- [x] Your swaps `/api/swap/history?wallet=` (+ show more), Top swappers this week `/api/swap/leaderboard`, Share this swap
+- [x] Jupiter + Titan (SOON) attribution, token info card (market cap, liquidity, holders)
+- Send path **built (`src/components/Swap.tsx`, `src/lib/swaptx.ts`) but left unticked for your review.** The transaction the wallet
+  signs matches the old page byte for byte with bot protection off (Jupiter's swap + 0.0003 SOL fee to the treasury), on (+ 5,000
+  lamport Sender tip, re-packed through an address lookup table) and with the fee taken in the token (Jupiter's swap unchanged).
+- Proof: `test/browser/next-feature13.test.mjs` (81 checks). Two old bugs fixed and asserted: stale "≈ $" lines under the emptied
+  boxes after a swap; a shared `?swap=` link lost its pair on landing (two token loads raced and the second reset it to SOL → USDC).
+- Also found: `app/globals.css` had not been re-synced after the main merge (missing the market-strip, `.sr-only`, no-site link and
+  corner-tuck rules); copied from `css/site.css` again.
 
 ### Feature 14 — Soulbound mint (0.1 SOL) — **moves funds**
 - [ ] `mintCollectible` → `sendVersionedTx`; `/api/collectible/claim`; fixture `test/browser/mint-ix.fixture.json` must match
@@ -307,6 +314,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 13: Swap. Test 81/81; three swap transactions match byte for byte. Send path left unticked for review. globals.css re-synced with css/site.css.
 
 - 2026-12-09 — Feature 12: Savings (Reflect). Test 58/58; deposit and withdraw transactions match. Left unticked for review.
 

@@ -13,6 +13,7 @@ import FoxPoints from './FoxPoints';
 import Book from './Book';
 import Cleanup from './Cleanup';
 import Savings from './Savings';
+import Swap from './Swap';
 import type { PointsHold } from './Store';
 import Games from './Games';
 import Moon from './Moon';
@@ -166,6 +167,8 @@ export default function SiteApp() {
                 onIncomingTaken={() => setPointsHold(null)}
                 onSwitch={switchTab}
               />
+            ) : t.tab === 'swap' ? (
+              <Swap active={active === 'swap'} onConnect={connectAndWait} />
             ) : t.tab === 'defi' ? (
               <Savings active={active === 'defi'} onConnect={() => setModal(true)} />
             ) : t.tab === 'cleanup' ? (
