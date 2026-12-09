@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–2 done (2026-12-09); next: Feature 3 (Daily claim) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–3 done (2026-12-09); next: Feature 4 (Coin flip) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -106,7 +106,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 ### Tabs (14) — menu, quick bar, hash routing
 
 - [x] Contact (`links`) — landing tab
-- [x] Fox Points (`leaderboard`) — daily claim (F3) and Points Flip (F4) join this tab when they move
+- [x] Fox Points (`leaderboard`) — Points Flip (F4) joins this tab when it moves
 - [ ] Store (`store`) — quick-bar
 - [ ] Book The Fox (`book`) — quick-bar
 - [ ] Referrals (`referrals`)
@@ -161,7 +161,12 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   — identical apart from the daily-claim button (Feature 3).
 
 ### Feature 3 — Daily claim
-- [ ] `/api/claim` (button hidden until available)
+- [x] Daily claim button → `POST /api/visit` (the old checklist said `/api/claim`; that is the staking claim, Feature 13).
+      Signed out: disabled, "Connect a wallet to claim"; signed in: "Claim N daily points" (N = `dailyAmount`, default 10),
+      "Claiming…" while asking, "Claimed today — back tomorrow" once `dailyAvailable` is false; a refused claim leaves it ready.
+- Proof: daily-claim section of `test/browser/next-feature2.test.mjs` — the button compared old vs new in every case, and a
+  slowed claim clicked on both pages with button, balance, activity and board compared before / during / after; one POST
+  with the session token, same as the old page. Screenshots `step3-points-*` now identical to live, button included.
 
 ### Feature 4 — Coin flip (points only)
 - [ ] Heads/Tails pick, Flip → `/api/flip`
@@ -257,6 +262,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 3 migrated: daily claim. Points test now 183/183; feature 1 40/40; site 735/735, launch 174/174, CSP 51/51.
 
 - 2026-12-09 — Feature 2 migrated: Fox Points tab (balance, game points, invite, code entry, Top Foxes, how to earn,
   activity). New test 124/124 compares old page and new build side by side; feature 1 40/40; site 735/735, launch 174/174, CSP 51/51.

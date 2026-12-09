@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, pointsTotal } from '@/lib/api';
 import { BOARD_OPENS_AT, POINTS_API } from '@/lib/config';
 import { clearPendingInvite, inviteLinkFor, pendingInvite } from '@/lib/invite';
-import { getState, useSiteState, type Player } from '@/lib/store';
+import { getState, setState, useSiteState, type Player } from '@/lib/store';
 
 // The Fox Points tab: balance, Moon Rangers game points, invite, "Got a code?",
 // Top Foxes, how to earn, recent activity. Port of FoxPoints.render,
 // renderLeaderboard, loadInvite and loadGamePoints from the old page, with the
-// same ids and class names. Daily claim (Feature 3) and Points Flip (Feature 4)
-// are added to this tab when they move over.
+// same ids and class names. Points Flip (Feature 4) is added to this tab when
+// it moves over.
 
 const FOX_EVENTS: Record<string, string> = {
   visit: 'Daily points 👋',
@@ -428,6 +428,40 @@ function Invite({ token }: { token: string | null }) {
   );
 }
 
+// ── Daily points ─────────────────────────────────────────────────────
+// Claimed on a button rather than automatically: an automatic claim ran before
+// the session finished restoring and the points went nowhere.
+
+function DailyClaim({ token, player }: { token: string | null; player: Player | null }) {
+  const [claiming, setClaiming] = useState(false);
+  const amount = (player && (player.dailyAmount as number)) || 10;
+
+  const claim = async () => {
+    if (claiming) return;
+    setClaiming(true);
+    if (token && player) {
+      const r = await api<{ player?: Player }>('/api/visit', { method: 'POST' });
+      if (r && r.player && getState().session.token === token) setState({ session: { token, player: r.player } });
+    }
+    setClaiming(false);
+  };
+
+  // Signed out there is nowhere to put the points, so the button says so.
+  const available = !!player && player.dailyAvailable !== false;
+  const text = claiming
+    ? 'Claiming…'
+    : !player
+      ? 'Connect a wallet to claim'
+      : available
+        ? 'Claim ' + amount + ' daily points'
+        : 'Claimed today — back tomorrow';
+  return (
+    <button className="daily-claim" id="daily-claim" onClick={claim} disabled={claiming || !available}>
+      {text}
+    </button>
+  );
+}
+
 // ── The tab ──────────────────────────────────────────────────────────
 
 export default function FoxPoints() {
@@ -462,7 +496,7 @@ export default function FoxPoints() {
             </>
           )}
         </p>
-        <button className="daily-claim" id="daily-claim" hidden></button>
+        <DailyClaim token={token} player={player} />
       </div>
 
       <GamePoints token={signedIn} />

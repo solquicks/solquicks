@@ -1,4 +1,4 @@
-// Feature 2 (Fox Points tab: balance, activity, how to earn, Top Foxes, invite,
+// Features 2 and 3 (Fox Points tab + daily claim: balance, activity, how to earn, Top Foxes, invite,
 // "Got a code?", Moon Rangers game points) on the Next.js build (out/).
 // Each case loads the OLD page (index.html) and the NEW build with the same
 // stubbed Worker, then checks the two say the same thing. The Worker is
@@ -63,7 +63,7 @@ const INVITE = {
  * Opens a page with a stubbed Worker. `signedIn` seeds the same fox_session
  * both versions read. Records every Worker call in `calls`.
  */
-async function open(base, path, { signedIn = false, player = PLAYER, board = BOARD, invite = INVITE, game = null, pending = null, bindReply = null, claimReply = null } = {}) {
+async function open(base, path, { signedIn = false, player = PLAYER, board = BOARD, invite = INVITE, game = null, pending = null, bindReply = null, claimReply = null, visitReply = null, visitDelay = 0 } = {}) {
   const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   const page = await ctx.newPage();
   const errors = [];
@@ -87,6 +87,11 @@ async function open(base, path, { signedIn = false, player = PLAYER, board = BOA
     if (p === '/api/invite/bind') body = bindReply || { ok: true, note: 'Code accepted — welcome.' };
     if (p === '/api/invite/claim') body = claimReply || { claimed: 5 };
     if (p === '/api/game/pending') body = game || { totals: {} };
+    if (p === '/api/visit') {
+      body = visitReply || { player: { ...player, points: player.points + 10, total: (player.total ?? player.points) + 10, dailyAvailable: false,
+        log: [{ e: 'visit', t: Date.UTC(2026, 11, 9), p: 10 }, ...(player.log || [])] } };
+      if (visitDelay) return new Promise((r) => setTimeout(r, visitDelay)).then(() => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
+    }
     if (p === '/api/game/pending/claim') body = { claimed: 40, holderBoost: 1.25, totals: { earned: 0, claimed: 40, approved: 0 } };
     if (p === '/api/site') body = { site: null };
     if (p === '/api/banner/live') body = { slot: null };
@@ -97,7 +102,7 @@ async function open(base, path, { signedIn = false, player = PLAYER, board = BOA
 }
 
 // What a visitor reads in each part of the tab ('' when it is hidden).
-const READ = ['#lb-total', '#lb-rank-note', '#gp-card', '#iv-card', '#iv-enter-card', '#lb-table', '#lb-log', '.lb-chain-note'];
+const READ = ['#lb-total', '#lb-rank-note', '#daily-claim', '#gp-card', '#iv-card', '#iv-enter-card', '#lb-table', '#lb-log', '.lb-chain-note'];
 async function readTab(page) {
   await page.waitForFunction(() => !document.querySelector('#lb-table')?.textContent.includes('Loading'));
   await page.waitForTimeout(300); // invite and game cards arrive a moment after
@@ -264,6 +269,65 @@ try {
     await b.page.waitForTimeout(300);
     eq('back to signed out', (await b.page.innerText('#lb-rank-note')).trim(), 'Connect a wallet to start earning Fox Points.');
     ok('invite card hidden', await b.page.isHidden('#iv-card'));
+    await b.close();
+  }
+
+  console.log('daily claim (feature 3)');
+  {
+    // Already claimed today, and a custom amount: both versions say the same.
+    await compare('claimed today', { signedIn: true, player: { ...PLAYER, dailyAvailable: false } }).then((b) => b.close());
+    await compare('custom amount', { signedIn: true, player: { ...PLAYER, dailyAmount: 25 } }).then((b) => b.close());
+
+    // Click it on both, slowly, and compare each step.
+    const read = async (page) => ({
+      text: (await page.textContent('#daily-claim')).trim(), disabled: await page.isDisabled('#daily-claim'),
+      total: (await page.textContent('#lb-total')).trim(), log: (await page.innerText('#lb-log')).replace(/\s+/g, ' ').trim(),
+      board: (await page.innerText('#lb-table')).replace(/\s+/g, ' ').trim(),
+    });
+    const seen = {};
+    for (const [who, base] of [['old', OLD], ['new', NEW]]) {
+      const b = await open(base, '/#leaderboard', { signedIn: true, visitDelay: 600 });
+      await b.page.waitForFunction(() => /Claim 10 daily points/.test(document.querySelector('#daily-claim')?.textContent || ''));
+      seen[who] = { before: await read(b.page) };
+      await b.page.click('#daily-claim');
+      await b.page.waitForFunction(() => /Claiming/.test(document.querySelector('#daily-claim')?.textContent || ''));
+      seen[who].during = await read(b.page);
+      await b.page.waitForFunction(() => /back tomorrow/.test(document.querySelector('#daily-claim')?.textContent || ''));
+      await b.page.waitForTimeout(300);
+      seen[who].after = await read(b.page);
+      seen[who].posts = b.calls.filter((c) => c.path === '/api/visit').map((c) => c.method + ' ' + c.auth);
+      seen[who].errors = b.errors.join(' | ');
+      await b.close();
+    }
+    for (const step of ['before', 'during', 'after']) {
+      for (const k of Object.keys(seen.old[step])) eq('claim ' + step + ': ' + k + ' same as old', JSON.stringify(seen.new[step][k]), JSON.stringify(seen.old[step][k]));
+    }
+    eq('before: offers the claim', seen.new.before.text, 'Claim 10 daily points');
+    ok('during: disabled while asking', seen.new.during.disabled);
+    eq('after: balance went up by 10', seen.new.after.total, (1544).toLocaleString());
+    ok('after: the claim is in the activity list', seen.new.after.log.startsWith('Daily points 👋'), seen.new.after.log);
+    ok('after: disabled until tomorrow', seen.new.after.disabled);
+    eq('one POST with the session', seen.new.posts.join(','), 'POST Bearer tok');
+    eq('same request as the old page', seen.new.posts.join(','), seen.old.posts.join(','));
+    eq('no page errors', seen.new.errors, '');
+  }
+  {
+    // The Worker refuses: the button comes back, nothing changes.
+    const b = await open(NEW, '/#leaderboard', { signedIn: true, visitReply: { error: 'Too many requests' } });
+    await b.page.waitForFunction(() => /Claim 10/.test(document.querySelector('#daily-claim')?.textContent || ''));
+    await b.page.click('#daily-claim');
+    await b.page.waitForTimeout(400);
+    eq('a refused claim leaves the button ready', (await b.page.textContent('#daily-claim')).trim(), 'Claim 10 daily points');
+    eq('…and the balance unchanged', (await b.page.textContent('#lb-total')).trim(), (1534).toLocaleString());
+    await b.close();
+  }
+  {
+    const b = await open(NEW, '/#leaderboard', {});
+    await b.page.waitForSelector('#panel-leaderboard.active');
+    ok('signed out: the button cannot be pressed', await b.page.isDisabled('#daily-claim'));
+    await b.page.click('#daily-claim', { force: true });
+    await b.page.waitForTimeout(200);
+    ok('…and pressing it asks nothing', !b.calls.some((c) => c.path === '/api/visit'));
     await b.close();
   }
 } finally {
