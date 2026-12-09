@@ -151,6 +151,9 @@ jobs:
       - name: Worker parses
         run: node --check worker/src/index.js
 
+      - name: RPC proxy only relays what the site uses
+        run: node worker/rpc-proxy/test/proxy.test.mjs
+
       # A changed Worker must carry a changed BUILD marker, because that marker
       # is the only way to tell a stale deploy from a current one. Two commits
       # in October changed the booking prices without touching it, the Worker
@@ -204,6 +207,12 @@ jobs:
       - name: Swap API
         working-directory: worker
         run: node test/swap-api.test.mjs
+
+      # GeckoTerminal snapshots: the cron fetches, page views read, the
+      # trending filter drops thin pools, and live calls stay under budget.
+      - name: Market data
+        working-directory: worker
+        run: node test/market.test.mjs
 
       # Traits, rarity ranking and the sales feed the Moon Rangers page reads.
       - name: Collection API
@@ -296,6 +305,11 @@ jobs:
           done
           [ "$fail" -eq 0 ] && echo "Every CDN script carries an integrity hash."
           exit $fail
+
+      # The browser tests use a fake Privy SDK, so this checks the real bundle
+      # exports every SDK.x the pages call. A missing one broke email sign-in.
+      - name: Privy bundle has what the pages call
+        run: node test/privy-bundle.test.mjs
 
       # These break on anyone else's machine, including a fresh clone.
       - name: No machine-specific paths

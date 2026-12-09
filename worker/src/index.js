@@ -462,6 +462,10 @@ const RATE_RULES = [
   { match: ['/api/cart/checkout', '/api/cart/confirm'], name: 'cartwrite', by: 'ip', limit: 12, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/market/tokens', '/api/market/trending'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
+  // Live GeckoTerminal calls from a route, site-wide: its free tier counts per
+  // IP, and a Worker's IPs are shared, so the cron is meant to do the fetching.
+  { match: ['market:refresh'], name: 'marketrefresh', by: 'global', limit: 4, windowMs: 60000 },
   { match: ['/api/booking/watch', '/api/banner/watch', '/api/bundle/watch'], name: 'paywatch', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/quote'], name: 'swapquote', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/build'], name: 'swapbuild', by: 'ip', limit: 20, windowMs: 60000 },
@@ -704,7 +708,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'swap-api-bots-2026-11-02';
+const BUILD = 'market-data-cg-2026-12-07';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4364,7 +4368,144 @@ async function bannerLive(env) {
 
 // exposed for the tests: address derivation is maths that must be checked
 // against addresses Jupiter itself created
-export const _internals = { derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
+// ── MARKET DATA ──
+// Prices for the Swap tab's popular tokens and the "Trending on Solana" list,
+// both from GeckoTerminal (CoinGecko's on-chain side). Its free API needs no
+// key but is rate-limited per IP, and a Worker shares its IPs with every other
+// site on Cloudflare — so pages never trigger a call. The half-hourly cron
+// writes a snapshot to D1 and the routes read that. A route only fetches live
+// when the snapshot is missing or stale, under one global budget.
+const GT_BASE = 'https://api.geckoterminal.com/api/v2';
+// Same data and response shape as GeckoTerminal, under our own key's quota.
+// Keyless GeckoTerminal limits per IP, and Workers share IPs, so it 429s there.
+const CG_ONCHAIN_BASE = 'https://api.coingecko.com/api/v3/onchain';
+const MARKET_WINDOWS = { '1h': 'h1', '6h': 'h6', '24h': 'h24' };
+const MARKET_FRESH_MS = 40 * 60000;            // the cron runs every 30 minutes
+// Most trending pools are hours old with a few thousand dollars behind them.
+// Under this much liquidity a "trending" token is mostly a way to lose money.
+const TRENDING_MIN_LIQUIDITY = 50000;
+const TRENDING_MAX = 10;
+
+function marketNum(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return isFinite(n) ? n : null;
+}
+
+async function gtFetch(env, path) {
+  const key = env.COINGECKO_DEMO_KEY;
+  const headers = { Accept: 'application/json' };
+  if (key) headers['x-cg-demo-api-key'] = key;
+  const res = await fetch((key ? CG_ONCHAIN_BASE : GT_BASE) + path, { headers: headers });
+  if (!res.ok) throw new Error((key ? 'coingecko ' : 'geckoterminal ') + res.status);
+  return res.json();
+}
+
+function marketTokensFrom(body) {
+  const a = (body && body.data && body.data.attributes) || {};
+  const price = a.token_prices || {};
+  const change = a.h24_price_change_percentage || {};
+  const volume = a.h24_volume_usd || {};
+  const mcap = a.market_cap_usd || {};
+  return SWAP_TOKENS.map(function (t) {
+    return {
+      mint: t.mint, symbol: t.symbol, name: t.name,
+      price: marketNum(price[t.mint]), change24h: marketNum(change[t.mint]),
+      volume24h: marketNum(volume[t.mint]), mcap: marketNum(mcap[t.mint])
+    };
+  }).filter(function (t) { return t.price !== null; });
+}
+
+function trendingFrom(body, window) {
+  const key = MARKET_WINDOWS[window];
+  const tokens = {};
+  for (const inc of (body && body.included) || []) {
+    if (inc && inc.type === 'token' && inc.attributes) tokens[inc.id] = inc.attributes;
+  }
+  const rel = function (p, name) {
+    return p.relationships && p.relationships[name] && p.relationships[name].data
+      ? p.relationships[name].data.id : null;
+  };
+  const seen = new Set();
+  const out = [];
+  for (const p of (body && body.data) || []) {
+    const a = p.attributes || {};
+    const base = tokens[rel(p, 'base_token')];
+    const quote = tokens[rel(p, 'quote_token')];
+    if (!base || !isWallet(base.address) || seen.has(base.address)) continue;
+    const liquidity = marketNum(a.reserve_in_usd);
+    if (!(liquidity >= TRENDING_MIN_LIQUIDITY)) continue;
+    seen.add(base.address);
+    const created = Date.parse(a.pool_created_at || '');
+    out.push({
+      mint: base.address,
+      symbol: String(base.symbol || '').slice(0, 16),
+      name: String(base.name || '').slice(0, 40),
+      icon: /^https:\/\//.test(base.image_url || '') && !/missing/.test(base.image_url) ? base.image_url : null,
+      quote: quote ? String(quote.symbol || '').slice(0, 16) : null,
+      dex: rel(p, 'dex'),
+      price: marketNum(a.base_token_price_usd),
+      change: marketNum(a.price_change_percentage && a.price_change_percentage[key]),
+      volume: marketNum(a.volume_usd && a.volume_usd[key]),
+      liquidity: liquidity,
+      createdAt: isFinite(created) ? created : null
+    });
+    if (out.length >= TRENDING_MAX) break;
+  }
+  return out;
+}
+
+async function marketGet(env, key) {
+  const row = await env.DB.prepare('SELECT body, fetched_at FROM market_cache WHERE k = ?').bind(key).first();
+  return row ? { value: JSON.parse(row.body), at: row.fetched_at } : null;
+}
+
+async function refreshMarketKey(env, key) {
+  let value;
+  if (key === 'tokens') {
+    const mints = SWAP_TOKENS.map(function (t) { return t.mint; }).join(',');
+    value = marketTokensFrom(await gtFetch(env, '/simple/networks/solana/token_price/' + mints +
+      '?include_24hr_price_change=true&include_24hr_vol=true&include_market_cap=true'));
+    // an empty price list is a broken answer, not a market with no prices
+    if (!value.length) throw new Error('no token prices');
+  } else {
+    const window = key.slice('trending:'.length);
+    if (!MARKET_WINDOWS[window]) throw new Error('unknown window');
+    value = trendingFrom(await gtFetch(env, '/networks/solana/trending_pools?duration=' + window +
+      '&include=base_token,quote_token,dex'), window);
+  }
+  const at = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
+  ).bind(key, JSON.stringify(value), at).run();
+  return { value: value, at: at };
+}
+
+/// Every snapshot, one after another: four small calls every half hour.
+async function refreshMarket(env) {
+  const keys = ['tokens'].concat(Object.keys(MARKET_WINDOWS).map(function (w) { return 'trending:' + w; }));
+  for (const key of keys) {
+    try { await refreshMarketKey(env, key); }
+    catch (e) { await logError(env, 'market', key + ': ' + (e && e.message)); }
+  }
+}
+
+/// The snapshot, refreshed live only when it is missing or stale and the
+/// global budget allows. A stale snapshot beats no answer.
+async function marketRead(env, key) {
+  let have = null;
+  try { have = await marketGet(env, key); } catch (e) { /* table missing or D1 down */ }
+  if (have && Date.now() - have.at < MARKET_FRESH_MS) return have;
+  if (await rateLimited(null, env, 'market:refresh', null)) return have;
+  try { return await refreshMarketKey(env, key); }
+  catch (e) {
+    await logError(env, 'market', key + ': ' + (e && e.message));
+    return have;
+  }
+}
+
+export const _internals = { trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -4391,6 +4532,10 @@ export default {
     // none of its own.
     ctx.waitUntil(recordSavingsRate(env).catch(function (e) {
       return logError(env, 'savingsRate', e && e.message);
+    }));
+    // Swap-tab prices and the trending list, so no page view calls GeckoTerminal.
+    ctx.waitUntil(refreshMarket(env).catch(function (e) {
+      return logError(env, 'market', e && e.message);
     }));
 
     const h = await healthCheck(env);
@@ -4481,6 +4626,7 @@ export default {
           path === '/api/swap/holdings' || path === '/api/swap/record' ||
           path === '/api/swap/history' || path === '/api/swap/token' ||
           path === '/api/swap/leaderboard' ||
+          path === '/api/market/tokens' || path === '/api/market/trending' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
           // Covers record and history too; the prefix is deliberate so a new
           // Reflect route cannot be added without a limit by forgetting a line.
@@ -5221,6 +5367,31 @@ export default {
       // and on every flip, and each of those was its own call to Jupiter,
       // which is most of what was using up the rate limit that then took the
       // quotes down with it. Fifteen seconds is invisible on an estimate.
+      // ── public: market data (GeckoTerminal snapshots, see MARKET DATA) ──
+      if ((path === '/api/market/tokens' || path === '/api/market/trending') && request.method === 'GET') {
+        let key = 'tokens';
+        let window = null;
+        if (path === '/api/market/trending') {
+          window = String(url.searchParams.get('window') || '24h');
+          if (!MARKET_WINDOWS[window]) return json(request, env, { error: 'window must be 1h, 6h or 24h' }, 400);
+          key = 'trending:' + window;
+        }
+        const cache = caches.default;
+        const cacheKey = new Request('https://market.cache/' + BUILD + '/' + key);
+        const hit = await cache.match(cacheKey);
+        if (hit) return json(request, env, await hit.json());
+
+        const snap = await marketRead(env, key);
+        if (!snap) return json(request, env, { error: 'market data is unavailable right now' }, 503);
+        const body = window
+          ? { window: window, pools: snap.value, at: snap.at, source: 'GeckoTerminal' }
+          : { tokens: snap.value, at: snap.at, source: 'GeckoTerminal' };
+        ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(body), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }
+        })));
+        return json(request, env, body);
+      }
+
       if (path === '/api/swap/prices' && request.method === 'GET') {
         const ids = String(url.searchParams.get('ids') || '').split(',')
           .filter(isWallet).slice(0, 10);
