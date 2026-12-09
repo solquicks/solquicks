@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { restoreSession } from '@/lib/api';
+import { inviteFromUrl } from '@/lib/invite';
 import { loadCreator } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
+import FoxPoints from './FoxPoints';
 import Nav from './Nav';
 import Panel from './Panel';
 import Particles from './Particles';
@@ -86,6 +88,7 @@ export default function SiteApp() {
   useEffect(() => {
     if (started) return;
     started = true;
+    inviteFromUrl();
     void loadCreator();
     restoreSession();
     void restoreWallet();
@@ -112,6 +115,8 @@ export default function SiteApp() {
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
             {t.tab === 'links' ? (
               <Contact creator={creator} />
+            ) : t.tab === 'leaderboard' ? (
+              <FoxPoints />
             ) : t.soon ? (
               <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
             ) : (

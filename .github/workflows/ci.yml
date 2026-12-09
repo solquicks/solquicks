@@ -338,7 +338,7 @@ jobs:
 
       - name: Next.js site, migrated features
         working-directory: test/browser
-        run: node next-feature1.test.mjs
+        run: node next-feature1.test.mjs && node next-feature2.test.mjs
 
   # The site used to publish on every push to main, whether or not the checks
   # above passed — a push that failed CI still went live. Publishing from here

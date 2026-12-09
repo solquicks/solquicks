@@ -13,7 +13,7 @@ Last updated: 2026-12-09
 |------|--------|-------|
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
-| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Feature 1 done (2026-12-09); next: Feature 2 (Fox Points display) |
+| 3 — Migrate features (14, lowest risk first) | 🟡 IN PROGRESS | Features 1–2 done (2026-12-09); next: Feature 3 (Daily claim) |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
@@ -106,7 +106,7 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 ### Tabs (14) — menu, quick bar, hash routing
 
 - [x] Contact (`links`) — landing tab
-- [ ] Fox Points (`leaderboard`)
+- [x] Fox Points (`leaderboard`) — daily claim (F3) and Points Flip (F4) join this tab when they move
 - [ ] Store (`store`) — quick-bar
 - [ ] Book The Fox (`book`) — quick-bar
 - [ ] Referrals (`referrals`)
@@ -148,9 +148,17 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
   `screenshots/after/step3-contact-{desktop,mobile}-{new,live}.png` — new and live identical.
 
 ### Feature 2 — Fox Points display, activity, how-to-earn, Top Foxes
-- [ ] Points balance + pending, recent activity list, "How to earn" list (incl. SOON chips)
-- [ ] Top Foxes leaderboard `/api/leaderboard`
-- [ ] Invite link + copy (`/api/invite`, `/api/invite/bind`, `/api/invite/claim`), "Got a code?" redeem
+- [x] Points balance + pending, recent activity list, "How to earn" list (incl. SOON chips)
+- [x] Top Foxes leaderboard `/api/leaderboard` + `leaderboard.json` roster, opens at `BOARD_OPENS_AT`
+- [x] Invite link + copy (`/api/invite`, `/api/invite/bind`, `/api/invite/claim`), "Got a code?" redeem, `?r=` code kept in
+      `fox_invite_code` until a wallet exists (same key as before)
+- [x] Moon Rangers game points card (`/api/game/pending`, `/claim`) — sits on this tab, so moved with it
+- `src/components/FoxPoints.tsx`, `src/lib/invite.ts`. One behaviour kept on purpose: invite and game cards are only asked
+  for once `/api/me` has answered, as before, so a session the Worker rejects never shows a wallet's earnings.
+- Proof: `test/browser/next-feature2.test.mjs` (124 checks; loads the OLD page and the NEW build with the same stubbed Worker
+  and compares what each part of the tab says, signed out / in / claimable / invited / small or empty board; plus copy,
+  claims, code entry, `?r=` capture and bind, rejected session; in CI); `screenshots/after/step3-points-{desktop,mobile}-{new,live}.png`
+  — identical apart from the daily-claim button (Feature 3).
 
 ### Feature 3 — Daily claim
 - [ ] `/api/claim` (button hidden until available)
@@ -249,6 +257,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [ ] `worker/test/*` — unchanged backend, must stay green
 
 ## Log
+
+- 2026-12-09 — Feature 2 migrated: Fox Points tab (balance, game points, invite, code entry, Top Foxes, how to earn,
+  activity). New test 124/124 compares old page and new build side by side; feature 1 40/40; site 735/735, launch 174/174, CSP 51/51.
 
 - 2026-12-09 — Merged main (#22, #33, #34, #35; .vercelignore conflict: kept both lines). Feature 1 migrated:
   Contact tab + sponsored slot. New test 40/40; old suites unchanged (site 735/735, launch 174/174, CSP 51/51).
