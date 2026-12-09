@@ -151,6 +151,9 @@ jobs:
       - name: Worker parses
         run: node --check worker/src/index.js
 
+      - name: RPC proxy only relays what the site uses
+        run: node worker/rpc-proxy/test/proxy.test.mjs
+
       # A changed Worker must carry a changed BUILD marker, because that marker
       # is the only way to tell a stale deploy from a current one. Two commits
       # in October changed the booking prices without touching it, the Worker
