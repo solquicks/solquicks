@@ -1,0 +1,215 @@
+// Feature 11 (wallet cleanup): scan, the four categories, selecting and the
+// BURN confirmation, and the close / unwrap / burn transactions — old page vs
+// new build, byte for byte. Nothing is sent; the test wallet only records.
+//
+//   npm run build:static && node test/browser/next-feature11.test.mjs
+
+import { createRequire } from 'node:module';
+import { start, open, connect, ok, eq, done } from './next-harness.mjs';
+
+const require = createRequire(import.meta.url);
+const { Keypair } = require('@solana/web3.js');
+const key = (n) => Keypair.fromSeed(Uint8Array.from({ length: 32 }, (_, i) => (n * 7 + i) % 256)).publicKey.toBase58();
+
+const env = await start();
+const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const T22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const WSOL = 'So11111111111111111111111111111111111111112';
+const BLOCKHASH = 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N';
+const TREASURY = key(99);
+
+const acct = (n, extra) => ({ account: key(n), mint: key(n + 500), programId: n % 5 === 0 ? T22 : TOKEN, amount: 0, amountRaw: '0', decimals: 6, rent: 2039280, ...extra });
+const EMPTIES = (k) => Array.from({ length: k }, (_, i) => acct(i + 1, { empty: true }));
+const HELD = [
+  acct(40, { amount: 1234.5, amountRaw: '1234500000', priced: true, usd: 3.21, symbol: 'BONK', name: 'Bonk' }),
+  acct(41, { amount: 9, amountRaw: '9000000', priced: false, symbol: 'ODD' }),
+  acct(42, { amount: 1, amountRaw: '1', decimals: 0, nft: true, priced: false, name: 'Ranger <b>#7</b>', image: 'https://example.invalid/a.png' }),
+  acct(43, { amount: 1, amountRaw: '1', decimals: 0, nft: true, priced: true, usd: 12.5, name: 'Pixel' }),
+];
+const WSOL_ACCT = { ...acct(60, { amount: 0.25, amountRaw: '250000000', decimals: 9 }), mint: WSOL };
+const FROZEN = acct(70, { amount: 5, amountRaw: '5000000', frozen: true, name: 'Staked thing' });
+
+const scanOf = (accounts) => ({
+  accounts, feePct: 15, treasury: TREASURY, solUsd: 140, pointsPerBurn: 10,
+  emptyRentLamports: accounts.filter((a) => a.empty && !a.frozen).reduce((s, a) => s + a.rent, 0),
+});
+const FULL = scanOf([...EMPTIES(20), ...HELD, WSOL_ACCT, FROZEN]);
+const AFTER = scanOf([...HELD.slice(1), FROZEN]);
+
+const rpc = (fail) => (m) => {
+  if (m === 'getLatestBlockhash') return { context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 1000 } };
+  if (m === 'getSignatureStatuses') return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: fail ? { InstructionError: [0, { Custom: 1 }] } : null, confirmationStatus: 'confirmed' }] };
+  if (m === 'getBlockHeight') return 10;
+  return null;
+};
+
+const makeWorker = (opts) => (p, url) => {
+  if (p === '/api/cleanup/scan') {
+    if (opts.scanError) return { error: 'Could not read that wallet just now.' };
+    return url.searchParams.get('fresh') ? opts.after || AFTER : opts.scan || FULL;
+  }
+  if (p === '/api/cleanup/award') return { awarded: 30, player: { points: 530, total: 530, log: [] } };
+  if (p === '/api/me') return { player: { points: 500, total: 500, log: [] } };
+  if (p === '/api/swap/failed' || p === '/api/swap/pending') return { ok: true };
+};
+
+const read = async (page, tag) => {
+  await page.waitForTimeout(350);
+  return tag + ' ' + JSON.stringify({
+    text: await page.$eval('#panel-cleanup', (e) => e.innerText.replace(/\s+/g, ' ').trim()),
+    off: await page.$$eval('#panel-cleanup button[disabled]', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()).join('|')),
+    on: await page.$$eval('#panel-cleanup .on, #panel-cleanup .empty', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.className + ':' + (x.dataset.cat || x.dataset.acct || '')).join('|')),
+    checked: await page.$$eval('#panel-cleanup input[type=checkbox]', (b) => b.filter((x) => x.checked).length),
+    modal: !!(await page.$('#wm-backdrop')),
+  });
+};
+
+async function both(label, opts, script) {
+  const seen = {};
+  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
+    const b = await open(env, base, '/#cleanup', { rpc: rpc(opts.fail), signedIn: opts.signedIn, wallet: opts.wallet, worker: makeWorker(opts) });
+    await b.page.waitForSelector('#panel-cleanup.active');
+    const snaps = [];
+    try {
+      await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
+    } catch (e) {
+      console.log('   [' + who + '] stopped; errors:', b.errors.join(' | '));
+      throw e;
+    }
+    seen[who] = {
+      snaps,
+      posts: b.calls.filter((c) => c.method === 'POST' && /cleanup|failed/.test(c.path)).map((c) => c.path + (c.path === '/api/swap/failed' ? '' : ' ' + JSON.stringify(c.body))),
+      scans: b.calls.filter((c) => c.path === '/api/cleanup/scan').map((c) => c.search.replace(/wallet=\w+/, 'wallet=·')).join(' '),
+      signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
+      errors: b.errors,
+    };
+    await b.close();
+  }
+  for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
+    const o = seen.old.snaps[i] || '';
+    if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
+    if (!eq(label + ': ' + o.split(' {')[0] + ' same as old', seen.new.snaps[i], o) && process.env.SHOW) console.log('     old:', o);
+  }
+  eq(label + ': scans same as old', seen.new.scans, seen.old.scans);
+  if (!eq(label + ': posts same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
+  eq(label + ': transactions signed', seen.new.signed.length, seen.old.signed.length);
+  for (let i = 0; i < seen.old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.old.signed[i]));
+  eq(label + ': no page errors', seen.new.errors.join(' | '), '');
+  return seen;
+}
+
+const txOut = {};
+try {
+  console.log('scanning');
+  await both('no wallet', {}, async (page, s) => {
+    await s('start');
+    await page.click('#cl-scan');
+    await s('sheet');
+    await page.keyboard.press('Escape');
+    await s('closed');
+  });
+  const failed = await both('scan fails', { wallet: true, scanError: true, fixed: ['failed'] }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await s('failed');
+  });
+  ok('scan fails: the old page hid the reason', !failed.old.snaps[0].includes('Could not read that wallet'));
+  ok('scan fails: the new one says it', failed.new.snaps[0].includes('Could not read that wallet just now.'), failed.new.snaps[0]);
+
+  console.log('looking around');
+  await both('categories', { wallet: true }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await s('scanned');
+    for (const c of ['tok', 'nft', 'locked', 'rent']) {
+      await page.click('.cl-tab[data-cat="' + c + '"]');
+      await s('tab ' + c);
+    }
+    await page.click('#panel-cleanup .bk-back');
+    await s('scan again');
+  });
+  await both('nothing to do', { wallet: true, scan: scanOf([]) }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await s('empty wallet');
+  });
+  await both('only tokens', { wallet: true, scan: scanOf([HELD[0]]) }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await s('opens on tokens');
+  });
+
+  console.log('closing empty accounts (two signatures), signed in');
+  const closed = await both('close', { wallet: true, signedIn: true }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await page.click('#cl-close-btn');
+    await page.waitForFunction(() => /Closed 20/.test(document.querySelector('#cl-msg').textContent), null, { timeout: 15000 });
+    await page.waitForTimeout(600);
+    await s('closed');
+  });
+  txOut.close1 = { old: closed.old.signed[0], new: closed.new.signed[0] };
+  ok('close: two transactions (18 + 2 accounts)', closed.new.signed.length === 2, closed.new.signed.length);
+
+  console.log('unwrapping');
+  const unwrapped = await both('unwrap', { wallet: true }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await page.click('#cl-wsol-btn');
+    await page.waitForFunction(() => /Unwrapped/.test(document.querySelector('#cl-msg').textContent), null, { timeout: 15000 });
+    await s('unwrapped');
+  });
+  txOut.unwrap = { old: unwrapped.old.signed[0], new: unwrapped.new.signed[0] };
+
+  console.log('burning');
+  const burned = await both('burn', { wallet: true, signedIn: true, fixed: ['picked again'] }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await page.click('.cl-tab[data-cat="tok"]');
+    await page.click('#cl-pane-tok .cl-selall');
+    await s('all tokens');
+    await page.click('#cl-pane-tok .cl-selall');
+    await s('cleared');
+    await page.click('#cl-toks .cl-row >> nth=1');
+    await s('one unpriced');
+    await page.click('.cl-tab[data-cat="nft"]');
+    await page.click('#cl-nfts .cl-row >> nth=0');
+    await s('plus an nft');
+    await page.fill('#cl-confirm-input', 'burn it');
+    await s('wrong word');
+    await page.fill('#cl-confirm-input', ' burn ');
+    await s('typed burn');
+    await page.click('#cl-burn-btn');
+    await page.waitForFunction(() => /Burned and closed/.test(document.querySelector('#cl-msg').textContent), null, { timeout: 15000 });
+    await page.waitForTimeout(600);
+    await s('burned');
+    await page.click('.cl-tab[data-cat="tok"]');
+    await page.click('#cl-toks .cl-row >> nth=0');
+    await s('picked again');
+  });
+  txOut.burn = { old: burned.old.signed[0], new: burned.new.signed[0] };
+  // Deliberate fix: after a burn the old button kept "Signing 1 of 1…" for the next selection.
+  const again = (who) => burned[who].snaps.find((x) => x.startsWith('picked again {'));
+  ok('burn: the old button still said "Signing 1 of 1…"', again('old').includes('Signing 1 of 1'), again('old'));
+  ok('burn: the new one says "Burn and close"', again('new').includes('Burn and close') && !again('new').includes('Signing'), again('new'));
+
+  console.log('a failed transaction');
+  await both('fails on chain', { wallet: true, fail: true }, async (page, s) => {
+    await connect(page);
+    await page.click('#cl-scan');
+    await page.waitForSelector('#cl-results:not([hidden])');
+    await page.click('#cl-close-btn');
+    await page.waitForFunction(() => document.querySelector('#cl-msg').className.includes('bad'), null, { timeout: 15000 });
+    await s('failed');
+  });
+  if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify(txOut));
+} finally {
+  await env.stop();
+}
+done();

@@ -1,0 +1,368 @@
+// Feature 6 (Book The Fox): rate card, reference lookup, slot booking, enquiry,
+// the basket, bundles (now / as you go / redeeming a credit), the ad slot and
+// its artwork, and the Solana Pay screen. Old page vs new build, same stubs.
+// The USDC payment transaction each page hands the wallet is compared byte for
+// byte; nothing is ever sent anywhere.
+//
+//   npm run build:static && node test/browser/next-feature6.test.mjs
+
+import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+
+const env = await start();
+const NOW = Date.now();
+const MIN = 60000;
+const HOUR = 60 * MIN;
+const PAY_TO = 'Vote111111111111111111111111111111111111111';
+const REFERENCE = 'SysvarRent111111111111111111111111111111111';
+const BLOCKHASH = 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N';
+
+// Slots at fixed local hours a few days out, so both pages group them the same.
+const base = new Date(NOW + 3 * 24 * HOUR);
+base.setHours(10, 0, 0, 0);
+const SLOTS = [0, 0.5, 1, 1.5, 3, 24, 24.5, 48].map((h, i) => ({ starts: base.getTime() + h * HOUR, rush: i === 0 }));
+
+const POLICY = { rush: 'Inside 48 hours is a rush, +50%.', holder: 'Moon Ranger holders get 30% off.', cancellation: 'Free up to a day before.', refunds: 'Refunded in USDC.', currency: 'Priced in dollars, paid in USDC.' };
+let META = 'Delivered in a week · digital';
+const opts_meta = () => META;
+const TYPES = (discountPct = 0) => ({
+  types: [
+    { id: 'space', name: 'X Space co-host', mode: 'slot', minutes: 60, format: 'live on X', price: 250, blurb: 'An hour on air <b>together</b>.', includes: ['Prep call', 'Promo post'], note: 'Two guests at most.' },
+    { id: 'custom', name: 'Custom artwork', mode: 'async', price: 120, blurb: 'Made for you.', includes: ['One piece'], meta: opts_meta() },
+    { id: 'event', name: 'In person', mode: 'enquiry', price: 2000, blurb: 'Your event.', includes: [] },
+    { id: 'consult', name: 'Consult', mode: 'slot', minutes: 60, price: 199.5, blurb: 'Talk it through.', includes: ['Notes after'], cta: 'Book an hour' },
+  ],
+  policy: POLICY,
+  discountPct,
+});
+const PACKS = (discountPct = 0) => ({
+  bundles: [
+    { id: 'space-4', name: '4× X Space co-host', qty: 4, price: 800, fullPrice: 1000, perSession: 200, unitPrice: 250, mode: 'slot', typeId: 'space', minutes: 60, validDays: 90,
+      yours: discountPct ? { total: 560, perSession: 140 } : undefined },
+    { id: 'custom-3', name: '3× Custom artwork', qty: 3, price: 300, fullPrice: 360, perSession: 100, unitPrice: 120, mode: 'async', typeId: 'custom', validDays: 60,
+      yours: discountPct ? { total: 210, perSession: 70 } : undefined },
+  ],
+  policy: { credits: 'One credit is one session.', expiry: 'Credits last 90 days.', cancellation: 'Credits are not refunded.', currency: 'Paid in USDC.' },
+  discountPct,
+});
+const RATES = { rates: [{ weeks: 1, price: 300, label: '1 week', startsAt: NOW + 2 * 24 * HOUR }, { weeks: 4, price: 1100, label: '1 month' }, { weeks: 13, price: 2795 }], nextFree: NOW + 9 * 24 * HOUR, taken: true, rules: 'No scams, no gambling.' };
+
+let EXPIRED = false;
+const hold = (ref, usd, extra = {}) => ({ ref, totalUsd: usd, usdc: Math.round(usd * 1e6), payTo: PAY_TO, reference: REFERENCE, holdUntil: EXPIRED ? NOW - 1000 : NOW + 20 * MIN, serverNow: NOW, ...extra });
+
+/** A Worker with every booking endpoint. `state.paid` marks references the watch reports as paid. */
+function makeWorker(opts = {}) {
+  const state = { paid: new Set(), refund: new Set(), gone: opts.gone || null, discount: opts.discount || 0 };
+  const worker = (p, url, body) => {
+    const q = url.searchParams;
+    if (p === '/api/booking/types') return TYPES(state.discount);
+    if (p === '/api/bundle/types') return PACKS(state.discount);
+    if (p === '/api/booking/slots') return { slots: q.get('type') === 'custom' ? [] : SLOTS };
+    if (p === '/api/banner/rates') return RATES;
+    if (opts.signIn && /hold$/.test(p)) return { status: 401, body: { error: 'Sign in first.', signIn: true } };
+    if (p === '/api/booking/hold') {
+      if (body.type === 'event') return { ref: 'FOX-EVT001', type: 'event' };
+      const rush = body.startsAt === SLOTS[0].starts;
+      const total = rush ? 262.5 : body.type === 'consult' ? 199.5 : 250;
+      return hold(body.type === 'consult' ? 'FOX-CON001' : 'FOX-SPC00' + (rush ? 'R' : '1'), total, {
+        type: body.type, startsAt: body.startsAt, quote: { base: body.type === 'consult' ? 199.5 : 250, rushPct: rush ? 50 : 0, discountPct: rush ? 30 : 0, total },
+        ...(body.type === 'consult' ? { calendly: 'https://calendly.com/x/hour' } : {}),
+      });
+    }
+    if (p === '/api/banner/hold') return hold('AD-' + body.weeks + 'W', body.weeks === 4 ? 1100 : 300, { weeks: body.weeks, startsAt: NOW + 2 * 24 * HOUR, endsAt: NOW + (2 + 7 * body.weeks) * 24 * HOUR });
+    if (p === '/api/bundle/hold') return hold('PACK-' + body.bundle.toUpperCase(), body.bundle === 'space-4' ? 800 : 300, { qty: body.bundle === 'space-4' ? 4 : 3, bookLater: !body.slots });
+    if (p === '/api/cart/checkout') {
+      if (state.gone && body.items.some((i) => i.ref === state.gone)) { const g = state.gone; state.gone = null; return { error: 'That time has gone', gone: true, ref: g }; }
+      return hold('CART-0001', 1350, { items: body.items.map((i) => ({ kind: i.kind, ref: i.ref })), total: 1350 });
+    }
+    if (/\/watch$/.test(p)) {
+      const ref = q.get('ref');
+      if (state.refund.has(ref)) return { status: 'refund' };
+      return state.paid.has(ref) ? { status: 'paid', signature: '5igPaid' + ref } : { status: 'pending' };
+    }
+    if (/\/confirm$/.test(p)) return { ok: true };
+    if (p === '/api/booking/brief') return { ok: true };
+    if (p === '/api/banner/creative') return body.url ? { ok: true } : { error: 'The link has to start with https://' };
+    if (p === '/api/booking/lookup') {
+      const ref = q.get('ref');
+      if (ref === 'FOX-1') return { kind: 'booking', booking: { type: 'space', startsAt: SLOTS[3].starts, totalUsd: 250, status: 'paid' }, details: 'Talk about <script>x</script>' };
+      if (ref === 'AD-1') return { kind: 'banner', banner: { startsAt: NOW, endsAt: NOW + 7 * 24 * HOUR, total: 300, status: 'paid', hasCreative: false } };
+      if (ref === 'AD-2') return { kind: 'banner', banner: { startsAt: NOW, endsAt: NOW + 7 * 24 * HOUR, total: 300, status: 'paid', hasCreative: true, approved: true } };
+      if (/^PACK-/.test(ref)) return bundleLook(ref);
+      return { error: 'Nothing found with that reference.' };
+    }
+    if (p === '/api/bundle/lookup') return bundleLook(q.get('ref'));
+    if (p === '/api/bundle/redeem') return { booking: { ref: 'FOX-RDM001', type: body.ref === 'PACK-CUSTOM-3' ? 'custom' : 'space', startsAt: body.startsAt || null }, bundle: { credits: { left: 1 } } };
+  };
+  return { state, worker };
+}
+function bundleLook(ref) {
+  if (ref === 'PACK-UNPAID') return { kind: 'bundle', typeName: 'X Space', mode: 'slot', bundle: { ref, type: 'space', status: 'held', qty: 4 } };
+  const async = ref === 'PACK-CUSTOM-3';
+  return {
+    kind: 'bundle', typeName: async ? 'Custom artwork' : 'X Space', mode: async ? 'async' : 'slot',
+    bundle: { ref, type: async ? 'custom' : 'space', status: 'paid', qty: async ? 3 : 4, credits: { qty: async ? 3 : 4, used: 2, left: async ? 1 : 2, expiresAt: NOW + 80 * 24 * HOUR } },
+    sessions: async ? [] : [{ ref: 'FOX-A', startsAt: SLOTS[1].starts, status: 'confirmed' }, { ref: 'FOX-B', startsAt: null, status: 'held' }],
+  };
+}
+
+const rpc = (m) => {
+  if (m === 'getAccountInfo') return { context: { slot: 1 }, value: { data: ['', 'base64'], executable: false, lamports: 2039280, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 165 } };
+  if (m === 'getLatestBlockhash') return { context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 1000 } };
+  if (m === 'getSignatureStatuses') return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+  if (m === 'getBlockHeight') return 10;
+  return null;
+};
+
+const snap = async (page, tag) => {
+  await page.waitForTimeout(450);
+  return tag + ' ' + JSON.stringify({
+    text: await page.$eval('#panel-book', (e) => e.innerText.replace(/held \d+:\d\d/, 'held ·').replace(/\s+/g, ' ').trim()),
+    qr: await page.$eval('#pay-qr img', (i) => i.src).catch(() => ''),
+    off: await page.$$eval('#panel-book button[disabled]', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()).join('|')),
+    on: await page.$$eval('#panel-book .on, #panel-book .taken', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.className + ':' + x.textContent.trim()).join('|')),
+  });
+};
+
+/** Runs `script` on the old page and the new build and compares every snapshot, the requests and the alerts. */
+async function both(label, opts, script) {
+  const seen = {};
+  for (const [who, baseUrl] of [['old', env.OLD], ['new', env.NEW]]) {
+    const w = makeWorker(opts);
+    const b = await open(env, baseUrl, '/#book', { rpc, signedIn: opts.signedIn, wallet: opts.wallet, worker: w.worker });
+    await b.page.waitForSelector('#panel-book.active');
+    await b.page.waitForSelector('#bk-list .bk-card');
+    const snaps = [];
+    const s = async (tag) => snaps.push(await snap(b.page, tag));
+    await script(b.page, s, w.state, b);
+    seen[who] = {
+      snaps,
+      posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body)),
+      signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
+      errors: b.errors,
+      modal: await b.page.$('#wm-backdrop').then((x) => !!x),
+    };
+    await b.close();
+  }
+  const n = Math.max(seen.old.snaps.length, seen.new.snaps.length);
+  for (let i = 0; i < n; i++) {
+    const o = seen.old.snaps[i] || '';
+    if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
+    if (!eq(label + ': ' + o.split(' ')[0] + ' same as old', seen.new.snaps[i], o) && process.env.SHOW) console.log('     old:', o);
+  }
+  if (!eq(label + ': requests same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
+  eq(label + ': no page errors', seen.new.errors.join(' | '), '');
+  return seen;
+}
+
+const click = (page, sel) => page.click('#panel-book ' + sel);
+const fill = async (page, pairs) => { for (const [k, v] of pairs) await page.fill(k, v); };
+
+try {
+  console.log('rate card');
+  await both('signed out', {}, async (page, s) => { await s('card'); });
+  await both('holder discount', { discount: 30 }, async (page, s) => { await s('card'); });
+  {
+    // Hardening: a service's meta line comes from the creator's site config and is shown as text.
+    META = 'Delivered in a week · <img src=x onerror=alert(1)>';
+    const w = makeWorker();
+    const b = await open(env, env.NEW, '/#book', { worker: w.worker });
+    await b.page.waitForSelector('#bk-list .bk-card');
+    eq('meta markup is shown as text', await b.page.$$eval('.bk-meta img', (x) => x.length), 0);
+    ok('meta markup is shown as text (visible)', (await b.page.textContent('#bk-list')).includes('<img src=x'));
+    await b.close();
+    META = 'Delivered in a week · digital';
+  }
+
+  for (const [what, body] of [['no types', { policy: POLICY }], ['types without includes', { types: [{ id: 'x', name: 'X', mode: 'slot', price: 1 }], policy: POLICY }]]) {
+    const seen = {};
+    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
+      const b = await open(env, base, '/#book', { worker: (p) => (p === '/api/booking/types' ? body : undefined) });
+      await b.page.waitForSelector('#panel-book.active');
+      await b.page.waitForTimeout(600);
+      seen[who] = { list: await b.page.$eval('#bk-list', (e) => e.innerText.trim()), errors: b.errors };
+      await b.close();
+    }
+    eq('bad rate card (' + what + '): same as old', seen.new.list, seen.old.list);
+    eq('bad rate card (' + what + '): no page errors', seen.new.errors.join(' | '), '');
+  }
+
+  console.log('reference lookup');
+  await both('lookup', {}, async (page, s) => {
+    await click(page, '.bk-find-row button'); await s('empty');
+    await page.fill('#bk-find', 'nope'); await click(page, '.bk-find-row button'); await s('missing');
+    await page.fill('#bk-find', 'fox-1'); await click(page, '.bk-find-row button'); await s('booking');
+    await click(page, '.bk-back'); await s('back');
+    await page.fill('#bk-find', 'AD-2'); await click(page, '.bk-find-row button'); await s('ad with art');
+    await click(page, '.bk-back');
+    await page.fill('#bk-find', 'ad-1'); await click(page, '.bk-find-row button'); await s('ad no art');
+    await click(page, 'button:has-text("Send the artwork")'); await s('art form');
+    await fill(page, [['#ad-sponsor', 'Acme'], ['#ad-headline', 'Hi']]);
+    await click(page, '#ad-send'); await s('art refused');
+    await page.fill('#ad-url', 'https://acme.test'); await click(page, '#ad-send'); await s('art sent');
+    await click(page, 'button:has-text("Done")');
+    await page.fill('#bk-find', 'PACK-UNPAID'); await click(page, '.bk-find-row button'); await s('bundle unpaid');
+    await click(page, '.bk-back');
+    await page.fill('#bk-find', 'PACK-1'); await click(page, '.bk-find-row button'); await s('bundle');
+    await click(page, 'button:has-text("Book a session")'); await s('redeem slots');
+    await click(page, '#redeem-slots .bk-slot >> nth=2'); await s('redeemed');
+    await page.fill('#bk-brief-after', ''); await click(page, '#bk-brief-send'); await s('brief empty');
+    await page.fill('#bk-brief-after', 'Guests: @a'); await click(page, '#bk-brief-send'); await s('brief sent');
+    await click(page, 'button:has-text("Book another")'); await s('bundle again');
+  });
+
+  console.log('a slot, paid with the connected wallet');
+  const paid = await both('slot + wallet', { signedIn: true, wallet: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go'); await s('slots');
+    await click(page, '#bk-slots .bk-slot >> nth=0'); await s('form');
+    await click(page, '#bk-submit'); await s('needs details');
+    await click(page, 'button:has-text("← Change time")'); await s('change time');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await s('pay screen');
+    await click(page, '#pay-wallet');
+    await page.waitForSelector('.bk-done', { timeout: 15000 });
+    await s('booked');
+  });
+  eq('slot + wallet: the wallet was asked to sign once on each page', paid.new.signed.length + '/' + paid.old.signed.length, '1/1');
+  eq('slot + wallet: the USDC transaction is byte for byte the old one', JSON.stringify(paid.new.signed), JSON.stringify(paid.old.signed));
+  ok('slot + wallet: it moves 262.50 USDC (262500000 units)', paid.new.signed[0] && Buffer.from(paid.new.signed[0]).includes(Buffer.from([12, ...new Uint8Array(new BigUint64Array([262500000n]).buffer), 6])), 'TransferChecked data not found');
+  if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify({ usdcPayment: { old: paid.old.signed[0], new: paid.new.signed[0] } }));
+  ok('slot + wallet: confirmed with the reference', paid.new.posts.some((p) => p.startsWith('/api/booking/confirm {"ref":"FOX-SPC00R"')), paid.new.posts);
+
+  console.log('consult: no rush, calendly link, brief');
+  await both('consult', {}, async (page, s, state) => {
+    await click(page, '.bk-card:has-text("Consult") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=3');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', 'a@b.c']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-status');
+    await s('pay');
+    state.paid.add('FOX-CON001');
+    await page.waitForSelector('.bk-done', { timeout: 8000 });
+    await s('paid by scan');
+  });
+
+  console.log('enquiry and made-to-order');
+  await both('enquiry', {}, async (page, s) => {
+    await click(page, '.bk-card:has-text("In person") .bk-go'); await s('form');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-submit'); await s('sent');
+    await click(page, 'button:has-text("Book something else")'); await s('back');
+    await click(page, '.bk-card:has-text("Custom artwork") .bk-go'); await s('async form');
+  });
+
+  console.log('the basket');
+  // Deliberate fixes, checked below: the old page wiped the "taken out of your basket"
+  // message the moment it set it, and left a dropped line on the review screen.
+  const basket = await both('basket', { gone: 'FOX-SPC001', fixed: ['a line went', 'dropped a line'] }, async (page, s, state) => {
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=2');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-add'); await s('one in basket');
+    await click(page, '.bk-ad .bk-go'); await s('ad form');
+    await click(page, '.bk-week >> nth=1'); await s('a month');
+    await click(page, '#ad-add'); await s('ad needs details');
+    await fill(page, [['#ad-name', 'Acme'], ['#ad-contact', '@acme']]);
+    await click(page, '#ad-add'); await s('two in basket');
+    await click(page, '.bk-ad .bk-go');
+    await fill(page, [['#ad-name', 'Acme'], ['#ad-contact', '@acme']]);
+    await click(page, '#ad-add'); await s('same ad twice is one line');
+    await click(page, '.bk-cart-go'); await s('checkout');
+    await click(page, '#cart-go'); await s('a line went');
+    await click(page, '.bk-cart-x'); await s('dropped a line');
+  });
+  const step = (who, tag) => basket[who].snaps.find((x) => x.startsWith(tag + ' {'));
+  ok('basket: says which line went and why', step('new', 'a line went').includes('That time has gone. It has been taken out of your basket — the rest is still here.'), step('new', 'a line went'));
+  ok('basket: the old page lost that message', !step('old', 'a line went').includes('That time has gone'));
+  ok('basket: review shows only what is left after dropping a line', step('new', 'dropped a line').includes('YOUR BASKET Advertising · ') && step('new', 'dropped a line').includes('Total $300'), step('new', 'dropped a line'));
+  await both('basket paid', {}, async (page, s, state) => {
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=2');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-add');
+    await click(page, '.bk-ad .bk-go');
+    await fill(page, [['#ad-name', 'Acme'], ['#ad-contact', '@acme']]);
+    await click(page, '#ad-add');
+    await click(page, '.bk-cart-go');
+    await click(page, '#cart-go');
+    await page.waitForSelector('#pay-status');
+    await s('pay');
+    state.paid.add('CART-0001');
+    await page.waitForSelector('.bk-done', { timeout: 8000 });
+    await s('done');
+    await click(page, 'button:has-text("Add your banner artwork")'); await s('art');
+  });
+
+  console.log('bundles');
+  await both('bundle now', {}, async (page, s, state) => {
+    await click(page, '.bk-pack:has-text("4×") .bk-go'); await s('choice');
+    await click(page, '#pack-now'); await s('slots');
+    for (const n of [0, 2, 4]) await click(page, '#pack-next .bk-slot >> nth=' + n);
+    await s('three picked, overlaps greyed');
+    await click(page, '#pack-next .bk-slot >> nth=2'); await s('unpicked one');
+    for (const n of [5, 7]) await click(page, '#pack-next .bk-slot >> nth=' + n);
+    await s('four, the rest greyed');
+    await click(page, '.bk-picked .bk-go'); await s('form');
+    await click(page, 'button:has-text("← Change times")'); await s('change times');
+    for (const n of [7, 2]) await click(page, '#pack-next .bk-slot >> nth=' + n);
+    await s('swapped one');
+    await click(page, '.bk-picked .bk-go');
+    await fill(page, [['#pack-name', 'Acme'], ['#pack-contact', '@acme']]);
+    await click(page, '#pack-submit');
+    await page.waitForSelector('#pay-status');
+    await s('pay');
+    state.paid.add('PACK-SPACE-4');
+    await page.waitForSelector('.bk-done', { timeout: 8000 });
+    await s('bought');
+  });
+  await both('bundle later + credit', { discount: 30 }, async (page, s, state) => {
+    await click(page, '.bk-pack:has-text("3×") .bk-go'); await s('form straight away');
+    await fill(page, [['#pack-name', 'Acme'], ['#pack-contact', '@acme']]);
+    await click(page, '#pack-submit');
+    await page.waitForSelector('#pay-status');
+    await s('pay');
+    state.paid.add('PACK-CUSTOM-3');
+    await page.waitForSelector('.bk-done', { timeout: 8000 });
+    await s('bought');
+    await click(page, 'button:has-text("Book your first session")'); await s('bundle');
+    await click(page, 'button:has-text("Use a credit")'); await s('used');
+  });
+
+  console.log('holds that end, refunds, signing in first');
+  await both('refund', {}, async (page, s, state) => {
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=2');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-status');
+    state.refund.add('FOX-SPC001');
+    await page.waitForSelector('#pay-status.ended', { timeout: 8000 });
+    await s('refunded');
+  });
+  EXPIRED = true;
+  await both('hold already over', { wallet: true }, async (page, s) => {
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=2');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-status.ended', { timeout: 8000 });
+    await s('ended');
+  });
+  EXPIRED = false;
+  const signIn = await both('sign in first', { signIn: true }, async (page, s) => {
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=2');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(page, '#bk-submit');
+    await page.waitForTimeout(300);
+    await page.keyboard.press('Escape');
+    await s('asked to sign in');
+  });
+  ok('sign in first: the message says what to do', signIn.new.snaps[0].includes('Connect your wallet first'), signIn.new.snaps[0]);
+} finally {
+  await env.stop();
+}
+done();

@@ -34,6 +34,12 @@ collectible/authority.json
 collectible/art/
 collectible/prepared/
 
+# Next.js build output (static export goes to out/)
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
 # Secrets and signing keys never belong in this public repo. Real values live in
 # Worker secrets (wrangler secret put) or outside the repo.
 .env

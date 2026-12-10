@@ -12,8 +12,26 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { vercelHeaders } from './vercel-headers.mjs';
+import { createServer as serveOut } from '../../tools/serve-out.mjs';
+
+// TARGET=next runs every check against the Next.js build (out/) instead of index.html.
+const NEXT = process.env.TARGET === 'next';
+// The page is ready to drive: the old one once web3.js has loaded, the Next.js
+// build once it has hydrated (its chips and tab buttons exist).
+// The one old-page function the Next.js target stands in for: tabs are hash routes there.
+const nextShim = () => { window.switchTab = (t) => { location.hash = t; }; };
+const READY = NEXT
+  ? () => { const t = document.getElementById('nav-trigger'); return !!t && Object.keys(t).some((k) => k.startsWith('__reactFiber')); }
+  : () => typeof window.solanaWeb3 !== 'undefined';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
+
+// Static site files moved into public/ for the Next.js build (the old
+// index.html stays at the root as the reference). Look in both places.
+const siteFile = (rel) => {
+  const atRoot = path.join(ROOT, rel);
+  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
+};
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const RPC = 'https://solquicks-rpc-proxy.solquicks-45c.workers.dev';
 const SENDER = 'https://sender.helius-rpc.com/';
@@ -41,7 +59,68 @@ const ok = (name, cond, detail = '') => {
   else { fail++; console.log('FAIL ' + name + (detail ? '  — ' + detail : '')); }
 };
 const eq = (name, got, want) => ok(name, got === want, `got ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`);
-const section = (s) => console.log('\n── ' + s + ' ──');
+// Sections that drive the old page through its own globals (FoxPoints,
+// quoteSwap, loadDefiBalances…) cannot run against the Next.js build, which has
+// none. Each is skipped there, naming the old-vs-new test that covers the same
+// behaviour on the new build. Every other section runs against both.
+const NEXT_COVERED = {
+  'every tab opens': 'next-feature1 (nav, menu order, quick bar) + next-feature7',
+  'the store': 'next-feature5 (plushie stock, carousel)',
+  'the collectible: the mint instruction, byte for byte': 'next-feature14 (signed mint tx = old page = SDK fixture)',
+  'the collectible: the card': 'next-feature5 + next-feature14',
+  'the Moon Rangers page: your own Rangers': 'next-feature8 (picker, stake card)',
+  'buying points: the card': 'next-feature10',
+  'buying points: it goes through the normal payment screen': 'next-feature10 + next-feature6',
+  'bundles: a database that has not been migrated yet': 'next-feature6 (bundles)',
+  'swap: a leaderboard of one says so instead of naming me': 'next-feature13 (board)',
+  'swap: a swap you cannot pay for is refused before the wallet sees it': 'next-feature13 (button reasons)',
+  'swap: being busy does not become "No route"': 'next-feature13 (quote retries)',
+  'swap: a slippage refusal offers the fix': 'next-feature13 (slippage fix button)',
+  'swap: token picker hides worthless spam': 'next-feature13 (picker)',
+  'swap: normal send': 'next-feature13 (signed tx, protection off)',
+  'swap: a wallet that approves and never answers': 'next-feature13 (sign timeout)',
+  'swap: bot protection is off by default on a phone': 'next-feature13 (protection default)',
+  'swap: a pair with no fee account pays in SOL': 'next-feature13 (fee taken in SOL)',
+  'Fox Points: the board opens as soon as two are earning': 'next-feature2 (Top Foxes)',
+  'signing in instead of connecting': 'next-feature2/3 (sign-in) + next-logout',
+  'Savings: the address bar says what the page says': 'next-feature12',
+  'the wallet is not forgotten just because it went quiet': 'next-wallet (accounts reported empty)',
+  'DeFi: what the amount box does with what people type': 'next-feature12 (typing rules)',
+  'DeFi: knowing what you have before you commit to anything': 'next-feature12 (balances, button reasons)',
+  'DeFi: what you already have': 'next-feature12 (position, earnings)',
+  'DeFi: depositing': 'next-feature12 (deposit → receipt)',
+  'DeFi: what it says before anyone deposits': 'next-feature12 (rate states)',
+  'the connect sheet lists each wallet once': 'next-wallet (one entry per wallet)',
+  'invite: the link, and what it honestly says it pays': 'next-feature2 (invite card)',
+  'game points: claimed for review, not credited': 'next-feature2 (game points)',
+  'invite: typing a code in by hand': 'next-feature2 (invite code)',
+  'the pages that are not open yet': 'next-feature1 (coming-soon tabs)',
+  'bundles: buy the credits and book later': 'next-feature6 (bundle later + credit)',
+  'bundles: coming back with the reference': 'next-feature6 (reference lookup)',
+  'bundles: a spent credit shows as spent': 'next-feature6 (redeeming a credit, lookup kinds)',
+  'the MC appearance: a flat fee with a stated cap': 'next-feature6 (rate card incl. MC)',
+  'booking: a hold without a session asks you to connect, not a bare error': 'next-feature6 (signing in first)',
+  'booking: a basket survives wandering off and coming back': 'next-feature6 (basket, a line that went)',
+  'booking: what happens after the money moves': 'next-feature6 (slot → wallet payment → done, refund)',
+  'swap: quote': 'next-feature13 (quote, estimate, balance) + next-wallet',
+  'swap: bot protection': 'next-feature13 (signed tx, protection on/off)',
+  'wallet cleanup: what burning an NFT actually gives back': 'next-feature11 (cleanup panel text after a scan)',
+  "invite: arriving on somebody else's link": 'next-feature2 (arriving on a shared link)',
+  "one file, somebody else's site": 'next-feature1 (/c/<slug> creator site)',
+  'swap: your swaps list stays short': 'next-feature13 (your swaps, show more / fewer)',
+  'wallet cleanup: the reclaim button comes back': 'next-feature11 (button label after a burn)',
+  'referrals: the real file, and the empty state it came from': 'next-feature7 (real file, empty, missing)',
+};
+class Skip extends Error {}
+const section = (s) => {
+  console.log('\n── ' + s + ' ──');
+  if (NEXT && NEXT_COVERED[s]) throw new Skip(NEXT_COVERED[s]);
+};
+let skipped = 0;
+const sectionError = (e) => {
+  if (e instanceof Skip) { skipped++; console.log('SKIP on the Next.js build — covered by ' + e.message); return; }
+  ok('section finished without an exception', false, e.message.split('\n')[0]);
+};
 
 // ── the site, served as files ────────────────────────────────────────────────
 // The clean URLs (/fees, /launch) are plain rewrites in vercel.json. They are
@@ -51,12 +130,12 @@ const VERCEL = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'
 const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
   .filter((r) => !/[:(]/.test(r.source)).map((r) => [r.source, r.destination]));
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.png': 'image/png', '.jpg': 'image/jpeg', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
-const server = http.createServer((req, res) => {
+const server = NEXT ? serveOut() : http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   // /c/<slug> is a creator's site, which is index.html deciding it is theirs.
   // Vercel is configured to rewrite the same way.
   const creator = /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel);
-  const file = path.join(ROOT, rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
+  const file = siteFile(rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { ...vercelHeaders(VERCEL, rel), 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
@@ -766,6 +845,7 @@ const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 430, height: 900 } });
 await standIns(context);
 await context.addInitScript(testWallet, WALLET);
+if (NEXT) await context.addInitScript(nextShim);
 const page = await context.newPage();
 // The invite stub's state lives in Node. These let a test drive it from inside
 // the page, which is where loadInvite runs.
@@ -792,14 +872,16 @@ page.on('console', (m) => {
 try {
   section('the landing page');
   await page.goto(SITE, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+  await page.waitForFunction(READY, null, { timeout: 20000 });
   eq('the tab title', await page.title(), '@solquicks | The Most Famous Fox');
   ok('Calendly is gone', !/calendly/i.test(await page.content()));
   ok('WhatsApp is gone', !/whatsapp/i.test(await page.content()));
 
+} catch (e) { sectionError(e); }
+try {
   section('every tab opens');
   // Swap, Store and Book sit in the bar itself; the rest are behind the menu.
-  const quick = await page.$$eval('.nav-quick-btn[data-tab]', (els) => els.map((e) => e.dataset.tab));
+  var quick = await page.$$eval('.nav-quick-btn[data-tab]', (els) => els.map((e) => e.dataset.tab));
   eq('the three that earn are in the bar', quick.join(','), 'swap,store,book');
   // The bar, the panel heading and every perk line that mentions it have to
   // agree — including the capital T the rest of the site uses.
@@ -810,7 +892,7 @@ try {
   ok('and are not also buried in the menu',
     (await page.$$eval('.nav-item[data-tab]', (els) => els.map((e) => e.dataset.tab)))
       .every((t) => !quick.includes(t)));
-  const menuTabs = await page.$$eval('.nav-item[data-tab]',
+  var menuTabs = await page.$$eval('.nav-item[data-tab]',
     (els) => els.filter((e) => !e.hidden).map((e) => e.dataset.tab));
   eq('the menu holds what is left', menuTabs.join(','),
     // Sorted by the name on screen, so renaming DeFi to Savings moves it down
@@ -851,7 +933,7 @@ try {
 
   // The order is a rule, not a list somebody retypes. Sorted by what is on
   // screen, so a page added later cannot land in the wrong place.
-  const names = await page.$$eval('.nav-item[data-tab] .nav-item-name',
+  var names = await page.$$eval('.nav-item[data-tab] .nav-item-name',
     (els) => els.map((e) => e.textContent.trim()));
   eq('and the rest alphabetical, by the name people actually read',
     names.slice(1).join(','), names.slice(1).slice().sort((a, b) => a.localeCompare(b)).join(','));
@@ -860,7 +942,7 @@ try {
   // it scroll hid the last two — Referrals and Wishlist — below the fold with
   // nothing to suggest the menu scrolled, so they read as missing entirely.
   // Two columns on a desktop fits every entry without scrolling.
-  const menuAt = async (w, h) => {
+  var menuAt = async (w, h) => {
     await page.setViewportSize({ width: w, height: h });
     await page.waitForTimeout(150);
     return page.evaluate(() => {
@@ -877,13 +959,13 @@ try {
     });
   };
 
-  const wide = await menuAt(1200, 800);
+  var wide = await menuAt(1200, 800);
   eq('on a desktop every entry is reachable without scrolling', wide.hidden.join(','), '');
   eq('because it lays out in two columns', wide.cols, 2);
   ok('so nothing has to be scrolled for', !wide.scrolls);
 
   // On a phone it does scroll, and that has to be visible rather than silent.
-  const narrow = await menuAt(390, 700);
+  var narrow = await menuAt(390, 700);
   ok('on a phone it scrolls', narrow.scrolls);
   ok('and says so, rather than letting the last entries vanish', narrow.scrolls);
   await page.setViewportSize({ width: 900, height: 700 });
@@ -901,6 +983,8 @@ try {
     ok('the ' + tab + ' tab shows its panel', await page.locator('#panel-' + tab).evaluate((p) => p.classList.contains('active')));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the store');
   await page.click('.nav-quick-btn[data-tab="store"]');
   await page.waitForFunction(() => document.getElementById('product-stock').textContent !== '93 available', null, { timeout: 10000 });
@@ -911,7 +995,7 @@ try {
   // The numbers in the markup are a placeholder for the moment before the shop
   // answers, not a fallback. Leaving them up when it cannot be reached tells
   // somebody there is stock because that is what was typed into the page.
-  const outage = await page.evaluate(async () => {
+  var outage = await page.evaluate(async () => {
     storeLoaded = false;
     const real = window.fetch;
     window.fetch = (u, o) => /\/api\/store/.test(String(u)) ? Promise.reject(new Error('down')) : real(u, o);
@@ -937,6 +1021,8 @@ try {
   ok('the store says who fulfils it', /store\.fun/.test(await page.textContent('#panel-store')));
   ok('and who is coming', /Nomu/.test(await page.textContent('#panel-store')));
 
+} catch (e) { sectionError(e); }
+try {
   section('the collectible: the mint instruction, byte for byte');
   {
     // index.html encodes the Candy Guard mint by hand rather than shipping
@@ -967,6 +1053,8 @@ try {
       JSON.stringify(built.keys), JSON.stringify(MINT_FIXTURE.keys));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the collectible: the card');
   {
     // The mint is open. The card is on the shelf and the button works.
@@ -1089,11 +1177,13 @@ try {
     ok('and it keeps its width', shown.width > 100, JSON.stringify(shown));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the Moon Rangers page');
   await page.click('#nav-trigger');
   await page.click('.nav-item[data-tab="moon"]');
   await page.waitForSelector('#an-wrap:not([hidden])', { timeout: 10000 });
-  const moon = await page.evaluate(() => ({
+  var moon = await page.evaluate(() => ({
     perks: [...document.querySelectorAll('.moon-perk')].map((p) => p.textContent.replace(/\s+/g, ' ').trim()),
     market: document.getElementById('an-market').innerText.replace(/\s+/g, ' ').trim(),
     buy: document.querySelector('.an-buy a') && document.querySelector('.an-buy a').href,
@@ -1116,7 +1206,7 @@ try {
   ok('a leaderboard of one is a count instead of a list', /1 wallet staking so far/.test(moon.stakers), moon.stakers);
   ok('missions are explained before one is running', moon.teaser);
 
-  const extras = await page.evaluate(() => ({
+  var extras = await page.evaluate(() => ({
     story: document.getElementById('an-story').textContent.replace(/\s+/g, ' ').trim(),
     storyShown: !document.getElementById('an-story').hidden,
     salesShown: !document.getElementById('an-sales-panel').hidden,
@@ -1131,9 +1221,11 @@ try {
   ok('holders over time is drawn', extras.holdersShown && extras.holdersTitle === 'Holders since tracking began', extras.holdersTitle);
   ok('and says how many holders were gained', /9 days recorded · low 125 · high 133 · \+8 holders/.test(extras.holdersNote), extras.holdersNote);
 
+} catch (e) { sectionError(e); }
+try {
   section('the Moon Rangers page: explore the collection');
   await page.waitForSelector('#an-explore-panel:not([hidden])', { timeout: 10000 });
-  const count = () => page.textContent('#an-explore-count');
+  var count = () => page.textContent('#an-explore-count');
   eq('every Ranger is listed, rarest first', (await count()).trim(), 'All 4 Rangers, rarest first');
   eq('a trait with a value per Ranger is not offered as a filter',
     await page.$$eval('#an-filters select', (els) => els.map((e) => e.dataset.trait).join(',')), 'Background,Fur');
@@ -1144,17 +1236,19 @@ try {
   eq('two filters together narrow it further', (await count()).trim(), '1 of 4 match');
   eq('and the right one is left', (await page.textContent('.an-rgr .an-rgr-name')).trim(), 'Ranger #2');
   await page.click('.an-rgr');
-  const detail = await page.evaluate(() => document.getElementById('an-detail').innerText.replace(/\s+/g, ' '));
+  var detail = await page.evaluate(() => document.getElementById('an-detail').innerText.replace(/\s+/g, ' '));
   ok('a Ranger opens with its rank', /rarity rank 2 of 4/.test(detail), detail);
   ok('and how rare each trait is', /Green 3 of 4 · 75%/.test(detail), detail);
   ok('with a link to buy it', /View on Magic Eden/.test(detail));
-  const missing = await page.evaluate(() => document.querySelectorAll('.an-rgr-missing').length);
+  var missing = await page.evaluate(() => document.querySelectorAll('.an-rgr-missing').length);
   eq('a Ranger with no artwork anywhere says so instead of showing an empty square', missing, 1);
   await page.click('#an-explore-reset');
   eq('clearing the filters brings everyone back', (await count()).trim(), 'All 4 Rangers, rarest first');
 
+} catch (e) { sectionError(e); }
+try {
   section('the Moon Rangers page: your own Rangers');
-  const mine = await page.evaluate(() => {
+  var mine = await page.evaluate(() => {
     rangerList = [
       { mint: 'a1', name: 'Ranger #7', image: 'https://cdn.test/7' },
       { mint: 'a2', name: 'Ranger #8', image: 'https://cdn.test/8' }
@@ -1167,6 +1261,8 @@ try {
   ok('a staked Ranger shows its days and points', /3 days · 300 pts/.test(mine[0]), JSON.stringify(mine));
   ok('an unstaked one shows no earnings', !/pts/.test(mine[1]), JSON.stringify(mine));
 
+} catch (e) { sectionError(e); }
+try {
   section('booking: the rate card');
   {
     // The headline has to be the price somebody can actually pay on the day
@@ -1210,6 +1306,8 @@ try {
       'Solana networking · Events planning');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('buying points: the card');
   {
     await page.evaluate(() => { switchTab('store'); return loadPointsPacks(); });
@@ -1239,6 +1337,8 @@ try {
     }
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('buying points: it goes through the normal payment screen');
   {
     await page.evaluate(() => { FoxPoints.token = 'test-session'; switchTab('store'); return loadPointsPacks(); });
@@ -1254,6 +1354,8 @@ try {
     await page.evaluate(() => backToRateCard());
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: the rate card');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1292,6 +1394,8 @@ try {
     ok('a fractional per-session price keeps its cents', /\$187\.50 each/.test(eachC), eachC);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: a database that has not been migrated yet');
   {
     // Deploying the Worker before running the migrations is a real state, and
@@ -1319,6 +1423,8 @@ try {
     eq('and it comes back once the tables exist', await page.locator('.bk-pack').count(), 3);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: lock every time in up front');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1352,6 +1458,8 @@ try {
       await page.evaluate(() => document.querySelector('.bk-picked .bk-go').disabled));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: buy the credits and book later');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1378,6 +1486,8 @@ try {
     ok('asking for the bundle price', /\$1,300|1300/.test(asked), asked.slice(0, 240));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: coming back with the reference');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1409,6 +1519,8 @@ try {
     ok('the new booking has its own reference', /BK-NEW/.test(done), done.slice(0, 300));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('bundles: a spent credit shows as spent');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1429,6 +1541,8 @@ try {
     await page.waitForSelector('.bk-card', { timeout: 10000 });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the MC appearance: a flat fee with a stated cap');
   {
     await page.evaluate(() => { switchTab('book'); if (typeof backToRateCard === 'function') backToRateCard(); });
@@ -1458,6 +1572,8 @@ try {
       await mc.locator('.bk-inc li', { hasText: 'up to 2 days' }).count(), 0);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('booking: a hold without a session asks you to connect, not a bare error');
   {
     await page.evaluate(() => { try { localStorage.removeItem('sq.book.cart'); } catch (e) {} });
@@ -1485,6 +1601,8 @@ try {
     await page.evaluate((t) => { const w = document.getElementById('wm-backdrop'); if (w) w.remove(); FoxPoints.token = t; if (typeof backToRateCard === 'function') backToRateCard(); }, tokenWas);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('booking: a basket survives wandering off and coming back');
   {
     await page.evaluate(() => { try { localStorage.removeItem('sq.book.cart'); } catch (e) {} });
@@ -1523,7 +1641,7 @@ try {
 
     // a reload must not lose reservations that are already held on the server
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+    await page.waitForFunction(READY, null, { timeout: 20000 });
     await page.click('.nav-quick-btn[data-tab="book"]');
     await page.waitForSelector('#bk-cart .bk-cart-line', { timeout: 15000 });
     eq('and it survives a reload', await page.$$eval('#bk-cart .bk-cart-line', (e) => e.length), 2);
@@ -1557,6 +1675,8 @@ try {
     await page.evaluate(() => { cartClear(); });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('booking: what happens after the money moves');
   {
     await page.click('.nav-quick-btn[data-tab="book"]');
@@ -1613,6 +1733,8 @@ try {
     ok('a reference nobody holds says so plainly', true);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: quote');
   await page.click('.nav-quick-btn[data-tab="swap"]');
   await page.waitForFunction(() => document.getElementById('sw-in-token').textContent.trim() === 'SOL');
@@ -1626,7 +1748,7 @@ try {
   // an estimate must appear with the keystroke, before any quote comes back
   await page.waitForFunction(() => Object.keys(swapPrices || {}).length > 0, null, { timeout: 10000 });
   await page.fill('#sw-in-amount', '1');
-  const instant = await page.evaluate(() => ({
+  var instant = await page.evaluate(() => ({
     value: document.getElementById('sw-out-amount').value,
     marked: document.getElementById('sw-out-amount').classList.contains('est')
   }));
@@ -1642,7 +1764,7 @@ try {
   ok('the swap button is ready', /Swap SOL for USDC/.test(await page.textContent('#sw-go')));
   // Scoped: the same small-print style is used on the store panel too.
   // A wallet that throws a plain object used to be logged as "[object Object]".
-  const errs = await page.evaluate(() => {
+  var errs = await page.evaluate(() => {
     const circ = { code: 7 }; circ.self = circ;
     return {
       plain: errorText({ code: -32603, data: { message: 'Transaction simulation failed' } }),
@@ -1665,6 +1787,8 @@ try {
   ok('the swap names who routes it', /Jupiter/.test(await page.textContent('#panel-swap .sw-foot')));
   ok('and who is coming', /Titan/.test(await page.textContent('#panel-swap .sw-foot')));
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: a leaderboard of one says so instead of naming me');
   {
     // The board is on my own site with my own wallet on it. One name reads as
@@ -1726,6 +1850,8 @@ try {
     await page.evaluate(() => { net_board_size(1); return loadSwapLeaderboard(); });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: a swap you cannot pay for is refused before the wallet sees it');
   {
     // The report that started this: "I tried to swap 1500 USDC for SOL and it
@@ -1805,6 +1931,8 @@ try {
     await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('clean URLs: /fees and /launch, with the .html links forwarding to them');
   {
     const rw = VERCEL.rewrites || [];
@@ -1824,22 +1952,26 @@ try {
       }
     }
     ok('vercel.json does not turn on cleanUrls site-wide', VERCEL.cleanUrls !== true);
-    const sitemap = fs.readFileSync(path.join(ROOT, 'sitemap.xml'), 'utf8');
+    const sitemap = fs.readFileSync(siteFile('sitemap.xml'), 'utf8');
     ok('the sitemap lists the Launchpad by its clean URL', /<loc>https:\/\/solquicks\.com\/launch<\/loc>/.test(sitemap));
     eq('and no .html address at all', (sitemap.match(/<loc>[^<]*\.html<\/loc>/g) || []).join(','), '');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('games page: the line under the title');
   {
     // Read from the file rather than opened in a tab: this section only checks
     // wording, and a page stuck waiting on its fonts must not abort the run.
-    const html = fs.readFileSync(path.join(ROOT, 'games/index.html'), 'utf8');
+    const html = fs.readFileSync(siteFile('games/index.html'), 'utf8');
     eq('it reads exactly as approved',
       ((html.match(/<p class="page-sub">([^<]*)<\/p>/) || [])[1] || '').trim(), 'Play for free, earn Fox Points.');
     ok('and the old wording is gone', !/Play free, earn/.test(html));
     ok('and holders are not mentioned anywhere on it', !/holder/i.test(html));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('games: the tab the FPS shipped into');
   {
     // Games was a coming-soon page until Moon Rangers went live. The test that
@@ -1864,6 +1996,8 @@ try {
     await page.waitForSelector('#panel-swap.active', { timeout: 10000 });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: being busy does not become "No route"');
   {
     // The failure people were hitting: Jupiter throttles us, the worker said
@@ -1924,6 +2058,8 @@ try {
     ok('and everything works again afterwards', true);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('it can be installed on a phone');
   {
     // A Seeker user should be able to keep this on the home screen, and the
@@ -1954,6 +2090,8 @@ try {
     ok('every icon it points at exists', Object.values(icons).every((c) => c === 200), JSON.stringify(icons));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: a slippage refusal offers the fix');
   {
     // The setting that would have let it through is at the bottom of a panel
@@ -1991,6 +2129,8 @@ try {
     await page.evaluate(() => { setSlippage('auto'); document.getElementById('sw-msg').textContent = ''; });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: typing a dollar amount');
   {
     // The box means tokens until asked otherwise — that is the default, and
@@ -2018,9 +2158,11 @@ try {
     await page.waitForTimeout(400);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: your swaps list stays short');
   await page.waitForFunction(() => document.querySelectorAll('#sw-history-list .sw-hrow').length > 0, null, { timeout: 10000 });
-  const firstFew = await page.evaluate(() => ({
+  var firstFew = await page.evaluate(() => ({
     rows: document.querySelectorAll('#sw-history-list .sw-hrow').length,
     button: document.getElementById('sw-history-more').textContent,
     hidden: document.getElementById('sw-history-more').hidden
@@ -2028,7 +2170,7 @@ try {
   eq('only the most recent five are listed', firstFew.rows, 5);
   eq('with a way to see the rest', firstFew.button, 'Show all 9 swaps');
   await page.click('#sw-history-more');
-  const opened = await page.evaluate(() => ({
+  var opened = await page.evaluate(() => ({
     rows: document.querySelectorAll('#sw-history-list .sw-hrow').length,
     button: document.getElementById('sw-history-more').textContent
   }));
@@ -2037,18 +2179,20 @@ try {
   await page.click('#sw-history-more');
   eq('collapsing goes back to five', await page.evaluate(() => document.querySelectorAll('#sw-history-list .sw-hrow').length), 5);
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: token picker hides worthless spam');
   await page.click('#sw-in-token');
   await page.waitForSelector('.sw-result-sym');
   eq('with a mouse, the search box takes focus so you can type straight away',
     await page.evaluate(() => document.activeElement && document.activeElement.id), 'sw-search');
-  const listed = async () => page.$$eval('#sw-results .sw-result-sym', (els) => els.map((e) => e.textContent.replace('✓', '').trim()));
-  let syms = await listed();
+  var listed = async () => page.$$eval('#sw-results .sw-result-sym', (els) => els.map((e) => e.textContent.replace('✓', '').trim()));
+  var syms = await listed();
   ok('verified holdings are listed', syms.includes('SOL') && syms.includes('USDC'), syms.join(','));
   ok('an unverified token with a real price stays visible', syms.includes('HYPE'));
   ok('an unverified token with no price is hidden', !syms.includes('CLAIMNOW'));
   ok('an unverified token worth under a cent is hidden', !syms.includes('DUST'));
-  const toggle = page.locator('.sw-hidden-toggle');
+  var toggle = page.locator('.sw-hidden-toggle');
   eq('the hidden count is offered', (await toggle.textContent()).trim(), 'Show 2 unverified tokens with no value');
   await toggle.click();
   syms = await listed();
@@ -2068,6 +2212,8 @@ try {
     return btoa(bin);
   }, WALLET);
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: normal send');
   eq('bot protection is on unless it was turned off', await page.evaluate(() => swapProtect), true);
   eq('and loading the page does not write that choice down',
@@ -2082,6 +2228,8 @@ try {
   await page.waitForFunction(() => true);
   ok('the swap was reported for history', net.worker.includes('/api/swap/record'));
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: bot protection');
   await page.fill('#sw-in-amount', '1');
   await page.waitForSelector('#sw-detail:not([hidden])', { timeout: 10000 });
@@ -2110,6 +2258,8 @@ try {
     ok('what was sent is what the wallet signed', tip.signed);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: a wallet that approves and never answers');
   {
     // The real failure, reported 13 Oct: Solflare on a phone signs the swap,
@@ -2149,6 +2299,8 @@ try {
     await page.evaluate((p) => { window.__wallet.neverAnswer = false; setSwapProtect(p, false); }, protectBefore);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: bot protection is off by default on a phone');
   {
     // Sign-without-send is what strands a mobile wallet, so the setting that
@@ -2167,8 +2319,10 @@ try {
     eq('a touch device is treated as risky for sign-only', asPhone, true);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('swap: a pair with no fee account pays in SOL');
-  const bonkForWif = async () => {
+  var bonkForWif = async () => {
     await page.evaluate(([bonk, wif]) => {
       swapPair.in = { mint: bonk, symbol: 'BONK', name: 'Bonk', decimals: 5 };
       swapPair.out = { mint: wif, symbol: 'WIF', name: 'dogwifhat', decimals: 6 };
@@ -2180,11 +2334,11 @@ try {
   };
   await bonkForWif();
   eq('the fee is shown in SOL', (await page.textContent('#sw-fee')).trim(), '0.002 SOL (0.2%)');
-  let sentBefore = net.sender.length;
+  var sentBefore = net.sender.length;
   await page.click('#sw-go');
   await page.waitForSelector('#sw-msg.good', { timeout: 15000 });
-  const protectedSend = net.sender.slice(sentBefore)[0];
-  const withTip = protectedSend ? await transfersIn(page, protectedSend.body.params[0]) : [];
+  var protectedSend = net.sender.slice(sentBefore)[0];
+  var withTip = protectedSend ? await transfersIn(page, protectedSend.body.params[0]) : [];
   ok('with bot protection: the SOL fee goes to the treasury', withTip.some((t) => t[1] === TREASURY && t[2] === 2000000 && t[0] === WALLET), JSON.stringify(withTip));
   ok('and the tip is still there, last', withTip.length && SENDER_TIP.includes(withTip.at(-1)[1]) && withTip.at(-1)[2] === 5000, JSON.stringify(withTip));
 
@@ -2192,7 +2346,7 @@ try {
   await page.click('.sw-protect button[data-protect="off"]');
   await page.click('#sw-go');
   await page.waitForSelector('#sw-msg.good', { timeout: 15000 });
-  const plain = await transfersIn(page, await page.evaluate(() => __wallet.lastSent));
+  var plain = await transfersIn(page, await page.evaluate(() => __wallet.lastSent));
   ok('without bot protection: the SOL fee is in the transaction the wallet sends', plain.some((t) => t[1] === TREASURY && t[2] === 2000000), JSON.stringify(plain));
   eq('and nothing else was added', plain.length, 2);
 
@@ -2200,12 +2354,14 @@ try {
   await bonkForWif();
   await page.click('#sw-go');
   await page.waitForSelector('#sw-msg.good', { timeout: 15000 });
-  const short = await transfersIn(page, await page.evaluate(() => __wallet.lastSent));
+  var short = await transfersIn(page, await page.evaluate(() => __wallet.lastSent));
   ok('a wallet short of SOL still swaps, without the fee', !short.some((t) => t[1] === TREASURY), JSON.stringify(short));
   net.lamports = 2e9;
   await bonkForWif();
   await page.click('.sw-protect button[data-protect="on"]');
 
+} catch (e) { sectionError(e); }
+try {
   section('Fox Points: the board opens as soon as two are earning');
   {
     // This asserted the opposite until 2026-10-03: two names were hidden
@@ -2244,6 +2400,8 @@ try {
     await page.evaluate(() => { net_players(2); });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('signing in instead of connecting');
   {
     // A wallet made from an email, for somebody who has never installed an
@@ -2329,6 +2487,8 @@ try {
       null, { timeout: 15000 });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('Savings: the address bar says what the page says');
   {
     await page.evaluate(() => switchTab('defi', tabButton('defi')));
@@ -2389,6 +2549,8 @@ try {
     await page.evaluate(() => { location.hash = ''; });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the wallet is not forgotten just because it went quiet');
   {
     // A wallet locking, switching account, or its extension reloading all
@@ -2428,6 +2590,8 @@ try {
     await page.waitForFunction(() => !!Wallet.pubkey, null, { timeout: 10000 });
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('DeFi: what the amount box does with what people type');
   {
     await page.evaluate(() => switchTab('defi'));
@@ -2483,6 +2647,8 @@ try {
     await page.evaluate(() => loadDefiBalances());
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('DeFi: knowing what you have before you commit to anything');
   {
     await page.evaluate(() => loadDefiBalances());
@@ -2564,6 +2730,8 @@ try {
     await page.click('#df-side-in');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('DeFi: what you already have');
   {
     // A tab that cannot tell somebody what they are holding is a form, not a
@@ -2646,6 +2814,8 @@ try {
       await page.locator('#df-position').isHidden());
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('DeFi: depositing');
   {
     net.reflectBuilds.length = 0;
@@ -2710,6 +2880,8 @@ try {
       (await page.textContent('#df-go')).trim(), 'Enter an amount');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('DeFi: what it says before anyone deposits');
   {
     // Somebody about to put money somewhere is owed the part that is not the
@@ -2763,6 +2935,8 @@ try {
     net.reflectMeasured = false;
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the connect sheet lists each wallet once');
   {
     // Nearly every wallet sets window.solana as well as registering under its
@@ -2796,6 +2970,8 @@ try {
     await fees2.close();
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('wallet cleanup: what burning an NFT actually gives back');
   {
     // The page used to say "about 0.002 SOL". A token account's rent-exempt
@@ -2811,6 +2987,8 @@ try {
     ok('and still says destroying is permanent', /destroying it/.test(note), note);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('wallet cleanup: the reclaim button comes back');
   await page.click('#nav-trigger');
   await page.click('.nav-item[data-tab="cleanup"]');
@@ -2825,7 +3003,7 @@ try {
   net.emptyAccounts = 1;
   await page.click('#cl-close-btn');
   await page.waitForFunction(() => /Close 1/.test(document.getElementById('cl-close-btn').textContent), null, { timeout: 25000 });
-  const after = await page.evaluate(() => ({
+  var after = await page.evaluate(() => ({
     disabled: document.getElementById('cl-close-btn').disabled,
     label: document.getElementById('cl-close-btn').textContent,
     message: (document.getElementById('cl-msg') || {}).textContent
@@ -2836,6 +3014,8 @@ try {
   ok('with the closure confirmed', /Closed 3 accounts/.test(after.message), after.message);
   net.emptyAccounts = 3;
 
+} catch (e) { sectionError(e); }
+try {
   section('a direct link to the Moon Rangers tab');
   // #moon restores the tab before the page has finished setting itself up, which
   // once left the explorer empty for anyone following a link straight to it
@@ -2850,6 +3030,8 @@ try {
     (await page.textContent('#an-explore-count')).trim(), 'All 4 Rangers, rarest first');
   ok('and the collection numbers come with it', /219 still here/.test(await page.textContent('#an-story')));
 
+} catch (e) { sectionError(e); }
+try {
   section('swap on a phone: the keyboard stays down until you ask for it');
   {
     // A touch device with no hover: the picker must show the list, not throw a
@@ -2860,10 +3042,11 @@ try {
     });
     await standIns(touch);
     await touch.addInitScript(testWallet, WALLET);
+    if (NEXT) await touch.addInitScript(nextShim);
     const phone = await touch.newPage();
     phone.on('pageerror', (e) => pageErrors.push('[phone] ' + e.message));
     await phone.goto(SITE + '#swap', { waitUntil: 'domcontentloaded' });
-    await phone.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+    await phone.waitForFunction(READY, null, { timeout: 20000 });
     await phone.waitForSelector('#sw-in-token', { state: 'visible', timeout: 20000 });
     await phone.tap('#sw-in-token');
     await phone.waitForSelector('.sw-result-sym');
@@ -2892,6 +3075,8 @@ try {
     await touch.close();
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the fee-account page points the rent at tokens swapped here');
   {
     // Each fee account costs real rent, and the site's own swappers are not
@@ -2949,7 +3134,7 @@ try {
 
     // xStocks: the busy ones only, because most of the 101 barely trade and
     // rent spent on a token nobody swaps is gone.
-    const xs = JSON.parse(fs.readFileSync(path.join(ROOT, 'xstocks.json'), 'utf8'));
+    const xs = JSON.parse(fs.readFileSync(siteFile('xstocks.json'), 'utf8'));
     const busy = xs.tokens.filter((t) => t.busy);
     ok('every xStock in the file is a Backed one', xs.tokens.every((t) => t.mint.startsWith('Xs')));
     // A mint asked for by name is a reason of its own: SOL is in neither list
@@ -3071,6 +3256,8 @@ try {
     await fees.close();
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('invite: the link, and what it honestly says it pays');
   {
     // Signed out, neither card means anything.
@@ -3131,6 +3318,8 @@ try {
       await page.evaluate(() => document.getElementById('iv-card').hidden), true);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('game points: claimed for review, not credited');
   {
     await page.evaluate(() => { FoxPoints.clearToken(); switchTab('leaderboard'); return loadGamePoints(); });
@@ -3149,12 +3338,14 @@ try {
     await page.evaluate(() => FoxPoints.clearToken());
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('invite: arriving on somebody else\'s link');
   {
     // The whole point: the code arrives long before there is a wallet to tie
     // it to, and has to survive the gap.
     await page.goto(SITE + '?r=fox-good', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+    await page.waitForFunction(READY, null, { timeout: 20000 });
 
     eq('the code is kept for when a wallet shows up',
       await page.evaluate(() => localStorage.getItem('fox_invite_code')), 'FOX-GOOD');
@@ -3178,6 +3369,8 @@ try {
       await page.evaluate(() => document.getElementById('iv-enter-card').hidden), true);
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('invite: typing a code in by hand');
   {
     await page.evaluate(async () => {
@@ -3210,6 +3403,8 @@ try {
       await page.evaluate(async () => (await net_invite()).invitedBy), 'FOX-GOOD');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('the pages that are not open yet');
   {
     // Four revenue lines with a tab each. A page that is coming should look
@@ -3383,7 +3578,7 @@ try {
     for (const row of declared) {
       const file = row.split(' ').pop();
       ok('the file for ' + row.split(' ').slice(0, -1).join(' ') + ' is in the repo',
-        fs.existsSync(path.join(ROOT, file)), file);
+        fs.existsSync(siteFile(file)), file);
     }
 
     // A partner named before their mark arrives must still be credited — a
@@ -3537,11 +3732,13 @@ try {
     // A link straight to one of them has to work: these get shared before the
     // page behind them exists, which is rather the point of having them.
     await page.goto(SITE + '#wishlist', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+    await page.waitForFunction(READY, null, { timeout: 20000 });
     ok('a direct link to one of them opens it',
       await page.evaluate(() => document.getElementById('panel-wishlist').classList.contains('active')));
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('referrals: the real file, and the empty state it came from');
   {
     eq('the tab is in the menu',
@@ -3551,7 +3748,7 @@ try {
 
     // What ships today. Driven off the file rather than a copy of it here, so
     // adding the next nine cannot quietly make this test describe the past.
-    const shipped = JSON.parse(fs.readFileSync(path.join(ROOT, 'referrals.json'), 'utf8')).items;
+    const shipped = JSON.parse(fs.readFileSync(siteFile('referrals.json'), 'utf8')).items;
     ok('the file that ships has something in it', shipped.length > 0);
     // The introduction cannot promise every visitor something when most of
     // these publish no such thing. It says "some of them" for that reason.
@@ -3585,7 +3782,7 @@ try {
     for (const r of shipped) {
       if (!r.logo) continue;
       ok(r.name + ': its mark is actually in the repo',
-        fs.existsSync(path.join(ROOT, r.logo)), r.logo);
+        fs.existsSync(siteFile(r.logo)), r.logo);
     }
     const withMarks = shipped.filter((r) => r.logo).length;
     eq('every one of them has a mark', withMarks, shipped.length);
@@ -3715,6 +3912,8 @@ try {
     await page.unroute('**/referrals.json');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('one file, somebody else\'s site');
   {
     // The same page, opened at /c/ripple, has to come up as Ripple's site and
@@ -3769,7 +3968,7 @@ try {
       }
     }
     eq('the scripts name no file by a relative path', literals.join(', '), '');
-    const logos = JSON.parse(fs.readFileSync(path.join(ROOT, 'referrals.json'), 'utf8')).items
+    const logos = JSON.parse(fs.readFileSync(siteFile('referrals.json'), 'utf8')).items
       .map((r) => r.logo).filter((l) => l && relative.test(l));
     eq('referrals.json gives no relative logo', logos.join(', '), '');
 
@@ -3859,18 +4058,20 @@ try {
     eq('without the browser default underline', nsLink.deco, 'none');
 
     await page.goto(SITE, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+    await page.waitForFunction(READY, null, { timeout: 20000 });
     eq('and the main site is still itself', (await page.textContent('#site-handle')).trim(), '@solquicks');
   }
 
+} catch (e) { sectionError(e); }
+try {
   section('settings survive a reload');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => typeof window.solanaWeb3 !== 'undefined', null, { timeout: 20000 });
+  await page.waitForFunction(READY, null, { timeout: 20000 });
   await page.click('.nav-quick-btn[data-tab="swap"]');
   await page.waitForSelector('.sw-protect button.on', { state: 'attached' });
   eq('bot protection is still on', (await page.textContent('.sw-protect button.on')).trim(), 'On');
 } catch (e) {
-  ok('the run finished without an exception', false, e.message.split('\n')[0]);
+  sectionError(e);
   await page.screenshot({ path: path.join(ROOT, 'test/browser/failure.png') }).catch(() => {});
 }
 
@@ -3878,5 +4079,5 @@ ok('no uncaught errors in the page', pageErrors.length === 0, pageErrors.join(' 
 ok('the Content-Security-Policy blocked nothing the site needs', cspBlocks.length === 0, cspBlocks.join(' | '));
 await browser.close();
 server.close();
-console.log(`\n${pass}/${pass + fail} passed`);
+console.log(`\n${pass}/${pass + fail} passed` + (skipped ? ` (${skipped} sections skipped on the Next.js build, each covered by a next-*.test.mjs)` : ''));
 process.exit(fail ? 1 : 0);

@@ -16,6 +16,11 @@ import {
   ok, eq, section, finish
 } from './harness.mjs';
 import fs from 'node:fs';
+// The game lives in public/ on the Next.js branch, at the root before it.
+const gameFile = (rel) => {
+  const moved = new URL('../../public/games/moon-rangers/' + rel, import.meta.url);
+  return fs.existsSync(moved) ? moved : new URL('../../games/moon-rangers/' + rel, import.meta.url);
+};
 import {
   DAILY_CHALLENGES, WEEKLY_CHALLENGES, DAILIES_PER_DAY, isoWeekKey, dayKey
 } from '../src/game/routes.js';
@@ -55,9 +60,9 @@ section('the whitelist is the game\'s own list');
 {
   // The ids and values the shipped game offers. If the game changes them and
   // this list does not follow, players finish challenges the server refuses.
-  const html = fs.readFileSync(new URL('../../games/moon-rangers/index.html', import.meta.url), 'utf8');
+  const html = fs.readFileSync(gameFile('index.html'), 'utf8');
   const bundle = /assets\/(index-[A-Za-z0-9_-]+\.js)/.exec(html)[1];
-  const js = fs.readFileSync(new URL('../../games/moon-rangers/assets/' + bundle, import.meta.url), 'utf8');
+  const js = fs.readFileSync(gameFile('assets/' + bundle), 'utf8');
   const listed = [...js.slice(js.indexOf('moonrangers_challenges_progress')).slice(0, 2000)
     .matchAll(/\{id:`([a-z0-9_]+)`,event:`[a-z_]+`,goal:\d+,label:`[^`]*`,xp:\d+,fp:(\d+)\}/g)]
     .map((m) => m[1] + '=' + m[2]);

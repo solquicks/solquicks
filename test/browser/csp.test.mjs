@@ -12,6 +12,13 @@ import { chromium } from 'playwright';
 import { vercelHeaders } from './vercel-headers.mjs';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
+
+// Static site files moved into public/ for the Next.js build (the old
+// index.html stays at the root as the reference). Look in both places.
+const siteFile = (rel) => {
+  const atRoot = path.join(ROOT, rel);
+  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
+};
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const VERCEL = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
 const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
@@ -23,7 +30,7 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   const creator = /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel);
-  let file = path.join(ROOT, rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
+  let file = siteFile(rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
   if (file.startsWith(ROOT) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
   if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { ...vercelHeaders(VERCEL, rel), 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
@@ -62,6 +69,14 @@ ok('no third-party script host is allowed at all — every script is same-origin
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   ok('index.html does not set a second CSP of its own',
     !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(html));
+  // The same for the Next.js build, whose head is written in app/layout.tsx.
+  const built = path.join(ROOT, 'out', 'index.html');
+  if (fs.existsSync(built)) {
+    ok('the Next.js build does not set a second CSP of its own either',
+      !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(fs.readFileSync(built, 'utf8')));
+  }
+  const layout = fs.readFileSync(path.join(ROOT, 'app', 'layout.tsx'), 'utf8');
+  ok('nor does its layout', !/Content-Security-Policy"/.test(layout));
 }
 ok('X-Frame-Options is still DENY everywhere', vercelHeaders(VERCEL, '/games/moon-rangers/')['X-Frame-Options'] === 'DENY');
 ok('the asset cache rule still applies to the game files',
@@ -70,7 +85,7 @@ ok('the asset cache rule still applies to the game files',
 // the hash in the policy has to match the leaderboard's inline script, or it stops working
 {
   const crypto = await import('node:crypto');
-  const lb = fs.readFileSync(path.join(ROOT, 'games/moon-rangers/leaderboard/index.html'), 'utf8');
+  const lb = fs.readFileSync(siteFile('games/moon-rangers/leaderboard/index.html'), 'utf8');
   const scripts = [...lb.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   for (const s of scripts) {
     const h = "'sha256-" + crypto.createHash('sha256').update(s).digest('base64') + "'";
@@ -144,11 +159,11 @@ section('the leaderboard runs its inline script and reaches the worker');
 
 section('the game page has a description and a link preview (retest #2)');
 {
-  const g = fs.readFileSync(path.join(ROOT, 'games/moon-rangers/index.html'), 'utf8');
+  const g = fs.readFileSync(siteFile('games/moon-rangers/index.html'), 'utf8');
   ok('a meta description', /<meta name="description" content="[^"]{40,}"/.test(g));
   ok('an og:image, the same preview /games/ uses',
     g.includes('<meta property="og:image" content="https://solquicks.com/games/moon-rangers/preview.jpg"'));
-  ok('which exists', fs.existsSync(path.join(ROOT, 'games/moon-rangers/preview.jpg')));
+  ok('which exists', fs.existsSync(siteFile('games/moon-rangers/preview.jpg')));
   ok('og:title, og:url and a large twitter card',
     /og:title/.test(g) && /og:url" content="https:\/\/solquicks\.com\/games\/moon-rangers\/"/.test(g) && /summary_large_image/.test(g));
   ok('and a canonical URL', /<link rel="canonical" href="https:\/\/solquicks\.com\/games\/moon-rangers\/"/.test(g));

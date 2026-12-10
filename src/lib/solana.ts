@@ -1,0 +1,92 @@
+import { Connection, type Commitment } from '@solana/web3.js';
+import { HELIUS_RPC } from './config';
+
+// Shared chain helpers, ported unchanged from the old page (rpc,
+// confirmSignature, b58encode, signatureOf). web3.js now comes from npm
+// instead of the jsDelivr <script>.
+
+/** A connection through the RPC proxy Worker (which holds the Helius key). */
+export function rpc(commitment: Commitment = 'confirmed'): Connection {
+  return new Connection(HELIUS_RPC, {
+    commitment,
+    // The proxy only allows the headers it expects; web3.js adds a
+    // `solana-client` header that it would refuse.
+    fetchMiddleware: (url, options, next) => {
+      const headers = options && (options.headers as Record<string, string> | undefined);
+      if (headers) {
+        delete headers['solana-client'];
+        delete headers['Solana-Client'];
+      }
+      next(url, options);
+    },
+  });
+}
+
+export class SentError extends Error {
+  sentSignature?: string;
+}
+
+/**
+ * Waits for a signature by polling over HTTP. web3.js's confirmTransaction
+ * waits on a WebSocket, which the RPC proxy does not speak, so it would hang
+ * until the blockhash expired.
+ */
+export async function confirmSignature(connection: Connection, signature: string, lastValidBlockHeight?: number): Promise<string> {
+  const deadline = Date.now() + 90000;
+  let checks = 0;
+  while (Date.now() < deadline) {
+    const res = await connection.getSignatureStatuses([signature]);
+    const status = res && res.value && res.value[0];
+    if (status) {
+      if (status.err) {
+        const e = new SentError('The transaction failed on chain.');
+        e.sentSignature = signature;
+        throw e;
+      }
+      if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') return signature;
+    }
+    // every few rounds, check the blockhash has not aged out
+    if (lastValidBlockHeight && ++checks % 4 === 0) {
+      const height = await connection.getBlockHeight('confirmed').catch(() => 0);
+      if (height && height > lastValidBlockHeight) {
+        const e = new SentError('That expired before it landed. Nothing was swapped — try again.');
+        e.sentSignature = signature;
+        throw e;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  const e = new SentError('Still confirming — it may well have gone through.');
+  e.sentSignature = signature;
+  throw e;
+}
+
+const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/** Base58 for raw bytes (a 64-byte signature is not a public key, so PublicKey can't encode it). */
+export function b58encode(bytes: ArrayLike<number>): string {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const digits = [0];
+  for (let i = 0; i < input.length; i++) {
+    let carry = input[i];
+    for (let j = 0; j < digits.length; j++) {
+      carry += digits[j] << 8;
+      digits[j] = carry % 58;
+      carry = (carry / 58) | 0;
+    }
+    while (carry) { digits.push(carry % 58); carry = (carry / 58) | 0; }
+  }
+  let out = '';
+  for (let i = 0; i < input.length && input[i] === 0; i++) out += '1';
+  for (let i = digits.length - 1; i >= 0; i--) out += B58_ALPHABET[digits[i]];
+  return out;
+}
+
+/** Wallets return a signature as raw bytes, or occasionally already encoded. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function signatureOf(value: any): string {
+  if (typeof value === 'string') return value;
+  if (value && typeof value.signature === 'string') return value.signature;
+  const bytes = (value && value.signature) || value;
+  return b58encode(bytes);
+}

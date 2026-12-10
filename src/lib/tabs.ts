@@ -1,0 +1,118 @@
+// Every tab on the site: its id (also its panel and #hash), its name and note
+// in the menu, and where it sits. Port of the old menu markup + SOON_TABS +
+// TAB_HASHES + TAB_NAMES, kept in one list so the tab, the menu entry and the
+// page cannot drift apart.
+
+export type TabId =
+  | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
+  | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist';
+
+export interface Partner { name: string; logo?: string; what?: string }
+
+export interface TabDef {
+  tab: TabId;
+  /** Name in the menu (and in the trigger when this tab is open). */
+  name: string;
+  /** One line under the name in the menu. */
+  note?: string;
+  /** Plain-text icon, or 'svg:cleanup' for the drawn one. */
+  icon?: string;
+  /** In the bar itself rather than the menu (Swap, Store, Book earn the money). */
+  quick?: boolean;
+  /** Bar label when it differs from the name ("Book The Fox" → "Book" + long part). */
+  quickLabel?: { short: string; long?: string };
+  /** A "coming soon" page generated from lead/what/partners. */
+  soon?: { lead: string; what: string; partners?: Partner[] };
+}
+
+export const TABS: TabDef[] = [
+  { tab: 'links', name: 'Contact', note: 'Links, socials, and how to reach me', icon: '⌂' },
+  { tab: 'swap', name: 'Swap', quick: true, quickLabel: { short: 'Swap' } },
+  { tab: 'store', name: 'Store', quick: true, quickLabel: { short: 'Store' } },
+  { tab: 'book', name: 'Book The Fox', quick: true, quickLabel: { short: 'Book', long: ' The Fox' } },
+  { tab: 'cleanup', name: 'Cleanup', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup' },
+  { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆' },
+  { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
+  { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
+  { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
+  {
+    tab: 'mine', name: 'Mine Bitcoin', icon: '₿', note: 'Deposit USDC, earn Bitcoin',
+    soon: {
+      lead: 'Mine Bitcoin',
+      what: 'Deposit USDC and earn Bitcoin — no rig, no electricity bill and ' +
+        'nothing to plug in. The rates and the terms are still being worked out.',
+      partners: [{ name: 'Sat Rush', logo: '/img/partners/sat-rush.jpg',
+        what: 'Bitcoin mining you take part in by depositing, rather than by running hardware.' }],
+    },
+  },
+  {
+    tab: 'gacha', name: 'Gacha', icon: '✹', note: 'Pull the handle, see what comes out',
+    soon: {
+      lead: 'Gacha',
+      what: 'A pull of the handle for something out of the collection. What goes ' +
+        'in the machine, what it costs and what the odds are have still to be ' +
+        'settled — and the odds will be written down before anyone spends anything.',
+      partners: [
+        { name: 'Slabz', logo: '/img/partners/slabz.jpg',
+          what: 'Graded cards, sealed and held on chain — some of what the machine pulls from.' },
+        { name: 'Collector Crypt', logo: '/img/partners/collector-crypt.jpg',
+          what: 'Real trading cards, vaulted and tradeable as tokens, so a pull can be a card you could hold.' },
+      ],
+    },
+  },
+  {
+    tab: 'travel', name: 'Travel', icon: '✈', note: 'Book trips, powered by Nomadz',
+    soon: {
+      lead: 'Travel',
+      what: 'Flights and stays booked straight from a wallet. What is bookable, ' +
+        'and on what terms, is still being worked out.',
+      partners: [{ name: 'Nomadz', logo: '/img/partners/nomadz.jpg',
+        what: 'Travel booked on chain, for people who already live out of a wallet.' }],
+    },
+  },
+  { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
+  {
+    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto',
+    soon: {
+      lead: 'Wishlist',
+      what: 'My Amazon wishlist, so anything on it can be sent straight from a ' +
+        'wallet, without a card or a checkout in between.',
+      partners: [{ name: 'sp3nd', logo: '/img/partners/sp3nd.jpg',
+        what: 'Real-world checkout paid from a wallet, with no card in between.' }],
+    },
+  },
+];
+
+export function tabDef(tab: string): TabDef | undefined {
+  return TABS.find((t) => t.tab === tab);
+}
+
+/** Bar labels on a creator's site (the old TAB_NAMES). */
+const TAB_NAMES: Partial<Record<TabId, string>> = {
+  swap: 'Swap', store: 'Store', book: 'Book', cleanup: 'Cleanup', gacha: 'Gacha',
+  wishlist: 'Wishlist', defi: 'Savings', referrals: 'Referrals', mine: 'Mine Bitcoin',
+  travel: 'Travel', games: 'Games',
+};
+export function tabName(tab: string): string {
+  return TAB_NAMES[tab as TabId] || tab;
+}
+
+/**
+ * The address bar says "savings" while the tab is still `defi` inside, so
+ * links shared with either keep working.
+ */
+const TAB_HASHES: Partial<Record<TabId, string>> = { defi: 'savings' };
+export const hashFor = (tab: string): string => TAB_HASHES[tab as TabId] || tab;
+export function tabForHash(name: string): string {
+  for (const tab in TAB_HASHES) if (TAB_HASHES[tab as TabId] === name) return tab;
+  return name;
+}
+
+/** Contact first, the rest of the menu alphabetical (a rule, so it is sorted, not typed). */
+export function sortedMenu(tabs: TabDef[]): TabDef[] {
+  return [...tabs].sort((a, b) => {
+    if (a.tab === 'links') return -1;
+    if (b.tab === 'links') return 1;
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+}

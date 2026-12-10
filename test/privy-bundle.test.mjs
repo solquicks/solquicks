@@ -7,13 +7,18 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const root = new URL('..', import.meta.url);
-const read = (p) => readFileSync(new URL(p, root), 'utf8');
+// Static files live in public/ on the Next.js branch; the old index.html and
+// js/ stay at the root. Look in both places.
+const read = (p) => {
+  try { return readFileSync(new URL(p, root), 'utf8'); }
+  catch (e) { return readFileSync(new URL('public/' + p, root), 'utf8'); }
+};
 
 // The bundle expects browser-ish globals (TextEncoder, crypto, window); Node's
 // own global object has enough of them. It defines `var PrivySDK`.
 globalThis.window = globalThis;
 globalThis.self = globalThis;
-vm.runInThisContext(read('vendor/privy.js'), { filename: 'vendor/privy.js' });
+vm.runInThisContext(read('vendor/privy.js'), { filename: 'public/vendor/privy.js' });
 const sdk = globalThis.PrivySDK;
 
 let fail = 0;

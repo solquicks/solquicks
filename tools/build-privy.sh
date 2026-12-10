@@ -29,7 +29,7 @@ JS
 npx esbuild entry.mjs \
   --bundle --format=iife --global-name=PrivySDK \
   --minify --target=es2020 \
-  --outfile="$ROOT/vendor/privy.js"
+  --outfile="$ROOT/public/vendor/privy.js"
 
-printf '%s\n' "built vendor/privy.js from @privy-io/js-sdk-core@$VERSION"
-wc -c < "$ROOT/vendor/privy.js" | awk '{printf "  %.0f KB\n", $1/1024}'
+printf '%s\n' "built public/vendor/privy.js from @privy-io/js-sdk-core@$VERSION"
+wc -c < "$ROOT/public/vendor/privy.js" | awk '{printf "  %.0f KB\n", $1/1024}'
