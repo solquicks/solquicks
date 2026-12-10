@@ -5,7 +5,10 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { chromium } from 'playwright';
+import * as engines from 'playwright';
+
+// BROWSER=firefox or BROWSER=webkit runs the same suites in those engines (default chromium).
+const ENGINE = process.env.BROWSER || 'chromium';
 import { createServer } from '../../tools/serve-out.mjs';
 
 export const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
@@ -31,6 +34,8 @@ const siteFile = (rel) => {
 };
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' };
 
+export const engine = ENGINE;
+
 export async function start() {
   const oldServer = http.createServer((req, res) => {
     const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -41,7 +46,7 @@ export async function start() {
   }).listen(0, '127.0.0.1');
   const newServer = createServer().listen(0, '127.0.0.1');
   await Promise.all([oldServer, newServer].map((s) => new Promise((r) => (s.listening ? r() : s.once('listening', r)))));
-  const browser = await chromium.launch();
+  const browser = await engines[ENGINE].launch();
   return {
     OLD: 'http://127.0.0.1:' + oldServer.address().port,
     NEW: 'http://127.0.0.1:' + newServer.address().port,
@@ -105,7 +110,11 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
  * `wallet` adds the fake wallet. Records Worker calls in `calls`.
  */
 export async function open(env, base, urlPath, { worker = () => undefined, rpc = () => null, signedIn = false, wallet = false, viewport, phone = false, init, before } = {}) {
-  const ctx = await env.browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport, isMobile: phone, hasTouch: phone });
+  // Clipboard permissions exist only in Chromium; Firefox has no phone mode (touch only).
+  const ctx = await env.browser.newContext({
+    permissions: ENGINE === 'chromium' ? ['clipboard-read', 'clipboard-write'] : [],
+    viewport, hasTouch: phone, ...(ENGINE === 'firefox' ? {} : { isMobile: phone }),
+  });
   const page = await ctx.newPage();
   const errors = [];
   const calls = [];

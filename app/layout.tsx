@@ -38,8 +38,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <meta charSet="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>@solquicks | The Most Famous Fox</title>
         <meta name="description" content="Streaming, marketing, events and making crypto actually fun to watch." />
         <meta property="og:title" content="@solquicks | The Most Famous Fox" />

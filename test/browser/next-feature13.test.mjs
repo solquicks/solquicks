@@ -92,7 +92,7 @@ const makeWorker = (o) => (p, url, body) => {
   if (p === '/api/swap/history') return { swaps: o.history || [], savedUsd: o.history ? 1.25 : 0 };
   if (p === '/api/swap/leaderboard') return { top: o.board || [], weekEnd: NOW + 3 * 86400000 + 5 * 3600000, prizes: [500, 250, 100], minUsd: 10, lastWeek: [] };
   if (p === '/api/market/tokens') return { tokens: [{ ...BONK, price: 0.00002, change24h: 12.5, volume24h: 3.4e8 }, { ...USDC, price: 1, change24h: 0, volume24h: 9e9 }] };
-  if (p === '/api/market/trending') return { pools: [{ mint: BONK.mint, symbol: 'BONK', price: 0.00002, change: 3.1, liquidity: 2e6, volume: 9e6, createdAt: NOW - 3600000 }], at: NOW - 600000 };
+  if (p === '/api/market/trending') return { pools: [{ mint: BONK.mint, symbol: 'BONK', price: 0.00002, change: 3.1, liquidity: 2e6, volume: 9e6, createdAt: NOW - 3600000 }], at: Date.now() - 630000 };  // relative to each request, mid-minute, so it can't drift between pages
   if (p === '/api/swap/points') return { minUsd: 5, perUsd: 2, remaining: 400 };
   if (p === '/api/swap/award') return { awarded: 60, player: { points: 60, total: 60, log: [] } };
   if (p === '/api/swap/record') return { ok: true };
@@ -102,7 +102,7 @@ const makeWorker = (o) => (p, url, body) => {
 const read = async (page, tag) => {
   await page.waitForTimeout(900);
   return tag + ' ' + JSON.stringify({
-    text: await page.$eval('#panel-swap', (e) => e.innerText.replace(/↻ \d+s/g, '↻').replace(/\s+/g, ' ').trim()),
+    text: await page.$eval('#panel-swap', (e) => e.innerText.replace(/↻( \d+s)?/g, '')  /* the countdown ticks once a second on both pages; whether a tick landed yet is timing */.replace(/\s+/g, ' ').trim()),
     go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
     out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
@@ -126,7 +126,7 @@ async function both(label, o, script, path = '/#swap') {
     }
     seen[who] = {
       snaps,
-      posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body).replace(/ @ at [^"]*/, '')),
+      posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body).replace(/ @ [^"]*/, '')  /* the code location in an error report: Chrome writes 'at …', Firefox and Safari 'fn@…' */),
       quotes: b.calls.filter((c) => c.path === '/api/swap/quote').map((c) => c.search),
       signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
       errors: b.errors,

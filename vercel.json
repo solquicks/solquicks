@@ -68,7 +68,7 @@
   "rewrites": [
     {
       "source": "/c/:slug",
-      "destination": "/index.html"
+      "destination": "/"
     },
     {
       "source": "/fees",
