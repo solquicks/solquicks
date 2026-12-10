@@ -1,4 +1,5 @@
 import { clearSession, loadSession } from '../api';
+import { POINTS_API } from '../config';
 import { getState, setState, type WalletOption } from '../store';
 import * as Privy from './privy';
 import { signIn } from './signin';
@@ -112,6 +113,14 @@ export function disconnect(forget = true): void {
       active.w.features['standard:disconnect'].disconnect();
     }
   } catch { /* wallet already gone */ }
+  // End the session on the server too (security fix 2026-10-29, L6), not just
+  // forget it here. Best effort: a failed call still signs out locally.
+  const token = getState().session.token;
+  if (token) {
+    try {
+      fetch(POINTS_API + '/api/logout', { method: 'POST', keepalive: true, headers: { Authorization: 'Bearer ' + token } }).catch(() => {});
+    } catch { /* ignore */ }
+  }
   clearSession();
   if (forget) {
     try { localStorage.removeItem(LAST_KEY); } catch { /* ignore */ }

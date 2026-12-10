@@ -69,6 +69,14 @@ ok('no third-party script host is allowed at all — every script is same-origin
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   ok('index.html does not set a second CSP of its own',
     !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(html));
+  // The same for the Next.js build, whose head is written in app/layout.tsx.
+  const built = path.join(ROOT, 'out', 'index.html');
+  if (fs.existsSync(built)) {
+    ok('the Next.js build does not set a second CSP of its own either',
+      !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(fs.readFileSync(built, 'utf8')));
+  }
+  const layout = fs.readFileSync(path.join(ROOT, 'app', 'layout.tsx'), 'utf8');
+  ok('nor does its layout', !/Content-Security-Policy"/.test(layout));
 }
 ok('X-Frame-Options is still DENY everywhere', vercelHeaders(VERCEL, '/games/moon-rangers/')['X-Frame-Options'] === 'DENY');
 ok('the asset cache rule still applies to the game files',

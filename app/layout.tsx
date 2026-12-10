@@ -2,19 +2,12 @@ import type { ReactNode } from 'react';
 import './globals.css';
 
 // Same head as the old index.html. Differences, all deliberate:
-//  - web3.js is bundled from npm now, so the CSP no longer allows cdn.jsdelivr.net.
+//  - No Content-Security-Policy meta tag. As on main, the one policy is the header
+//    vercel.json sends for every path: a browser enforces every policy it is
+//    given, so a second, stricter copy here silently blocked what the header
+//    allows (self-hosted fonts, blob: images).
 //  - Asset paths are absolute (/avatar.png), so they also resolve on /c/<slug>.
 
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  'font-src https://fonts.gstatic.com',
-  "img-src 'self' data: https:",
-  "connect-src 'self' https://solflare.com https://*.solflare.com https://api.mainnet-beta.solana.com " +
-    'https://api.devnet.solana.com https://*.workers.dev https://sender.helius-rpc.com https://auth.privy.io',
-  'frame-src https://auth.privy.io',
-].join('; ') + ';';
 
 // Runs before first paint: on a creator's address the page is held back until
 // it knows whose site it is, so nobody sees solquicks briefly wearing their
@@ -47,7 +40,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <head>
         <meta charSet="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <meta httpEquiv="Content-Security-Policy" content={CSP} />
         <title>@solquicks | The Most Famous Fox</title>
         <meta name="description" content="Streaming, marketing, events and making crypto actually fun to watch." />
         <meta property="og:title" content="@solquicks | The Most Famous Fox" />

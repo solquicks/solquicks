@@ -70,7 +70,7 @@ export const TABS: TabDef[] = [
         what: 'Travel booked on chain, for people who already live out of a wallet.' }],
     },
   },
-  { tab: 'games', name: 'Games', icon: '◈', note: 'Play free, earn Fox Points' },
+  { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
   {
     tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto',
     soon: {

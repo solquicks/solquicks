@@ -14,7 +14,9 @@ const MINTS = ['Mint1111111111111111111111111111111111111111', 'Mint222222222222
 
 const ANALYTICS = {
   holders: {
-    total: 1234, supply: 2500, avg: 2.0261, updatedAt: NOW - 5 * 60000,
+    // Read per request, mid-way through minute 5: a fixed time drifted into "6 min ago" between
+    // the old page and the new one once the suite had been running for a while.
+    total: 1234, supply: 2500, avg: 2.0261, get updatedAt() { return Date.now() - 5.5 * 60000; },
     whales: 12, mid: 80, small: 900, top10Pct: 18.4,
     history: Array.from({ length: 12 }, (_, i) => ({ n: 1200 + i * 3 - (i % 3) })),
   },

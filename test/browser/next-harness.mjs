@@ -53,7 +53,7 @@ export async function start() {
 // A Wallet Standard wallet that answers like a real one and signs nothing real
 // (same as site.test.mjs). Records what it was asked to sign in window.__wallet.
 function testWallet(address) {
-  window.__wallet = { signAndSend: 0, signOnly: 0, signed: [] };
+  window.__wallet = { signAndSend: 0, signOnly: 0, signed: [], listeners: [] };
   const account = {
     address, publicKey: new Uint8Array(32), chains: ['solana:mainnet'], label: 'Test',
     features: ['solana:signAndSendTransaction', 'solana:signTransaction', 'solana:signMessage'],
@@ -64,7 +64,8 @@ function testWallet(address) {
     features: {
       'standard:connect': { version: '1.0.0', connect: async () => ({ accounts: [account] }) },
       'standard:disconnect': { version: '1.0.0', disconnect: async () => {} },
-      'standard:events': { version: '1.0.0', on: () => () => {} },
+      // Listeners are kept so a test can play the wallet locking or switching account.
+      'standard:events': { version: '1.0.0', on: (ev, fn) => { window.__wallet.listeners.push([ev, fn]); return () => {}; } },
       'solana:signAndSendTransaction': {
         version: '1.0.0', supportedTransactionVersions: ['legacy', 0],
         signAndSendTransaction: async (...inputs) => {
@@ -91,6 +92,7 @@ function testWallet(address) {
       },
     },
   };
+  window.__wallet.wallet = wallet;
   window.addEventListener('wallet-standard:app-ready', (e) => e.detail.register(wallet));
 }
 
@@ -102,8 +104,8 @@ const json = (route, body, status = 200) => route.fulfill({ status, contentType:
  * `rpc(method, params)` answers RPC calls. `signedIn` seeds fox_session;
  * `wallet` adds the fake wallet. Records Worker calls in `calls`.
  */
-export async function open(env, base, urlPath, { worker = () => undefined, rpc = () => null, signedIn = false, wallet = false, viewport, init, before } = {}) {
-  const ctx = await env.browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport });
+export async function open(env, base, urlPath, { worker = () => undefined, rpc = () => null, signedIn = false, wallet = false, viewport, phone = false, init, before } = {}) {
+  const ctx = await env.browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport, isMobile: phone, hasTouch: phone });
   const page = await ctx.newPage();
   const errors = [];
   const calls = [];

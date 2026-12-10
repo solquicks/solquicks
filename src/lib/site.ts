@@ -32,6 +32,8 @@ export function loadCreator(): Promise<CreatorSite | null> {
       const d = await res.json();
       if (d && d.site) {
         creator = d.site as CreatorSite;
+        // Same marker as the old page: whose site this is, readable from the outside.
+        if (creator.slug) document.documentElement.dataset.creator = creator.slug;
         setState({ creator });
         return creator;
       }

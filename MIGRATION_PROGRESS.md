@@ -14,7 +14,7 @@ Last updated: 2026-12-09
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
 | 3 — Migrate features (14, lowest risk first) | ✅ DONE | All 14 features done (2026-12-09; money/NFT transactions of F6, F9–F14 reviewed and approved); next: Step 4 |
-| 4 — Full check (tests, independent review, browsers, Lighthouse) | ⬜ TODO | |
+| 4 — Full check (tests, independent review, browsers, Lighthouse) | 🟡 IN PROGRESS | Tests, review, Lighthouse done (see Step 4 below); Firefox/WebKit not yet run |
 | 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
 
 ## Baseline (old site, before any change)
@@ -86,6 +86,20 @@ per money feature in Step 3). `uuid` inside `jayson` overridden to 11.1.1 (verif
 in the Privy dashboard to test email/Google sign-in there.
 
 ---
+
+## Step 4 — full check (2026-12-10)
+
+- **Tests:** every old-vs-new suite, `site.test.mjs` on both targets, `csp.test.mjs`, `launch.test.mjs` and all Worker tests pass.
+- **Independent review** (separate reviewer, money/NFT paths and security first) found one regression: Disconnect no longer ended
+  the Fox Points session on the server (`/api/logout`, security fix L6). Fixed in `src/lib/wallet/wallet.ts`; `next-logout.test.mjs`
+  fails without the fix and passes with it. Everything else in the money paths matched the old page.
+- **Also fixed:** the duplicate page CSP (above); the menu button's hidden "Menu:" label for screen readers (accessibility 89 → 95);
+  the Games menu note ("Play for free, earn Fox Points", changed on main after the port); the `nav-referrals` id; the `data-creator`
+  marker on creator sites.
+- **Lighthouse** (mobile, local, same server for both, 3 runs each): old page performance 56–71, LCP 8.0 s, 1,713 KB;
+  new build 59–74, LCP 7.9–8.1 s, 1,857 KB; accessibility 95 on both (the 14 colour-contrast items are the old site's own).
+  The Vercel preview cannot be compared fairly: it adds Vercel's feedback toolbar (~400 KB) and the Worker refuses its origin.
+- **Browsers:** Chromium only so far. Firefox and WebKit (Safari's engine) need Playwright's browser download first.
 
 ## Inventory checklist
 
@@ -306,7 +320,9 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
       in a Next.js project, and a static export (`output: 'export'`) has no middleware
       of its own, so it is **off on this branch**. Decide before launch: drop static
       export and port it to Next's `proxy.ts`, or run it some other way.
-- [ ] Page CSP (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
+- [x] Page CSP — one policy, the `vercel.json` header, as on main. The Next.js layout had kept a copy of the old meta tag; a
+      browser enforces both, so it silently re-blocked self-hosted fonts and blob: images (the bug main fixed). Removed in Step 4;
+      `csp.test.mjs` now checks the built page too. Old note: (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
       style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:;
       connect-src 'self' https://solflare.com https://*.solflare.com https://api.mainnet-beta.solana.com https://api.devnet.solana.com
       https://*.workers.dev https://sender.helius-rpc.com https://auth.privy.io; frame-src https://auth.privy.io;`
@@ -314,11 +330,16 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 
 ### Tests to carry over
 
-- [ ] `test/browser/site.test.mjs` (298 `ok(` checks; 507 results incl. loops) — point it at the Next.js build
-- [ ] `test/browser/launch.test.mjs` (78 checks) — launch.html stays as-is, must still pass
-- [ ] `worker/test/*` — unchanged backend, must stay green
+- [x] `test/browser/site.test.mjs` — runs against both: `node site.test.mjs` (old page, 735/735) and `TARGET=next node site.test.mjs`
+      (Next.js build). Each section now runs on its own, so one failure no longer hides the rest. Sections that drive the old page
+      through its own globals (`FoxPoints`, `quoteSwap`, `loadDefiBalances`…) are skipped on the Next.js build, each naming the
+      old-vs-new test that covers it (`NEXT_COVERED` in the file). Three had no such test; `next-wallet.test.mjs` was written for them.
+- [x] `test/browser/launch.test.mjs` — launch.html unchanged, passes (174/174)
+- [x] `worker/test/*` — unchanged backend, all green; `game.test.mjs` now finds the game in `public/` (it read the old root path)
 
 ## Log
+
+- 2026-12-10 — Step 4: tests on both targets, independent review (logout regression fixed), duplicate CSP removed, Lighthouse level with the old page.
 
 - 2026-12-09 — Money/NFT items of Features 6 and 9–14 reviewed and approved by the owner; ticked.
 

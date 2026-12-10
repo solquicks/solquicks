@@ -80,6 +80,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
         aria-haspopup="true" aria-expanded={open} aria-controls="nav-menu"
       >
         <span className="nav-burger" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span className="sr-only">Menu: </span>
         <span className="nav-current" id="nav-current">{currentLabel}</span>
         <svg className="nav-caret" width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
           <path d="M1 1l4 4 4-4" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />
@@ -110,7 +111,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
 
       <div className={'nav-menu' + (scrolls ? ' scrolls' : '')} id="nav-menu" role="menu" hidden={!open} ref={menuRef}>
         {sortedMenu(menuTabs).map((t) => (
-          <button key={t.tab} className={'nav-item' + (active === t.tab ? ' active' : '')} role="menuitem" data-tab={t.tab} onClick={() => pick(t.tab)}>
+          <button key={t.tab} className={'nav-item' + (active === t.tab ? ' active' : '')} role="menuitem" data-tab={t.tab} id={t.tab === 'referrals' ? 'nav-referrals' : undefined} onClick={() => pick(t.tab)}>
             <span className="nav-item-icon" aria-hidden="true">{t.icon === 'svg:cleanup' ? <CleanupIcon /> : t.icon}</span>
             <span>
               <span className="nav-item-name">{t.name}</span>
