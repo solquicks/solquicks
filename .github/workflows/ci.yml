@@ -332,13 +332,17 @@ jobs:
         working-directory: test/browser
         run: npm test
 
-      # The Next.js version, built and served the way Vercel serves it.
+      # The Next.js pages as plain files (out/), which the feature tests serve.
       - name: Build the Next.js site
-        run: npm ci && npx tsc --noEmit && npm run build
+        run: npm ci && npx tsc --noEmit && npm run build:static
 
       - name: Next.js site, migrated features
         working-directory: test/browser
         run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
+
+      # The build Vercel runs, with D3 DNA routing in front (proxy.ts).
+      - name: Next.js server build, D3 routing
+        run: npm run build && node test/browser/next-proxy.test.mjs
 
   # The site used to publish on every push to main, whether or not the checks
   # above passed — a push that failed CI still went live. Publishing from here
