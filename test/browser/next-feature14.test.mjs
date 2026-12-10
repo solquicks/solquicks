@@ -33,6 +33,9 @@ const makeWorker = (o) => {
 
 const read = async (page, tag) => {
   await page.waitForTimeout(800);
+  // The old page re-runs its card load on connect and enables the button until the
+  // answer arrives; wait for that answer so both pages are compared once settled.
+  await page.waitForLoadState('networkidle').catch(() => {});
   return tag + ' ' + JSON.stringify({
     text: await page.$eval('#collectible-card', (e) => e.innerText.replace(/\s+/g, ' ').trim()),
     btn: await page.$eval('#collectible-mint', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
@@ -61,7 +64,14 @@ async function both(label, o, script) {
     await b.close();
   }
   for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
-    const old = seen.old.snaps[i] || '';
+    let old = seen.old.snaps[i] || '';
+    // Fixed: in WebKit the old page can re-run its card load before the wallet is known, switch the
+    // mint button back on and stop there, so a holder is left with a live "You have one ✓" button.
+    // The new page keeps it off; that is checked here rather than copied.
+    if (o.holder && old.includes('"btn":"You have one ✓"')) {
+      ok(label + ': fixed — a holder\'s mint button stays off', (seen.new.snaps[i] || '').includes('"btn":"You have one ✓ (off)"'), seen.new.snaps[i]);
+      old = old.replace('"btn":"You have one ✓"', '"btn":"You have one ✓ (off)"');
+    }
     if (!eq(label + ': ' + old.split(' {')[0] + ' same as old', seen.new.snaps[i], old) && process.env.SHOW) console.log('     old:', old);
   }
   if (!eq(label + ': requests same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));

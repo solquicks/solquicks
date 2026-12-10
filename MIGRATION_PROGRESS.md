@@ -14,8 +14,8 @@ Last updated: 2026-12-09
 | 1 — Plan + inventory + before screenshots | ✅ DONE (approved 2026-10-17) | This file; `screenshots/before/` (28 full-page shots) |
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
 | 3 — Migrate features (14, lowest risk first) | ✅ DONE | All 14 features done (2026-12-09; money/NFT transactions of F6, F9–F14 reviewed and approved); next: Step 4 |
-| 4 — Full check (tests, independent review, browsers, Lighthouse) | 🟡 IN PROGRESS | Tests, review, Lighthouse done (see Step 4 below); Firefox/WebKit not yet run |
-| 5 — Preview deploy + hand-off (no go-live) | ⬜ TODO | |
+| 4 — Full check (tests, independent review, browsers, Lighthouse) | ✅ DONE | See Step 4 below; Chromium, Firefox and WebKit |
+| 5 — Preview deploy + hand-off (no go-live) | ✅ DONE (2026-12-10) | See "Hand-off" below. Not live: one decision (D3) and the merge are the owner's |
 
 ## Baseline (old site, before any change)
 
@@ -99,7 +99,33 @@ in the Privy dashboard to test email/Google sign-in there.
 - **Lighthouse** (mobile, local, same server for both, 3 runs each): old page performance 56–71, LCP 8.0 s, 1,713 KB;
   new build 59–74, LCP 7.9–8.1 s, 1,857 KB; accessibility 95 on both (the 14 colour-contrast items are the old site's own).
   The Vercel preview cannot be compared fairly: it adds Vercel's feedback toolbar (~400 KB) and the Worker refuses its origin.
-- **Browsers:** Chromium only so far. Firefox and WebKit (Safari's engine) need Playwright's browser download first.
+- **Browsers:** every old-vs-new suite passes in Chromium, Firefox and WebKit (Safari's engine): `BROWSER=firefox node next-….test.mjs`.
+  Firefox showed three Swap-test differences, all test timing or the browser's own error format, not the site; the test was fixed.
+  WebKit found one real difference: the old page can leave a holder's "You have one ✓"
+  mint button switched on (its card load re-enables it, then stops early while the wallet is still unknown). The new page
+  keeps it off; `next-feature14.test.mjs` now checks that instead of copying the old behaviour.
+
+## Hand-off (Step 5, 2026-12-10)
+
+**State:** branch `nextjs-migration`, every check green, Vercel preview builds from each push (signed-in Vercel accounts only).
+Nothing is live: solquicks.com still serves `main`.
+
+**Found on the preview, fixed:** creator pages (`/c/<name>`) returned 404. The rewrite pointed at `/index.html`, which Vercel's
+Next.js routing does not serve; it now points at `/`. Local tests could not catch it (the local server serves plain files).
+Also removed duplicate charset/viewport tags. Headers on the preview match main: one CSP, HSTS, frame-ancestors none.
+
+**Before going live (owner's call):**
+1. **D3 DNA routing** (below) is off on this branch. Merging as-is turns it off on the live site.
+2. Optional: let the Worker accept the preview's address, so the preview can be tried end to end with a wallet. Today the Worker
+   refuses it, so points, swaps and bookings can only be tried locally (`npm run build && node tools/serve-out.mjs`).
+3. Merge the pull request. Vercel then deploys `main` to production.
+
+**Rollback:** in Vercel → Deployments, promote the last `main` deployment from before the merge (see ROLLBACK.md, step 1).
+The Worker and database are unchanged by this branch, so nothing else needs rolling back.
+
+**Unrelated, found during Step 5:** Solana's SIMD-0500 (sBPFv3-only deploys) is active. The on-chain `moon-stake` and
+`moon-draw` programs are built in the old format with Anchor 1.1.2; they keep running on devnet but must be rebuilt
+(Anchor 1.2.0+) before any upgrade or mainnet deploy. Not part of this migration.
 
 ## Inventory checklist
 
@@ -338,6 +364,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] `worker/test/*` — unchanged backend, all green; `game.test.mjs` now finds the game in `public/` (it read the old root path)
 
 ## Log
+
+- 2026-12-10 — Step 5: suites pass in Firefox and WebKit; preview checked; creator-page 404 on Vercel fixed; hand-off written.
 
 - 2026-12-10 — Step 4: tests on both targets, independent review (logout regression fixed), duplicate CSP removed, Lighthouse level with the old page.
 
