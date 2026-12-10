@@ -4,7 +4,7 @@
 // stubbed Worker, then checks the two say the same thing. The Worker is
 // stubbed; nothing leaves the machine.
 //
-//   npm run build && node test/browser/next-feature2.test.mjs
+//   npm run build:static && node test/browser/next-feature2.test.mjs
 
 import fs from 'node:fs';
 import http from 'node:http';

@@ -15,7 +15,7 @@ Last updated: 2026-12-09
 | 2 — Foundation (Next.js, wallet, API client, layout, headers) | ✅ DONE | See "Step 2 — what was built" below |
 | 3 — Migrate features (14, lowest risk first) | ✅ DONE | All 14 features done (2026-12-09; money/NFT transactions of F6, F9–F14 reviewed and approved); next: Step 4 |
 | 4 — Full check (tests, independent review, browsers, Lighthouse) | ✅ DONE | See Step 4 below; Chromium, Firefox and WebKit |
-| 5 — Preview deploy + hand-off (no go-live) | ✅ DONE (2026-12-10) | See "Hand-off" below. Not live: one decision (D3) and the merge are the owner's |
+| 5 — Preview deploy + hand-off (no go-live) | ✅ DONE (2026-12-10) | See "Hand-off" below. Not live until the PR is merged |
 
 ## Baseline (old site, before any change)
 
@@ -115,9 +115,10 @@ Next.js routing does not serve; it now points at `/`. Local tests could not catc
 Also removed duplicate charset/viewport tags. Headers on the preview match main: one CSP, HSTS, frame-ancestors none.
 
 **Before going live (owner's call):**
-1. **D3 DNA routing** (below) is off on this branch. Merging as-is turns it off on the live site.
+1. D3 DNA routing: kept, now in `proxy.ts` (see the checklist below). Confirm on production after merge that pages carry
+   `x-d3-edge: pass`.
 2. Optional: let the Worker accept the preview's address, so the preview can be tried end to end with a wallet. Today the Worker
-   refuses it, so points, swaps and bookings can only be tried locally (`npm run build && node tools/serve-out.mjs`).
+   refuses it, so points, swaps and bookings can only be tried locally (`npm run build:static && node tools/serve-out.mjs`).
 3. Merge the pull request. Vercel then deploys `main` to production.
 
 **Rollback:** in Vercel → Deployments, promote the last `main` deployment from before the merge (see ROLLBACK.md, step 1).
@@ -341,11 +342,13 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] `/img/*`: `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`
 - [x] Rewrite `/c/:slug` → index
 - [x] Rewrite `/games/moon-rangers/(.*)` → `games/moon-rangers/index.html`
-- [ ] D3 DNA routing (main, #24/#26): runs on the live site as a Vercel `proxy`
-      (`vercel-proxy.js`, built from `d3-node-middleware.ts`). Vercel refuses `proxy`
-      in a Next.js project, and a static export (`output: 'export'`) has no middleware
-      of its own, so it is **off on this branch**. Decide before launch: drop static
-      export and port it to Next's `proxy.ts`, or run it some other way.
+- [x] D3 DNA routing (main, #24/#26) — kept (owner's decision, 2026-12-10). Now `proxy.ts`, Next.js 16's own request hook,
+      running D3's `@d3-inc/d3-dna-vercel-middleware` 0.11.1 (same version as main) with Next.js's continue/rewrite/waitUntil.
+      Same matcher and fail-open behaviour as main. To allow it the Vercel build is no longer a static export: pages are still
+      pre-built HTML, with the proxy in front. `npm run build:static` keeps the plain-file build for the browser tests.
+      Configured only by `DNA_API_KEY` in Vercel, **production only**, so previews run it as "disabled" (`x-d3-edge: disabled`).
+      `next-proxy.test.mjs` runs the production build against a stand-in decision service: pass, block (403), service down
+      (fail-open), not configured, and assets skipped; it fails if `proxy.ts` is removed.
 - [x] Page CSP — one policy, the `vercel.json` header, as on main. The Next.js layout had kept a copy of the old meta tag; a
       browser enforces both, so it silently re-blocked self-hosted fonts and blob: images (the bug main fixed). Removed in Step 4;
       `csp.test.mjs` now checks the built page too. Old note: (meta tag in index.html): `default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;
@@ -364,6 +367,8 @@ Legend: `[ ]` not migrated · `[x]` migrated + compared + tested. Each item gets
 - [x] `worker/test/*` — unchanged backend, all green; `game.test.mjs` now finds the game in `public/` (it read the old root path)
 
 ## Log
+
+- 2026-12-10 — D3 DNA routing kept: ported to `proxy.ts`; Vercel build no longer a static export; `next-proxy.test.mjs` added.
 
 - 2026-12-10 — Step 5: suites pass in Firefox and WebKit; preview checked; creator-page 404 on Vercel fixed; hand-off written.
 

@@ -6,7 +6,7 @@
 // Guard mint_v1, signed by the asset) must then be byte for byte the old one.
 // Nothing is sent.
 //
-//   npm run build && node test/browser/next-feature14.test.mjs
+//   npm run build:static && node test/browser/next-feature14.test.mjs
 
 import fs from 'node:fs';
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';

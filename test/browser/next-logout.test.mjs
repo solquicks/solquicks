@@ -3,7 +3,7 @@
 // the wallet chip and confirming must POST /api/logout with the session token,
 // and leave the site signed out.
 //
-//   npm run build && node test/browser/next-logout.test.mjs
+//   npm run build:static && node test/browser/next-logout.test.mjs
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
 

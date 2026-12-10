@@ -3,7 +3,7 @@
 // the alerts, and every transaction handed to the wallet, byte for byte.
 // Nothing is sent; the RPC is stubbed and the test wallet only records.
 //
-//   npm run build && node test/browser/next-feature9.test.mjs
+//   npm run build:static && node test/browser/next-feature9.test.mjs
 
 import { start, open, connect, text, ok, eq, done } from './next-harness.mjs';
 

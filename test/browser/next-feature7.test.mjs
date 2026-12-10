@@ -1,6 +1,6 @@
 // Feature 7 (Referrals tab), old page vs new build.
 //
-//   npm run build && node test/browser/next-feature7.test.mjs
+//   npm run build:static && node test/browser/next-feature7.test.mjs
 
 import { start, open, compare, text, ok, eq, done } from './next-harness.mjs';
 

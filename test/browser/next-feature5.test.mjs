@@ -1,7 +1,7 @@
 // Feature 5 (Store: plushie stock, soulbound collectible card) and the Games
 // tab, old page vs new build with the same stubbed Worker.
 //
-//   npm run build && node test/browser/next-feature5.test.mjs
+//   npm run build:static && node test/browser/next-feature5.test.mjs
 
 import { start, open, connect, compare, text, ok, eq, done, WALLET } from './next-harness.mjs';
 

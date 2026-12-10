@@ -5,7 +5,7 @@
 //    but stays remembered, so a reload reconnects
 //  - bot protection on the swap starts off on a phone and on on a desktop
 //
-//   npm run build && node test/browser/next-wallet.test.mjs
+//   npm run build:static && node test/browser/next-wallet.test.mjs
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
 

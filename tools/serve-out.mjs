@@ -1,7 +1,7 @@
 // Serves the static build (out/) the way Vercel will: the headers and rewrites
 // come straight from vercel.json, so what is tested locally is what ships.
 //
-//   npm run build && node tools/serve-out.mjs [port]
+//   npm run build:static && node tools/serve-out.mjs [port]
 //
 // Only the two pattern shapes vercel.json uses are understood: "/c/:slug" and
 // "/games/moon-rangers/(.*)" / "/(.*)".

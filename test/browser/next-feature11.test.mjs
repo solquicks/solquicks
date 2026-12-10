@@ -2,7 +2,7 @@
 // BURN confirmation, and the close / unwrap / burn transactions — old page vs
 // new build, byte for byte. Nothing is sent; the test wallet only records.
 //
-//   npm run build && node test/browser/next-feature11.test.mjs
+//   npm run build:static && node test/browser/next-feature11.test.mjs
 
 import { createRequire } from 'node:module';
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';

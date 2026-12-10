@@ -4,7 +4,7 @@
 // The USDC payment transaction each page hands the wallet is compared byte for
 // byte; nothing is ever sent anywhere.
 //
-//   npm run build && node test/browser/next-feature6.test.mjs
+//   npm run build:static && node test/browser/next-feature6.test.mjs
 
 import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
 

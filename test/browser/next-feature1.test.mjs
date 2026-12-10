@@ -1,7 +1,7 @@
 // Feature 1 (Contact tab + sponsored slot) on the Next.js build (out/), served as Vercel will serve it.
 // The Worker is stubbed; nothing leaves the machine.
 //
-//   npm run build && node test/browser/next-contact.test.mjs
+//   npm run build:static && node test/browser/next-contact.test.mjs
 
 import { chromium } from 'playwright';
 import { createServer } from '../../tools/serve-out.mjs';

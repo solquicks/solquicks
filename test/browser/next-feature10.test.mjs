@@ -3,7 +3,7 @@
 // tab, and the USDC transaction the wallet is asked to sign — old page vs new
 // build, byte for byte. Nothing is sent.
 //
-//   npm run build && node test/browser/next-feature10.test.mjs
+//   npm run build:static && node test/browser/next-feature10.test.mjs
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
 

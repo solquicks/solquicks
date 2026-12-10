@@ -3,7 +3,7 @@
 // Old page vs new build. The transaction the Worker builds must reach the
 // wallet byte for byte as built, on both pages. Nothing is sent.
 //
-//   npm run build && node test/browser/next-feature12.test.mjs
+//   npm run build:static && node test/browser/next-feature12.test.mjs
 
 import { createRequire } from 'node:module';
 import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';

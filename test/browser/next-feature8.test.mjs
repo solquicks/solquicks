@@ -2,7 +2,7 @@
 // taking part, explore with trait filters, wallet lookup, quarterly missions,
 // the Ranger picker and the stake card. Old page vs new build, same stubs.
 //
-//   npm run build && node test/browser/next-feature8.test.mjs
+//   npm run build:static && node test/browser/next-feature8.test.mjs
 
 import { start, open, connect, compare, text, ok, eq, done, WALLET } from './next-harness.mjs';
 

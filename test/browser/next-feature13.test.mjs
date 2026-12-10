@@ -5,7 +5,7 @@
 // transaction plus the SOL fee) and on (plus the Sender tip, re-packed through
 // an address lookup table). Nothing is sent anywhere real.
 //
-//   npm run build && node test/browser/next-feature13.test.mjs
+//   npm run build:static && node test/browser/next-feature13.test.mjs
 
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
