@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import BuyWithCard from '@/components/BuyWithCard';
 import { clearSession, refreshPlayer } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendUsdc, USDC_MINT } from '@/lib/send';
@@ -513,6 +514,10 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       <div className={msg.cls} id="pay-msg">
         {msg.text}
       </div>
+      {/* Points are not bought with a card here; everything else is paid in USDC. */}
+      {kind !== 'points' && !status && !ended && (
+        <BuyWithCard back="book" onConnect={onConnect} amountUsd={usd} label="Need USDC? Buy it with a card" />
+      )}
       <p className="bk-policy">
         If you pay and this page closes, the payment is still found — keep your reference <strong>{d.ref}</strong>.
       </p>

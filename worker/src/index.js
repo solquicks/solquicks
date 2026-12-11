@@ -440,6 +440,7 @@ async function playerState(env, wallet) {
 // requests per second — so chain-reading routes are held well below that.
 const RATE_RULES = [
   { match: ['/api/nonce', '/api/session'], name: 'auth', by: 'ip', limit: 10, windowMs: 60000 },
+  { match: ['/api/onramp/moonpay'], name: 'onramp', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/rangers', '/api/stake', '/api/img'], name: 'chain', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/visit', '/api/claim', '/api/unstake'], name: 'write', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/flip'], name: 'flip', by: 'wallet', limit: 30, windowMs: 60000 },
@@ -708,7 +709,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'savings-rate-2026-12-11';
+const BUILD = 'moonpay-onramp-2026-12-11';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1536,6 +1537,56 @@ async function recordSavingsRate(env) {
 /// apart to mean anything — over a few hours the difference is mostly noise,
 /// and a number built from noise is worse than no number.
 const SAVINGS_MIN_SPAN_MS = 6 * 3600000;
+
+// ── MoonPay, for people who arrive with a card and no crypto ─────────────
+//
+// The widget is MoonPay's own page: the card details, the identity checks and
+// the money never touch this site. What this Worker does is fill in where the
+// coins go, which MoonPay only accepts in a link signed with our secret key, so
+// nobody can hand a visitor a link that pays somebody else's wallet in our name.
+// A live key sends people to the real thing; any other key to the sandbox.
+const MOONPAY_CURRENCIES = ['usdc_sol', 'sol'];
+const MOONPAY_RETURNS = ['swap', 'book'];
+const MOONPAY_MIN_USD = 20;
+const MOONPAY_MAX_USD = 10000;
+
+async function moonpaySign(secret, search) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(search)));
+  let bin = '';
+  for (const b of sig) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/// The signed widget link, or the reason there is none.
+async function moonpayLink(env, q) {
+  const pk = env.MOONPAY_PUBLISHABLE_KEY, sk = env.MOONPAY_SECRET_KEY;
+  if (!pk || !sk) return { status: 503, body: { error: 'card purchases are not switched on yet', configured: false } };
+  if (!isWallet(q.wallet)) return { status: 400, body: { error: 'that is not a Solana wallet address' } };
+  const currency = q.currency || 'usdc_sol';
+  if (MOONPAY_CURRENCIES.indexOf(currency) < 0) return { status: 400, body: { error: 'that coin cannot be bought here' } };
+  const back = q.back || 'swap';
+  if (MOONPAY_RETURNS.indexOf(back) < 0) return { status: 400, body: { error: 'unknown page to come back to' } };
+  let amount = null;
+  if (q.amount) {
+    amount = Number(q.amount);
+    if (!Number.isInteger(amount) || amount < MOONPAY_MIN_USD || amount > MOONPAY_MAX_USD) {
+      return { status: 400, body: { error: 'pick a whole amount from $' + MOONPAY_MIN_USD + ' to $' + MOONPAY_MAX_USD } };
+    }
+  }
+  const live = pk.startsWith('pk_live_');
+  const site = 'https://' + (env.LAUNCH_ROOT || 'solquicks.com');
+  const params = new URLSearchParams({ apiKey: pk, currencyCode: currency, walletAddress: q.wallet });
+  if (amount !== null) { params.set('baseCurrencyCode', 'usd'); params.set('baseCurrencyAmount', String(amount)); }
+  params.set('colorCode', '#F0821E');
+  params.set('redirectURL', site + '/?onramp=' + back);
+  const search = '?' + params.toString();
+  const signature = await moonpaySign(sk, search);
+  const host = live ? 'https://buy.moonpay.com' : 'https://buy-sandbox.moonpay.com';
+  return { status: 200, body: { url: host + '/' + search + '&signature=' + encodeURIComponent(signature), sandbox: !live } };
+}
+
 const SAVINGS_APY_DAYS = 7;
 // Past this a savings rate is a units mistake or a broken feed, not a rate,
 // and showing it to somebody about to deposit would be a false promise.
@@ -5823,6 +5874,13 @@ export default {
       //
       // The key lives here and only here. Writes need it, and a key in the
       // page would be readable by anyone who opened the source.
+      if (path === '/api/onramp/moonpay' && request.method === 'GET') {
+        if (await rateLimited(request, env, path, null)) return tooMany(request, env);
+        const p = url.searchParams;
+        const r = await moonpayLink(env, { wallet: p.get('wallet'), currency: p.get('currency'), amount: p.get('amount'), back: p.get('back') });
+        return json(request, env, r.body, r.status);
+      }
+
       if (path === '/api/reflect/apy' && request.method === 'GET') {
         // Reflect's history says its units ("_bps"); their live /stablecoin/apy
         // does not, and on 2026-12-11 it answered 737.48 for a 7.37% rate
