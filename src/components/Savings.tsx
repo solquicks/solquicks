@@ -89,6 +89,8 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
         apy: b.apy,
         note: b.measured
           ? 'Measured here from what the token has actually paid, over the last ' + sinceText(b.since)
+          : b.days
+            ? 'Variable rate, the average of the last ' + b.days + ' days'
           : b.at
             ? 'Variable rate, published ' + new Date(b.at).toLocaleDateString()
             : 'Variable rate',

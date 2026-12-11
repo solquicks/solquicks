@@ -20,9 +20,16 @@ const reset = () => { chain.reflectCalls.length = 0; chain.reflect = null; };
 function serving(overrides = {}) {
   chain.reflect = (url, init) => {
     const p = url.pathname;
-    if (p === '/stablecoin/apy') {
+    if (p === '/stablecoin/0/apy/historical') {
       return overrides.apy !== undefined ? overrides.apy
-        : { success: true, data: [{ index: 0, apy: 5.25, timestamp: '2026-10-02T10:30:00Z' }] };
+        : { success: true, data: { index: '0', data: [
+          { timestamp: '2026-10-01T00:00:00.000Z', daily_rate_bps: 500, yearly_rate_bps: 400 },
+          { timestamp: '2026-10-02T00:00:00.000Z', daily_rate_bps: 550, yearly_rate_bps: 401 }] } };
+    }
+    if (p === '/stablecoin/apy') {
+      // Their live rate, in basis points despite docs promising a percentage.
+      // Never asked for: this is what put 737.48% on the page.
+      return { success: true, data: [{ index: 0, apy: 737.48, timestamp: '2026-12-11T17:30:39Z' }] };
     }
     if (p.startsWith('/stablecoin/quote/')) {
       return overrides.quote !== undefined ? overrides.quote : { success: true, data: 999000 };
@@ -42,7 +49,12 @@ section('the rate people are shown');
   const env = freshEnv({ REFLECT_API_KEY: 'k-1' });
   const r = await call(env, 'GET', '/api/reflect/apy');
   eq('the rate is served', r.status, 200);
-  eq('as the number it is', r.body.apy, 5.25);
+  eq('as the week\'s average daily rate, in percent', r.body.apy, 5.25);
+  eq('and says how many days it covers', r.body.days, 7);
+  ok('asked for a week of history', /\/stablecoin\/0\/apy\/historical\?days=7$/.test(chain.reflectCalls[0].url),
+    chain.reflectCalls[0].url);
+  ok('never the live rate, whose units do not match its docs',
+    chain.reflectCalls.every((c) => !/\/stablecoin\/apy$/.test(c.url)));
   ok('with when it was published, because a rate with no date is a claim', !!r.body.at, r.body.at);
 
   // The key is what separates 500 requests a minute from 100, and it belongs
@@ -57,13 +69,35 @@ section('the rate people are shown');
 }
 
 {
+  // 2026-12-11: the page said 737.48%. Anything past 50% is a units mistake
+  // or a broken feed, and showing it to somebody about to deposit is a
+  // promise nobody can keep.
   reset();
-  serving({ apy: { success: true, data: [{ index: 7, apy: 99, timestamp: 'x' }] } });
+  serving({ apy: { success: true, data: { index: '0', data: [
+    { timestamp: '2026-12-11T00:00:00.000Z', daily_rate_bps: 73748 }] } } });
   const env = freshEnv({ REFLECT_API_KEY: 'k-1' });
   const r = await call(env, 'GET', '/api/reflect/apy');
-  eq('a rate for a different product is not shown as ours', r.body.apy, null);
+  eq('an impossible rate is not shown', r.body.apy, null);
   eq('and says none is published, rather than showing nothing', r.body.published, false);
   eq('which is an answer, not an error', r.status, 200);
+}
+
+{
+  reset();
+  serving({ apy: { success: true, data: { index: '0', data: [
+    { timestamp: '2026-12-10T00:00:00.000Z', daily_rate_bps: 350 },
+    { timestamp: '2026-12-11T00:00:00.000Z', daily_rate_bps: 1100 }] } } });
+  const r = await call(freshEnv(), 'GET', '/api/reflect/apy');
+  eq('one day\'s spike is averaged with the rest of the week', r.body.apy, 7.25);
+  eq('dated by the newest day', r.body.at, '2026-12-11T00:00:00.000Z');
+}
+
+{
+  reset();
+  serving({ apy: { success: true, data: { index: '0', data: [] } } });
+  const r = await call(freshEnv(), 'GET', '/api/reflect/apy');
+  eq('an empty history is no rate', r.body.apy, null);
+  eq('said plainly', r.body.published, false);
 }
 
 // ── quotes ──────────────────────────────────────────────────────────────────
