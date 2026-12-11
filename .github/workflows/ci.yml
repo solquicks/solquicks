@@ -340,9 +340,10 @@ jobs:
         working-directory: test/browser
         run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
 
-      # The build Vercel runs, with D3 DNA routing in front (proxy.ts).
+      # The build Vercel runs, with D3 DNA routing in front (proxy.ts), and the
+      # per-visit nonce policy proxy.ts sets, checked in a real browser.
       - name: Next.js server build, D3 routing
-        run: npm run build && node test/browser/next-proxy.test.mjs
+        run: npm run build && node test/browser/next-proxy.test.mjs && node test/browser/next-csp.test.mjs
 
   # The site used to publish on every push to main, whether or not the checks
   # above passed — a push that failed CI still went live. Publishing from here

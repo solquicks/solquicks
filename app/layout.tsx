@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { headers } from 'next/headers';
 import './globals.css';
 
 // Same head as the old index.html. Differences, all deliberate:
@@ -34,7 +35,17 @@ const PERSON = {
   description: 'Streaming, marketing, events and making crypto actually fun to watch.',
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+// proxy.ts puts this visit's nonce on the request; the policy it sends allows
+// only inline scripts that carry it. Reading it makes every page render per
+// visit, which a nonce needs. The static build the browser tests serve has no
+// request (and no policy for these pages), so it goes without.
+async function visitNonce(): Promise<string | undefined> {
+  if (process.env.STATIC_EXPORT === '1') return undefined;
+  return (await headers()).get('x-nonce') ?? undefined;
+}
+
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const nonce = await visitNonce();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
@@ -66,7 +77,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap"
           rel="stylesheet"
         />
-        <script dangerouslySetInnerHTML={{ __html: HOLD_FOR_CREATOR }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: HOLD_FOR_CREATOR }} />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(PERSON) }} />
       </head>
       <body>{children}</body>
