@@ -27,7 +27,7 @@ if (!sdk) {
   process.exit(1);
 }
 
-for (const page of ['js/app.js', 'launch.html']) {
+for (const page of ['js/app.js', 'launch.js']) {
   const used = new Set([...read(page).matchAll(/\bSDK\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
   if (!used.size) {
     console.error(page + ': found no SDK.x calls; has the loader been renamed?');
