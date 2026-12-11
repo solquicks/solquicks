@@ -14,11 +14,15 @@ cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
+# cfg names Anchor's macros test for; declared so the build has no warnings
+anchor-debug = []
+custom-heap = []
+custom-panic = []
 idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 
 [dependencies]
-anchor-lang = "1.1.2"
-anchor-spl = "1.1.2"
+anchor-lang = "1.2.2"
+anchor-spl = "1.2.2"
 
 [dev-dependencies]
 # match litesvm 0.16's own crate versions; the umbrella solana-sdk pulls
@@ -35,3 +39,7 @@ solana-system-interface = "2.0"
 
 spl-token = { version = "8.0", features = ["no-entrypoint"] }
 spl-associated-token-account = { version = "8.0", features = ["no-entrypoint"] }
+
+# The entrypoint macro tests target_os = "solana", which rustc does not list.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

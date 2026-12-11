@@ -79,8 +79,11 @@ These are the claims the design rests on. If any is false, that's the finding.
 
 ```bash
 cd program
-avm use 1.1.2          # 0.31 ships Rust 1.79 and won't build current deps
-anchor build
+# Programs must be sBPFv3 to deploy (SIMD-0500). The build tool bundled with
+# Solana CLI 3.1 cannot make one; install the standalone tool once, with
+# ~/.cargo/bin first on PATH for that command only:
+PATH="$HOME/.cargo/bin:$PATH" cargo install cargo-build-sbf --version 4.6.0 --locked
+~/.cargo/bin/cargo-build-sbf --arch v3
 cargo test --package moon-stake
 ```
 
