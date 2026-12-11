@@ -708,7 +708,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'market-data-cg-2026-12-07';
+const BUILD = 'savings-rate-2026-12-11';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1536,6 +1536,24 @@ async function recordSavingsRate(env) {
 /// apart to mean anything — over a few hours the difference is mostly noise,
 /// and a number built from noise is worse than no number.
 const SAVINGS_MIN_SPAN_MS = 6 * 3600000;
+const SAVINGS_APY_DAYS = 7;
+// Past this a savings rate is a units mistake or a broken feed, not a rate,
+// and showing it to somebody about to deposit would be a false promise.
+const SAVINGS_APY_MAX = 50;
+
+/// The average of Reflect's daily rates (basis points) as a percentage, or
+/// null when the history is missing, malformed or implausible.
+function savingsApyFromHistory(data) {
+  const rows = data && Array.isArray(data.data) ? data.data : [];
+  const rates = rows.map(function (d) { return d && d.daily_rate_bps; })
+    .filter(function (v) { return typeof v === 'number' && Number.isFinite(v); });
+  if (!rates.length) return null;
+  const avg = rates.reduce(function (a, b) { return a + b; }, 0) / rates.length / 100;
+  if (!(avg > 0) || avg > SAVINGS_APY_MAX) return null;
+  const last = rows[rows.length - 1];
+  return { apy: Math.round(avg * 100) / 100, at: last && last.timestamp ? last.timestamp : null };
+}
+
 async function derivedSavingsApy(env) {
   const rows = await env.DB.prepare(
     'SELECT ts, rate FROM savings_rate ORDER BY ts ASC').all();
@@ -1549,7 +1567,7 @@ async function derivedSavingsApy(env) {
   const apy = (Math.pow(growth, (365 * 86400000) / span) - 1) * 100;
   // Compounding a few hours of movement out to a year can produce something
   // absurd. Anything past this is a sign the window is too short, not a rate.
-  if (!Number.isFinite(apy) || apy <= 0 || apy > 100) return null;
+  if (!Number.isFinite(apy) || apy <= 0 || apy > SAVINGS_APY_MAX) return null;
   return { apy: Math.round(apy * 100) / 100, from: first.ts, to: last.ts, readings: list.length };
 }
 
@@ -5806,29 +5824,31 @@ export default {
       // The key lives here and only here. Writes need it, and a key in the
       // page would be readable by anyone who opened the source.
       if (path === '/api/reflect/apy' && request.method === 'GET') {
-        const r = await reflect(env, 'GET', '/stablecoin/apy');
-        if (!r.ok) {
-          // Theirs is absent. Ours is derived from what the token has actually
-          // redeemed for over time, which is the same thing measured directly
-          // rather than taken on trust — so it is said to be ours.
-          const own = await derivedSavingsApy(env).catch(function () { return null; });
-          if (own) {
-            return json(request, env,
-              { apy: own.apy, at: new Date(own.to).toISOString(), measured: true,
-                since: own.from, readings: own.readings });
-          }
-          // Nobody has published a rate is an answer, not a failure: a 200
-          // with no number, so the page says so and the browser does not log
-          // an error on every visit. Only a real fault upstream is an error.
-          if (r.status === 404) return json(request, env, { apy: null, published: false });
-          return json(request, env, { error: r.error }, r.status);
+        // Reflect's history says its units ("_bps"); their live /stablecoin/apy
+        // does not, and on 2026-12-11 it answered 737.48 for a 7.37% rate
+        // while its docs promise a percentage, so the page showed 737.48%.
+        // A week's average, because the daily rate swings (3.5% to 11% that
+        // same week) and a saver deciding should not see one day's spike.
+        const r = await reflect(env, 'GET',
+          '/stablecoin/' + REFLECT_INDEX + '/apy/historical?days=' + SAVINGS_APY_DAYS);
+        const week = r.ok ? savingsApyFromHistory(r.body.data) : null;
+        if (week) {
+          return json(request, env, { apy: week.apy, at: week.at, days: SAVINGS_APY_DAYS });
         }
-        // Only the one product this site offers. Handing back every index
-        // would invite the page to display a rate for something it cannot
-        // actually deposit into.
-        const row = (r.body.data || []).find(function (d) { return d.index === REFLECT_INDEX; });
-        if (!row) return json(request, env, { apy: null, published: false });
-        return json(request, env, { apy: row.apy, at: row.timestamp });
+        // Theirs is absent. Ours is derived from what the token has actually
+        // redeemed for over time, which is the same thing measured directly
+        // rather than taken on trust — so it is said to be ours.
+        const own = await derivedSavingsApy(env).catch(function () { return null; });
+        if (own) {
+          return json(request, env,
+            { apy: own.apy, at: new Date(own.to).toISOString(), measured: true,
+              since: own.from, readings: own.readings });
+        }
+        // Nobody has published a rate is an answer, not a failure: a 200
+        // with no number, so the page says so and the browser does not log
+        // an error on every visit. Only a real fault upstream is an error.
+        if (r.ok || r.status === 404) return json(request, env, { apy: null, published: false });
+        return json(request, env, { error: r.error }, r.status);
       }
 
       if (path === '/api/reflect/quote' && request.method === 'POST') {
