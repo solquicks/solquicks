@@ -77,6 +77,18 @@
     {
       "source": "/launch",
       "destination": "/launch.html"
+    },
+    {
+      "source": "/games/",
+      "destination": "/games/index.html"
+    },
+    {
+      "source": "/games/moon-rangers/",
+      "destination": "/games/moon-rangers/index.html"
+    },
+    {
+      "source": "/games/moon-rangers/leaderboard/",
+      "destination": "/games/moon-rangers/leaderboard/index.html"
     }
   ],
   "redirects": [
@@ -92,6 +104,16 @@
     },
     {
       "source": "/launch.html",
+      "destination": "/launch",
+      "permanent": true
+    },
+    {
+      "source": "/fees/",
+      "destination": "/fees",
+      "permanent": true
+    },
+    {
+      "source": "/launch/",
       "destination": "/launch",
       "permanent": true
     }
