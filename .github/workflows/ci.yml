@@ -243,6 +243,10 @@ jobs:
       - name: Savings
         working-directory: worker
         run: node test/reflect.test.mjs
+      # The signed MoonPay link: that it pays only the visitor's wallet.
+      - name: Card on-ramp
+        working-directory: worker
+        run: node test/onramp.test.mjs
 
       # Money in, a balance out: a point must never be credited without a
       # payment that is really on chain, for the right amount, and never twice.
@@ -339,6 +343,10 @@ jobs:
       - name: Next.js site, migrated features
         working-directory: test/browser
         run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
+
+      - name: Next.js site, buy with card (MoonPay)
+        working-directory: test/browser
+        run: node next-onramp.test.mjs
 
       # The build Vercel runs, with D3 DNA routing in front (proxy.ts).
       - name: Next.js server build, D3 routing

@@ -1,6 +1,7 @@
 'use client';
 
 import { Fragment, useEffect, useReducer, useRef, type ReactNode } from 'react';
+import BuyWithCard from '@/components/BuyWithCard';
 import { api } from '@/lib/api';
 import { BOARD_OPENS_AT, POINTS_API } from '@/lib/config';
 import { errorText, sendVersionedTx, tokenBalance } from '@/lib/send';
@@ -1580,6 +1581,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
             <Fragment key={i}>{n}</Fragment>
           ))}
         </div>
+        <BuyWithCard back="swap" onConnect={onConnect} />
         <div className="sw-share-row">
           <button className="sw-sharelink" type="button" onClick={() => void shareLink()}>
             Share this swap

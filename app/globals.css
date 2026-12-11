@@ -2553,3 +2553,16 @@
    stylesheet was being split out of the page. */
 .lb-earn-row--link { cursor: pointer; border-radius: 10px; transition: background 0.12s; }
 .lb-earn-row--link:hover { background: var(--bg-deep); }
+
+    /* "Buy with card" (MoonPay), under the swap and on a bookings invoice. */
+    .card-buy { margin-top: 12px; text-align: center; }
+    .card-buy-go {
+      background: none; border: 1.5px dashed var(--orange); border-radius: 12px;
+      color: var(--ink, #1d1d1f); font: inherit; font-weight: 700; font-size: 0.9rem;
+      padding: 9px 14px; width: 100%; cursor: pointer;
+    }
+    .card-buy-go:hover:not(:disabled) { background: #FFF4E8; }
+    .card-buy-go:disabled { opacity: 0.6; cursor: default; }
+    .card-buy-note { margin-top: 6px; font-size: 0.82rem; color: var(--muted, #666); }
+    .card-buy-note.ok { color: var(--green); font-weight: 700; }
+    .card-buy-note.bad { color: #C0392B; font-weight: 700; }
