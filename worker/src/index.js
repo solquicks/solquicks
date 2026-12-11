@@ -708,7 +708,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'savings-rate-2026-12-11';
+const BUILD = 'launch-cash-only-2026-12-11';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2146,11 +2146,14 @@ const INVITE_CLAIM_MIN_USD = 10;
 // exists; the swap needs a Jupiter referral account of its own, which is a
 // separate job.
 //
-// What every site's revenue splits into. The creator's cash share is a
-// ceiling, not a setting: they can move more of it into their domain token
-// later, never less. Stored per site at launch so a later change of policy
-// cannot quietly rewrite what somebody signed up to.
-const LAUNCH_USDC_MAX_PCT = 50;
+// What every site's revenue splits into. Until domain tokens exist there is
+// nothing to put a token share into, so every site launches cash-only: all of
+// it to the creator in USDC except the platform fee (decided 2026-12-11). Once
+// they exist a creator may choose to move up to LAUNCH_TOKEN_MAX_PCT into their
+// token. Stored per site at launch so a later change of policy cannot quietly
+// rewrite what somebody signed up to.
+const LAUNCH_TOKENS_LIVE = false;
+const LAUNCH_TOKEN_MAX_PCT = 49;
 const LAUNCH_DOMAIN_RE = /^[a-z0-9-]{2,63}\.[a-z]{2,24}$/;
 const LAUNCH_PLATFORM_PCT = 1;
 // Names that must never become somebody's subdomain: they are either already
@@ -5735,10 +5738,10 @@ export default {
           return json(request, env, { error: 'the same page cannot be in both places' }, 400);
         }
 
-        // The cash share is a ceiling. Anything above it would be a site
-        // launched on terms nobody agreed to.
-        const usdc = Math.max(0, Math.min(LAUNCH_USDC_MAX_PCT, Number(body.usdcPct) || LAUNCH_USDC_MAX_PCT));
-        const token = 100 - LAUNCH_PLATFORM_PCT - usdc;
+        // No token share before there are tokens, whatever was asked for.
+        const asked = Math.floor(Number(body.tokenPct) || 0);
+        const token = LAUNCH_TOKENS_LIVE ? Math.max(0, Math.min(LAUNCH_TOKEN_MAX_PCT, asked)) : 0;
+        const usdc = 100 - LAUNCH_PLATFORM_PCT - token;
 
         const avatar = String(body.avatar || '').trim();
         const badAvatar = avatarProblem(avatar);
@@ -5951,7 +5954,8 @@ export default {
           features: LAUNCH_FEATURES,
           socials: LAUNCH_SOCIALS,
           avatarMaxBytes: AVATAR_MAX_BYTES,
-          usdcMaxPct: LAUNCH_USDC_MAX_PCT,
+          tokensLive: LAUNCH_TOKENS_LIVE,
+          tokenMaxPct: LAUNCH_TOKEN_MAX_PCT,
           platformPct: LAUNCH_PLATFORM_PCT,
           root: env.LAUNCH_ROOT || 'solquicks.com'
         });
