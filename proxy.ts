@@ -1,24 +1,66 @@
 import { createD3Middleware } from '@d3-inc/d3-dna-vercel-middleware';
 import { NextResponse } from 'next/server';
 import type { NextFetchEvent, NextRequest } from 'next/server';
+import vercel from './vercel.json';
 
 // D3 DNA routing, in front of every page as on main (d3-node-middleware.ts there).
 // Settings come from the DNA_* environment variables in Vercel; with none set it
 // passes everything through. Next.js supplies continue/rewrite/waitUntil, so the
 // package does not depend on Vercel's own routing-middleware internals. Built per
 // request so each background report stays tied to its own request.
+//
+// It also sets the Content-Security-Policy for the pages Next.js renders. Those
+// carry inline scripts of Next.js's own (the page data changes with every build,
+// so no fixed hash can cover it), and instead of allowing every inline script the
+// policy allows only ones stamped with this visit's nonce. Next.js reads the
+// nonce from the request's policy and stamps its scripts; app/layout.tsx stamps
+// the one it writes. The rest of the policy is the one vercel.json gives the
+// standalone pages, so the two cannot drift apart.
+
+const STATIC_PAGE_RULE = '/(fees|launch|stake-init)(\\.html)?';
+const BASE_POLICY = (vercel.headers.find((r) => r.source === STATIC_PAGE_RULE)?.headers ?? [])
+  .find((h) => h.key === 'Content-Security-Policy')?.value;
+if (!BASE_POLICY || !BASE_POLICY.includes("script-src 'self';")) {
+  throw new Error('vercel.json no longer has the standalone-page policy proxy.ts builds on');
+}
+
+// Plain files (/fees, /launch, /stake-init, the games, anything with an extension)
+// get their policy from vercel.json, and a second one here would be enforced too.
+const STATIC_PAGE = new RegExp('^' + STATIC_PAGE_RULE + '$');
+function rendersHere(pathname: string): boolean {
+  return !STATIC_PAGE.test(pathname) && !pathname.startsWith('/games/') && !/\.[a-z0-9]+$/i.test(pathname);
+}
+
+type ContinueInit = { headers?: HeadersInit; request?: { headers?: Headers } };
 
 export async function proxy(request: NextRequest, event: NextFetchEvent): Promise<Response> {
+  const page = rendersHere(request.nextUrl.pathname);
+  const nonce = page ? btoa(crypto.randomUUID()) : '';
+  const policy = page ? BASE_POLICY!.replace("script-src 'self';", `script-src 'self' 'nonce-${nonce}';`) : '';
+
+  // The request Next.js renders from carries the policy, which is where it finds the nonce.
+  const withPolicy = (init?: ContinueInit): ContinueInit | undefined => {
+    if (!page) return init;
+    const headers = new Headers(init?.request?.headers ?? request.headers);
+    headers.set('content-security-policy', policy);
+    headers.set('x-nonce', nonce);
+    return { ...init, request: { headers } };
+  };
+  const stamp = (res: Response): Response => {
+    if (page) res.headers.set('Content-Security-Policy', policy);
+    return res;
+  };
+
   try {
     const dna = createD3Middleware(undefined, {
-      next: (init) => NextResponse.next(init),
-      rewrite: (destination, init) => NextResponse.rewrite(destination, init),
+      next: (init) => NextResponse.next(withPolicy(init)),
+      rewrite: (destination, init) => NextResponse.rewrite(destination, withPolicy(init)),
       waitUntil: (promise) => event.waitUntil(promise),
     });
-    return await dna(request);
+    return stamp(await dna(request));
   } catch (err) {
     console.error('DNA middleware failed open', err);
-    return NextResponse.next({ headers: { 'x-d3-edge': 'fail-open' } });
+    return stamp(NextResponse.next(withPolicy({ headers: { 'x-d3-edge': 'fail-open' } })));
   }
 }
 

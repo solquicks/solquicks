@@ -49,7 +49,9 @@ const section = (t) => console.log('\n── ' + t);
 // ── the policy itself ──
 section('every page gets a policy that does more than forbid framing');
 const csp = (p) => vercelHeaders(VERCEL, p)['Content-Security-Policy'] || '';
-for (const p of ['/', '/fees', '/fees.html', '/launch', '/c/some-creator', '/games/moon-rangers/', '/games/moon-rangers/leaderboard/', '/games/moon-rangers/assets/x.js']) {
+// '/' and '/c/<slug>' are rendered by Next.js and get their policy, with a
+// per-visit nonce, from proxy.ts: next-csp.test.mjs checks those on the server build.
+for (const p of ['/fees', '/fees.html', '/launch', '/launch.html', '/stake-init.html', '/games/moon-rangers/', '/games/moon-rangers/leaderboard/', '/games/moon-rangers/assets/x.js']) {
   const v = csp(p);
   ok(p + ' has default-src, object-src none, base-uri, and frame-ancestors none',
     /default-src 'self'/.test(v) && /object-src 'none'/.test(v) && /base-uri 'self'/.test(v) && /frame-ancestors 'none'/.test(v), v);
@@ -61,7 +63,19 @@ ok('the game pages may not run inline script beyond the one hashed leaderboard s
 // policy names no third-party script host at all. A CDN the page cannot reach
 // is a page that does not finish loading, which is what this closes.
 ok('no third-party script host is allowed at all — every script is same-origin',
-  !/cdn\.jsdelivr\.net/.test(csp('/')) && /script-src 'self' 'unsafe-inline';/.test(csp('/')), csp('/'));
+  !/cdn\.jsdelivr\.net/.test(csp('/fees')) && /script-src 'self';/.test(csp('/fees')), csp('/fees'));
+// INFRA-17: no page may run inline script it was not given. The standalone
+// pages keep their code in files; the Next.js pages allow only a nonce.
+for (const p of ['/fees', '/launch', '/stake-init']) {
+  ok(p + ' allows no inline script', !/'unsafe-inline'/.test(csp(p).match(/script-src[^;]*/)[0]), csp(p));
+  const html = fs.readFileSync(siteFile(p.slice(1) + '.html'), 'utf8');
+  ok(p + '.html has no inline script left in it',
+    ![...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>/g)].length, p);
+  ok(p + '.html has no inline event handlers left in it', !/\son[a-z]+=["']/i.test(html), p);
+  ok(p + '.html sets no second policy of its own', !/http-equiv="Content-Security-Policy"/i.test(html), p);
+}
+ok('the old catch-all policy that allowed inline script everywhere is gone',
+  !(VERCEL.headers || []).some((r) => r.headers.some((h) => h.key === 'Content-Security-Policy' && /script-src[^;]*'unsafe-inline'/.test(h.value))));
 // A page that also carries a <meta> CSP gets the INTERSECTION of both policies,
 // so a stricter meta silently overrode the header: the one removed here was
 // missing 'self' from font-src and blob: from img-src.
@@ -188,8 +202,8 @@ section('the leaderboard heading breaks cleanly on a phone (retest #5)');
   ok('and the page does not scroll sideways', h.sw <= h.w + 1, JSON.stringify(h));
 }
 
-section('the site pages are served with the site policy');
-for (const p of ['/', '/fees', '/launch', '/c/some-creator']) {
+section('the standalone pages are served with the site policy');
+for (const p of ['/fees', '/launch']) {
   const r = await visit(p);
   ok(p + ' carries the site policy', /frame-src https:\/\/auth\.privy\.io/.test(r.header) && /object-src 'none'/.test(r.header), r.header);
   const real = r.blocked.filter((b) => !/^connect-src https:\/\/solquicks-(points|rpc-proxy)/.test(b));
