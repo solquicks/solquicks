@@ -862,6 +862,15 @@ await page.exposeFunction('net_bundles_down', (v) => { net.bundlesDown = !!v; re
 await page.exposeFunction('net_invite', () => net.invite);
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
+
+// Typing an amount makes the page fetch its own quote 150ms later, on top of
+// the one a test asks for; until that one lands the button is held off. Wait
+// past the delay, then for "finding the best route…" to clear.
+async function quoteSettled() {
+  await page.waitForTimeout(250);
+  await page.waitForFunction(() => !!swapQuote && document.getElementById('sw-quoting').textContent === '', null, { timeout: 15000 });
+}
+
 const cspBlocks = [];
 const warnings = [];
 page.on('console', (m) => {
@@ -1874,7 +1883,7 @@ try {
 
     await page.fill('#sw-in-amount', '1500');
     await page.evaluate(() => quoteSwap());
-    await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
+    await quoteSettled();
     await page.waitForTimeout(200);
 
     const go = await page.evaluate(() => {
@@ -1898,7 +1907,7 @@ try {
     // An amount it CAN afford is allowed straight through.
     await page.fill('#sw-in-amount', '0.05');
     await page.evaluate(() => quoteSwap());
-    await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
+    await quoteSettled();
     await page.waitForTimeout(200);
     const okGo = await page.evaluate(() => {
       const b = document.getElementById('sw-go');
@@ -1913,7 +1922,7 @@ try {
     await page.waitForFunction(() => swapBalances.in !== null, null, { timeout: 10000 });
     await page.fill('#sw-in-amount', '0.6701');
     await page.evaluate(() => quoteSwap());
-    await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
+    await quoteSettled();
     await page.waitForTimeout(200);
     const solGo = await page.evaluate(() => {
       const b = document.getElementById('sw-go');
@@ -1928,7 +1937,7 @@ try {
     await page.evaluate(() => refreshSwapBalance());
     await page.fill('#sw-in-amount', '1');
     await page.evaluate(() => quoteSwap());
-    await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
+    await quoteSettled();
   }
 
 } catch (e) { sectionError(e); }
@@ -2273,7 +2282,7 @@ try {
     await page.evaluate(() => { setSwapProtect(true, false); window.__wallet.neverAnswer = true; });
     await page.fill('#sw-in-amount', '1');
     await page.evaluate(() => quoteSwap());
-    await page.waitForFunction(() => !!swapQuote, null, { timeout: 15000 });
+    await quoteSettled();
 
     // The watchdog is 45s in production; shortened so the suite does not wait.
     await page.evaluate(() => { window.SWAP_SIGN_TIMEOUT_MS = 1200; });
