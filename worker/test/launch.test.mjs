@@ -213,19 +213,23 @@ section('launching');
   eq('at its own address', made.body.host, 'ripple.' + ROOT);
   eq('with a path that works too', made.body.path, '/c/ripple');
 
-  // The cash share is a ceiling, not a setting.
-  eq('the creator keeps half in cash', made.body.split.usdc, 50);
-  eq('the rest goes to the token', made.body.split.token, 49);
+  // Cash-only until domain tokens exist (decided 2026-12-11).
+  eq('the creator gets everything but the fee, in cash', made.body.split.usdc, 99);
+  eq('nothing goes to a token that does not exist yet', made.body.split.token, 0);
   eq('and the platform takes one', made.body.split.platform, 1);
   eq('which is all of it', made.body.split.usdc + made.body.split.token + made.body.split.platform, 100);
 
   const env2 = freshEnv();
-  const greedy = await create(env2, { usdcPct: 90 });
-  eq('asking for more cash than the ceiling gets the ceiling', greedy.body.split.usdc, 50);
+  const asked = await create(env2, { tokenPct: 30 });
+  eq('asking for a token share before tokens exist gets none', asked.body.split.token, 0);
+  eq('so the cash stays whole', asked.body.split.usdc, 99);
   const env3 = freshEnv();
-  const modest = await create(env3, { usdcPct: 20 });
-  eq('asking for less is honoured', modest.body.split.usdc, 20);
-  eq('and the difference goes to the token', modest.body.split.token, 79);
+  const old = await create(env3, { usdcPct: 20 });
+  eq('the old cash-share field no longer moves anything', old.body.split.usdc, 99);
+
+  const features = await call(freshEnv(), 'GET', '/api/launch/features');
+  eq('the page is told tokens are not live yet', features.body.tokensLive, false);
+  eq('and how much can go into one later', features.body.tokenMaxPct, 49);
 }
 
 section('what a launch refuses');

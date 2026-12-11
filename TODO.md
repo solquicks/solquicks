@@ -512,16 +512,14 @@ Google and Apple, each making a Solana wallet that becomes the creator's
 treasury, and the wizard survives the redirect. What is left is two settings in
 their dashboard — see the Privy section at the end of this file.
 
-**2. The 49% has nowhere to go yet.** Step 3 shows "49% into your domain token"
-at a point where no token exists. Honest options: say "once your domain token
-exists" on that line, hold the 49% as a credit until it does, or default the
-split to cash-only until tokenization lands and let them move it afterwards.
-Decide before a creator reads it as a promise.
+**2. ~~The 49% has nowhere to go yet.~~** Decided 2026-12-11: cash-only until
+domain tokens exist. Every site launches 99% USDC to the creator, 1% fee, no
+token share, and step 3 says tokens are not live yet. When they are, flip
+`LAUNCH_TOKENS_LIVE` in the Worker and give step 3 a way to choose up to 49%.
 
-**3. Doma tokenizes `.io` only, so far.** The flow accepts any TLD the registry
-can answer for, which now means most of them. If only `.io` can actually be
-tokenized, the domain step should say so rather than letting somebody reserve a
-`.com` it cannot deliver on. Worth confirming with D3 what is live.
+**3. ~~Doma tokenizes `.io` only, so far.~~** Out of date: Doma mainnet now
+tokenizes `.com`, `.ai`, `.io` and `.xyz` (checked 2026-12-11), and the domain
+step already accepts any ending a registry answers for.
 
 **4. `.xyz` cannot be checked.** Its registry, rdap.centralnic.com, answers
 normally from a laptop and not from the Worker — almost certainly the same
