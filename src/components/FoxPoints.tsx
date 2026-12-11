@@ -561,10 +561,12 @@ export default function FoxPoints() {
       <p className="section-label">Fox Points</p>
       <div className="lb-hero">
         <div className="lb-hero-emoji">🦊</div>
-        <div className="lb-points" id="lb-total">
-          {total.toLocaleString()}
+        {/* Signed out there is no balance to show: a 0 would read as points
+            the site is holding back, so the line below asks for a wallet. */}
+        <div className="lb-points" id="lb-total" hidden={!player}>
+          {player ? total.toLocaleString() : ''}
         </div>
-        <div className="lb-points-label">Your Fox Points</div>
+        <div className="lb-points-label" hidden={!player}>Your Fox Points</div>
         <p className="lb-rank-note" id="lb-rank-note">
           {player && pend > 0 ? (
             <>
