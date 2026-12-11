@@ -21,6 +21,13 @@ STAKE_FEE_LAMPORTS=
 # building a deposit or withdrawal transaction needs it.
 REFLECT_API_KEY=
 
+# MoonPay, the "buy with a card" button. From the MoonPay dashboard: the
+# publishable key (pk_...) and the secret key (sk_...) that signs the link so
+# the coins can only go to the visitor's own wallet. A pk_test_ key opens the
+# sandbox; pk_live_ the real widget. Unset, the button explains it is not on yet.
+MOONPAY_PUBLISHABLE_KEY=
+MOONPAY_SECRET_KEY=
+
 # Google Calendar, so a paid booking lands on the calendar Calendly checks for
 # conflicts — which is what takes the hour out of Calendly's availability.
 # A SERVICE ACCOUNT, not OAuth: no consent screen, nothing to re-authorise.

@@ -6,6 +6,7 @@ import { inviteFromUrl } from '@/lib/invite';
 import { loadCreator } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
+import { onrampReturn } from '@/lib/onramp';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
@@ -91,7 +92,10 @@ export default function SiteApp() {
 
   // Restore the tab from the address on load, and follow hash changes.
   useEffect(() => {
-    if (hasSwapLink()) {
+    const back = onrampReturn();
+    if (back) {
+      setActive(tabForHash(back.back));
+    } else if (hasSwapLink()) {
       setActive('swap');
     } else {
       const name = window.location.hash.replace('#', '');
