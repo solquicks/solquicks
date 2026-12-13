@@ -116,7 +116,15 @@ const rpc = (m) => {
 const snap = async (page, tag) => {
   await page.waitForTimeout(450);
   return tag + ' ' + JSON.stringify({
-    text: await page.$eval('#panel-book', (e) => e.innerText.replace(/held \d+:\d\d/, 'held ·').replace(/\s+/g, ' ').trim()),
+    // The card button (MoonPay) is new, with nothing to compare it to on the old
+    // page; next-onramp.test.mjs checks it. Left out of the comparison here.
+    text: await page.$eval('#panel-book', (e) => {
+      const card = [...e.querySelectorAll('.card-buy')];
+      card.forEach((n) => { n.style.display = 'none'; });
+      const t = e.innerText;
+      card.forEach((n) => { n.style.display = ''; });
+      return t.replace(/held \d+:\d\d/, 'held ·').replace(/\s+/g, ' ').trim();
+    }),
     qr: await page.$eval('#pay-qr img', (i) => i.src).catch(() => ''),
     off: await page.$$eval('#panel-book button[disabled]', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()).join('|')),
     on: await page.$$eval('#panel-book .on, #panel-book .taken', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.className + ':' + x.textContent.trim()).join('|')),

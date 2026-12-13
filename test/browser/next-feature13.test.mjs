@@ -102,7 +102,15 @@ const makeWorker = (o) => (p, url, body) => {
 const read = async (page, tag) => {
   await page.waitForTimeout(900);
   return tag + ' ' + JSON.stringify({
-    text: await page.$eval('#panel-swap', (e) => e.innerText.replace(/↻( \d+s)?/g, '')  /* the countdown ticks once a second on both pages; whether a tick landed yet is timing */.replace(/\s+/g, ' ').trim()),
+    // The card button (MoonPay) is new, with nothing to compare it to on the old
+    // page; next-onramp.test.mjs checks it. Left out of the comparison here.
+    text: await page.$eval('#panel-swap', (e) => {
+      const card = [...e.querySelectorAll('.card-buy')];
+      card.forEach((n) => { n.style.display = 'none'; });
+      const t = e.innerText;
+      card.forEach((n) => { n.style.display = ''; });
+      return t;
+    }).then((t) => t.replace(/↻( \d+s)?/g, '')  /* the countdown ticks once a second on both pages; whether a tick landed yet is timing */.replace(/\s+/g, ' ').trim()),
     go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
     out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
