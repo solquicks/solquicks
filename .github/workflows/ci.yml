@@ -21,6 +21,9 @@ concurrency:
 env:
   # Match the toolchain the program is actually developed against.
   SOLANA_VERSION: v3.1.10
+  # New deploys and upgrades must be sBPFv3 (SIMD-0500, Dec 2026), which the
+  # build tool bundled with that CLI cannot produce. The standalone one can.
+  CARGO_BUILD_SBF_VERSION: 4.6.0
 
 jobs:
   secrets:
@@ -85,9 +88,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.local/share/solana
+            ~/.cache/solana
+            ~/.cargo/bin/cargo-build-sbf
             program/target
-          key: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-${{ hashFiles('program/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-
+          key: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-${{ hashFiles('program/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-
 
       # Pinned to an exact release rather than "stable", so a toolchain change
       # is a commit here and not a surprise on a Tuesday.
@@ -119,10 +124,31 @@ jobs:
             -W clippy::panic \
             -W clippy::arithmetic_side_effects
 
+      # Its install refuses to run while the CLI's own copy is first on PATH, so
+      # this step puts ~/.cargo/bin first; the build calls it by full path.
+      - name: Install the sBPFv3 build tool
+        run: |
+          set -euo pipefail
+          if [ "$("$HOME/.cargo/bin/cargo-build-sbf" --version 2>/dev/null | head -1)" != "cargo-build-sbf ${CARGO_BUILD_SBF_VERSION}" ]; then
+            PATH="$HOME/.cargo/bin:$PATH" cargo install cargo-build-sbf --version "${CARGO_BUILD_SBF_VERSION}" --locked --force
+          fi
+
       # LiteSVM loads the built .so, so the tests cannot run without this.
-      - name: Build
+      - name: Build (sBPFv3)
         working-directory: program
-        run: cargo build-sbf
+        run: ~/.cargo/bin/cargo-build-sbf --arch v3
+
+      # A v0 build deploys nowhere any more; catch one before it gets that far.
+      - name: Built programs are sBPFv3
+        working-directory: program
+        run: |
+          set -euo pipefail
+          readelf=$(ls -d "$HOME"/.cache/solana/*/platform-tools/llvm/bin | sort -V | tail -1)/llvm-readelf
+          for so in target/deploy/*.so; do
+            flags=$("$readelf" -h "$so" | awk '/Flags:/ {print $2}')
+            echo "$so: $flags"
+            [ "$flags" = "0x3" ] || { echo "::error file=$so::not built for sBPFv3 (flags $flags)"; exit 1; }
+          done
 
       - name: Tests
         working-directory: program
@@ -249,6 +275,10 @@ jobs:
       - name: Savings
         working-directory: worker
         run: node test/reflect.test.mjs
+      # The signed MoonPay link: that it pays only the visitor's wallet.
+      - name: Card on-ramp
+        working-directory: worker
+        run: node test/onramp.test.mjs
 
       # Money in, a balance out: a point must never be credited without a
       # payment that is really on chain, for the right amount, and never twice.
@@ -293,6 +323,11 @@ jobs:
             if (!n) { console.error("No inline JavaScript found — did the page change shape?"); process.exit(1); }
             console.log(n + " inline script block(s) parse, " + skipped + " non-JS block(s) skipped");
           '
+
+      # The standalone pages keep their code in files now (no inline script is
+      # allowed); a syntax error in one takes that page down.
+      - name: Standalone page scripts parse
+        run: for f in public/fees.js public/launch.js public/stake-init.js; do node --check "$f" || exit 1; done
 
       # The CDN scripts run on pages where people sign transactions. Losing the
       # integrity attribute would be silent and serious.
@@ -346,9 +381,14 @@ jobs:
         working-directory: test/browser
         run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
 
-      # The build Vercel runs, with D3 DNA routing in front (proxy.ts).
+      - name: Next.js site, buy with card (MoonPay)
+        working-directory: test/browser
+        run: node next-onramp.test.mjs
+
+      # The build Vercel runs, with D3 DNA routing in front (proxy.ts), and the
+      # per-visit nonce policy proxy.ts sets, checked in a real browser.
       - name: Next.js server build, D3 routing
-        run: npm run build && node test/browser/next-proxy.test.mjs
+        run: npm run build && node test/browser/next-proxy.test.mjs && node test/browser/next-csp.test.mjs
 
   # The site used to publish on every push to main, whether or not the checks
   # above passed — a push that failed CI still went live. Publishing from here
@@ -392,6 +432,7 @@ jobs:
   # docs/audits/infra-2026-11-20.md, INFRA-11.
   #
   # This job makes CI the deploy path instead, so `needs:` below is the gate.
+  # Step by step, with the exact settings and the way back: docs/deploying.md
   #
   # It is deliberately inert until VERCEL_TOKEN exists: adding this file changes
   # nothing by itself, and Vercel's git deploys keep working meanwhile. The

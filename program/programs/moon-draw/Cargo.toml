@@ -14,10 +14,14 @@ cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []
 no-log-ix-name = []
+# cfg names Anchor's macros test for; declared so the build has no warnings
+anchor-debug = []
+custom-heap = []
+custom-panic = []
 idl-build = ["anchor-lang/idl-build"]
 
 [dependencies]
-anchor-lang = "1.1.2"
+anchor-lang = "1.2.2"
 ephemeral-rollups-sdk = { version = "0.17.0", features = ["anchor", "vrf"] }
 
 [dev-dependencies]
@@ -30,3 +34,7 @@ solana-instruction = "3.4"
 solana-message = "4.4"
 solana-transaction = "4.1"
 solana-system-interface = "2.0"
+
+# The entrypoint macro tests target_os = "solana", which rustc does not list.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

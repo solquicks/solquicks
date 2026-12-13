@@ -85,7 +85,7 @@ function answer(p, url, body, auth) {
   }
   if (p === '/api/launch/features') {
     return { features: FEATURES, socials: SOCIALS, avatarMaxBytes: 400000,
-      root: 'solquicks.com', usdcMaxPct: 50, platformPct: 1 };
+      root: 'solquicks.com', tokensLive: false, tokenMaxPct: 49, platformPct: 1 };
   }
   if (p === '/api/launch/invite') {
     const code = String((body && body.code) || '').toUpperCase();
@@ -108,7 +108,7 @@ function answer(p, url, body, auth) {
     if (auth !== 'Bearer tok-' + body.wallet) return { error: 'sign in with the wallet that will be paid first', _status: 401 };
     net.created = body;
     return { ok: true, slug: body.slug, host: body.slug + '.solquicks.com',
-      path: '/c/' + body.slug, split: { usdc: 50, token: 49, platform: 1 } };
+      path: '/c/' + body.slug, split: { usdc: 99, token: 0, platform: 1 } };
   }
   return {};
 }
@@ -555,10 +555,13 @@ try {
     ok('and no nameless row is offered beside the real ones',
       !offered.some((n) => /Solana Wallet/.test(n)), offered.join(','));
   }
-  ok('the split is shown before they commit to anything',
-    /50%/.test(await page.textContent('#split')) && /Into your domain token/.test(await page.textContent('#split')));
-  ok('and says the cash share is a ceiling',
-    /is the most you can take/.test(await page.textContent('#split')), await page.textContent('#split'));
+  ok('the split is shown before they commit to anything: everything but the fee, in cash',
+    /Straight to you, in USDC\s*99%/.test(await page.textContent('#split')), await page.textContent('#split'));
+  ok('with no token share while there are no tokens',
+    !/Into your domain token/.test(await page.textContent('#split')), await page.textContent('#split'));
+  ok('and says why, and what changes later',
+    /Domain tokens are not live yet/.test(await page.textContent('#split')) && /up to 49%/.test(await page.textContent('#split')),
+    await page.textContent('#split'));
 
   eq('you cannot go on without one', await page.locator('#wallet-go').isDisabled(), true);
   await page.locator('.wallet-pick', { hasText: 'Test Wallet' }).click();
@@ -648,7 +651,7 @@ try {
       await page.evaluate(() => window.__privy.sent.join(',')), 'email:who@ripple.io');
     eq('and it is the address their money will go to', (await page.textContent('#wallet-addr')).trim(), EMBEDDED);
     eq('which lets them go on', await page.locator('#wallet-go').isDisabled(), false);
-    ok('the split is shown for them too', /50%/.test(await page.textContent('#split')));
+    ok('the split is shown for them too', /99%/.test(await page.textContent('#split')));
     ok('and the chooser is out of the way once they have one', await page.locator('#signin').isHidden());
   }
 
@@ -833,7 +836,7 @@ try {
   ok('its address', /ripple\.solquicks\.com/.test(review));
   ok('the domain being reserved', /ripple\.io/.test(review));
   ok('what goes in the bar', /Swap, Store, Bookings/.test(review), review);
-  ok('and the split, one more time', /50% cash/.test(review), review);
+  ok('and the split, one more time', /99% cash · 1% fee/.test(review) && !/token ·/.test(review), review);
 
   // Nothing touches Solana when this is pressed — the site is made and the
   // domain reserved, and tokenization happens with D3 afterwards. A button
