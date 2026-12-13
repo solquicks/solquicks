@@ -88,7 +88,9 @@ replace the program.
 cd program
 solana config set --url mainnet-beta
 solana balance                       # expect ~1.8 SOL
-anchor build --verifiable            # or: cargo build-sbf
+~/.cargo/bin/cargo-build-sbf --arch v3   # must be sBPFv3; see REVIEW.md
+# check it: llvm-readelf -h target/deploy/moon_stake.so must show Flags: 0x3
+# (a verifiable build also needs --cargo-build-sbf-args="--arch v3")
 solana program deploy target/deploy/moon_stake.so \
   --program-id target/deploy/moon_stake-keypair.json
 ```

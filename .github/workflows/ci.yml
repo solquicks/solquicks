@@ -21,6 +21,9 @@ concurrency:
 env:
   # Match the toolchain the program is actually developed against.
   SOLANA_VERSION: v3.1.10
+  # New deploys and upgrades must be sBPFv3 (SIMD-0500, Dec 2026), which the
+  # build tool bundled with that CLI cannot produce. The standalone one can.
+  CARGO_BUILD_SBF_VERSION: 4.6.0
 
 jobs:
   secrets:
@@ -85,9 +88,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ~/.local/share/solana
+            ~/.cache/solana
+            ~/.cargo/bin/cargo-build-sbf
             program/target
-          key: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-${{ hashFiles('program/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-
+          key: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-${{ hashFiles('program/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-solana-${{ env.SOLANA_VERSION }}-sbf-${{ env.CARGO_BUILD_SBF_VERSION }}-
 
       # Pinned to an exact release rather than "stable", so a toolchain change
       # is a commit here and not a surprise on a Tuesday.
@@ -119,10 +124,31 @@ jobs:
             -W clippy::panic \
             -W clippy::arithmetic_side_effects
 
+      # Its install refuses to run while the CLI's own copy is first on PATH, so
+      # this step puts ~/.cargo/bin first; the build calls it by full path.
+      - name: Install the sBPFv3 build tool
+        run: |
+          set -euo pipefail
+          if [ "$("$HOME/.cargo/bin/cargo-build-sbf" --version 2>/dev/null | head -1)" != "cargo-build-sbf ${CARGO_BUILD_SBF_VERSION}" ]; then
+            PATH="$HOME/.cargo/bin:$PATH" cargo install cargo-build-sbf --version "${CARGO_BUILD_SBF_VERSION}" --locked --force
+          fi
+
       # LiteSVM loads the built .so, so the tests cannot run without this.
-      - name: Build
+      - name: Build (sBPFv3)
         working-directory: program
-        run: cargo build-sbf
+        run: ~/.cargo/bin/cargo-build-sbf --arch v3
+
+      # A v0 build deploys nowhere any more; catch one before it gets that far.
+      - name: Built programs are sBPFv3
+        working-directory: program
+        run: |
+          set -euo pipefail
+          readelf=$(ls -d "$HOME"/.cache/solana/*/platform-tools/llvm/bin | sort -V | tail -1)/llvm-readelf
+          for so in target/deploy/*.so; do
+            flags=$("$readelf" -h "$so" | awk '/Flags:/ {print $2}')
+            echo "$so: $flags"
+            [ "$flags" = "0x3" ] || { echo "::error file=$so::not built for sBPFv3 (flags $flags)"; exit 1; }
+          done
 
       - name: Tests
         working-directory: program
