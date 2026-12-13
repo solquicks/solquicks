@@ -22,7 +22,10 @@ import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
 import Particles from './Particles';
+import Portfolio from './Portfolio';
 import Profile from './Profile';
+import Revenue from './Revenue';
+import TokenCheck from './TokenCheck';
 import WalletModal from './WalletModal';
 
 // The whole single-page site: nav, sponsor slot, profile, one panel per tab,
@@ -67,14 +70,14 @@ export default function SiteApp() {
     if (!creator) {
       return {
         quickTabs: TABS.filter((t) => t.quick).map((t) => t.tab as string),
-        menuTabs: TABS.filter((t) => !t.quick),
+        menuTabs: TABS.filter((t) => !t.quick && !t.hidden),
         available: new Set<string>(TABS.map((t) => t.tab)),
       };
     }
     const keep = [...creator.topTabs, ...creator.moreTabs];
     return {
       quickTabs: creator.topTabs,
-      menuTabs: TABS.filter((t) => !t.quick && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
+      menuTabs: TABS.filter((t) => !t.quick && !t.hidden && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
       available: new Set<string>(['links', ...keep]),
     };
   }, [creator]);
@@ -173,6 +176,12 @@ export default function SiteApp() {
               <Savings active={active === 'defi'} onConnect={() => setModal(true)} />
             ) : t.tab === 'cleanup' ? (
               <Cleanup onConnect={connectAndWait} />
+            ) : t.tab === 'portfolio' ? (
+              <Portfolio active={active === 'portfolio'} onConnect={connectAndWait} />
+            ) : t.tab === 'check' ? (
+              <TokenCheck />
+            ) : t.tab === 'revenue' ? (
+              <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (

@@ -6,6 +6,7 @@ import { BOARD_OPENS_AT, POINTS_API } from '@/lib/config';
 import { errorText, sendVersionedTx, tokenBalance } from '@/lib/send';
 import { getState, setState, useSiteState } from '@/lib/store';
 import { sendProtectedSwap, swapWithFee, systemTransferIx } from '@/lib/swaptx';
+import Stocks from './Stocks';
 
 // The Swap tab (Jupiter through the Worker): market strip, token picker, quote,
 // balances, building and sending the swap, points, history, the weekly board and
@@ -1700,6 +1701,8 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           {m.history.length ? (m.historyOpen ? 'Show fewer' : 'Show all ' + m.history.length + ' swaps') : ''}
         </button>
       </div>
+
+      <Stocks active={active} onBuy={(mint) => void marketPick(mint)} />
 
       <div className="sw-history" id="sw-board" hidden={!board}>
         <div className="sw-history-title">

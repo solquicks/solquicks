@@ -102,11 +102,12 @@ const makeWorker = (o) => (p, url, body) => {
 const read = async (page, tag) => {
   await page.waitForTimeout(900);
   return tag + ' ' + JSON.stringify({
-    text: await page.$eval('#panel-swap', (e) => e.innerText.replace(/↻( \d+s)?/g, '')  /* the countdown ticks once a second on both pages; whether a tick landed yet is timing */.replace(/\s+/g, ' ').trim()),
+    // sections added after the migration (data-added) have no old-page twin
+    text: await page.$eval('#panel-swap', (e) => [...e.querySelectorAll('[data-added]')].reduce((s, a) => s.replace(a.innerText, ''), e.innerText).replace(/↻( \d+s)?/g, '')  /* the countdown ticks once a second on both pages; whether a tick landed yet is timing */.replace(/\s+/g, ' ').trim()),
     go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
     out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
-    on: await page.$$eval('#panel-swap button.on', (bs) => bs.map((b) => b.textContent.trim()).join(',')),
+    on: await page.$$eval('#panel-swap button.on', (bs) => bs.filter((b) => !b.closest('[data-added]')).map((b) => b.textContent.trim()).join(',')),
     warn: await page.$$eval('#panel-swap .sw-warn', (es) => es.length),
   });
 };

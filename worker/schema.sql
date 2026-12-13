@@ -363,3 +363,9 @@ CREATE INDEX IF NOT EXISTS game_pending_points_wallet ON game_pending_points(wal
 -- GeckoTerminal snapshots for the Swap tab: 'tokens' (popular-token prices)
 -- and 'trending:1h' / 'trending:6h' / 'trending:24h'. Written by the cron.
 CREATE TABLE IF NOT EXISTS market_cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+
+-- xStocks: the token's price against the stock it tracks, every half hour,
+-- kept two weeks (migrations/007-stock-gaps.sql). gap_bps is + when the token
+-- costs more than the stock. market_open marks readings taken in NYSE hours,
+-- the only ones that count towards what a normal gap is.
+CREATE TABLE IF NOT EXISTS stock_gaps (ts INTEGER NOT NULL, mint TEXT NOT NULL, gap_bps REAL NOT NULL, token_price REAL NOT NULL, stock_price REAL NOT NULL, market_open INTEGER NOT NULL, PRIMARY KEY (mint, ts));

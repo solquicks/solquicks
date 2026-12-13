@@ -1,7 +1,8 @@
 // Site-wide constants, unchanged from the old index.html.
 
 /** The Worker behind every /api call. */
-export const POINTS_API = 'https://solquicks-points.solquicks-45c.workers.dev';
+/** NEXT_PUBLIC_POINTS_API points a local `next dev` at a local `wrangler dev`; unset in every build. */
+export const POINTS_API = process.env.NEXT_PUBLIC_POINTS_API || 'https://solquicks-points.solquicks-45c.workers.dev';
 
 /** On-chain reads go through the RPC proxy Worker, which holds the Helius key server-side. */
 export const HELIUS_RPC = 'https://solquicks-rpc-proxy.solquicks-45c.workers.dev';
