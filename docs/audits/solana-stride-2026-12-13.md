@@ -116,7 +116,7 @@ exploit in progress.
 activation link, Helius, Vercel, Cloudflare), how to take the swap and payment
 tabs offline (a kill switch, M3.4), and how to rotate each secret.
 
-### [LOW] One RPC provider on every path that moves money (I5.2, I5.3)
+### [LOW] One RPC provider on every path that moves money (I5.2, I5.3): **fixed for payments**
 
 Payment verification, swap sends and holder reads all use Helius only. If
 Helius is down, payments cannot settle. They are not lost, because
@@ -156,5 +156,5 @@ INFRA-11 (Vercel deploying before CI passes) as persistent. Today
 | 3 | Treasury moved to a Squads multisig | 1 h (user action: hardware wallets) |
 | 4 | ~~Incident playbook with SIRN~~ done: `docs/incident-response.md` | — |
 | 5 | MAINNET.md gates: multisig upgrade authority, external audit, verifiable build, security_txt | 20 min docs |
-| 6 | Second RPC provider for payment reads | 1 h |
+| 6 | ~~Second RPC provider for payment reads~~ done (`paymentRpc`) | — |
 | 7 | Request a STRIDE assessment before the staking program reaches mainnet | form |

@@ -143,7 +143,7 @@ settling, points awarded wrongly.
 
 | Provider | If it is down | If it is compromised |
 |---|---|---|
-| Helius (RPC) | Payments settle later; `reconcilePayments` catches up on the next cron run. Nothing to do. | Rotate the key (B). |
+| Helius (RPC) | Payments are read through the backup RPC automatically (`paymentRpc`, logged as `paymentRpc` errors). Swaps, holder data and cleanup still need Helius and wait for it. | Rotate the key (B). |
 | Jupiter | Swap quotes fail with a message; nothing to do. | **Pause the site (A).** Jupiter builds the swap transactions users sign. |
 | Privy | Email sign-in fails; wallet sign-in still works. | Pause the site (A). |
 | MoonPay | The card button fails; nothing to do. | Remove the MoonPay secrets and redeploy. |

@@ -980,4 +980,92 @@ section('the calendar self-test is admin only (security fix 2026-10-29)');
   ok('with the token it answers (here, that the calendar is not set up)', (await call(env, 'GET', '/api/admin/calendar/test', { token: 'admin-test' })).status !== 401);
 }
 
+section('a Helius outage does not stop payments settling (STRIDE I5.2)');
+{
+  const env = freshEnv();
+  const buyer = wallet(40);
+  const tok = signIn(env, buyer);
+  const s = firstCalm(await slots(env));
+  const h = await call(env, 'POST', '/api/booking/hold', { token: tok, body: { type: 'space', startsAt: s.starts, ...guest } });
+  const sig = pay({ from: buyer, usdc: h.body.usdc, reference: h.body.reference });
+
+  chain.heliusDown = true;
+  chain.backupCalls.length = 0;
+  const c = await call(env, 'POST', '/api/booking/confirm', { token: tok, body: { ref: h.body.ref, signature: sig } });
+  eq('confirming with Helius down still settles the booking', c.status, 200);
+  eq('the booking is paid', row(env, h.body.ref).status, 'paid');
+  ok('the backup provider read the transaction', chain.backupCalls.some((x) => x.endsWith(' getTransaction')), chain.backupCalls.join(', '));
+  ok('and it was the public Solana endpoint, with no key configured',
+    chain.backupCalls.every((x) => x.startsWith('https://api.mainnet-beta.solana.com ')), chain.backupCalls.join(', '));
+  chain.heliusDown = false;
+}
+
+section('the backup is used for the reference search in the cron too');
+{
+  const env = freshEnv();
+  const buyer = wallet(41);
+  const tok = signIn(env, buyer);
+  const s = firstCalm(await slots(env));
+  const h = await call(env, 'POST', '/api/booking/hold', { token: tok, body: { type: 'space', startsAt: s.starts, ...guest } });
+  pay({ from: buyer, usdc: h.body.usdc, reference: h.body.reference });   // paid, tab closed
+
+  chain.heliusDown = true;
+  chain.backupCalls.length = 0;
+  await runScheduled(env);
+  eq('the half-hourly reconcile settles it through the backup', row(env, h.body.ref).status, 'paid');
+  ok('found by reference on the backup', chain.backupCalls.some((x) => x.endsWith(' getSignaturesForAddress')), chain.backupCalls.join(', '));
+  chain.heliusDown = false;
+}
+
+section('a "not found" from Helius is an answer, not an outage');
+{
+  const env = freshEnv();
+  const buyer = wallet(42);
+  const tok = signIn(env, buyer);
+  const s = firstCalm(await slots(env));
+  const h = await call(env, 'POST', '/api/booking/hold', { token: tok, body: { type: 'space', startsAt: s.starts, ...guest } });
+  chain.backupCalls.length = 0;
+  const c = await call(env, 'POST', '/api/booking/confirm', { token: tok, body: { ref: h.body.ref, signature: 'sig-not-landed' } });
+  eq('an unlanded payment is still refused', c.status, 402);
+  eq('and the backup was never asked', chain.backupCalls.length, 0);
+}
+
+section('BACKUP_RPC_URL replaces the public endpoint when set');
+{
+  const env = freshEnv({ BACKUP_RPC_URL: 'https://backup-rpc.test/?api-key=k' });
+  const buyer = wallet(43);
+  const tok = signIn(env, buyer);
+  const s = firstCalm(await slots(env));
+  const h = await call(env, 'POST', '/api/booking/hold', { token: tok, body: { type: 'space', startsAt: s.starts, ...guest } });
+  const sig = pay({ from: buyer, usdc: h.body.usdc, reference: h.body.reference });
+  chain.heliusDown = true;
+  chain.backupCalls.length = 0;
+  const c = await call(env, 'POST', '/api/booking/confirm', { token: tok, body: { ref: h.body.ref, signature: sig } });
+  eq('settles through the configured backup', c.status, 200);
+  ok('which is the one that answered', chain.backupCalls.length > 0 && chain.backupCalls.every((x) => x.startsWith('https://backup-rpc.test/ ')), chain.backupCalls.join(', '));
+  chain.heliusDown = false;
+}
+
+section('both providers down: refused politely, nothing marked paid');
+{
+  const env = freshEnv({ BACKUP_RPC_URL: 'https://backup-rpc.test/down' });
+  const buyer = wallet(44);
+  const tok = signIn(env, buyer);
+  const s = firstCalm(await slots(env));
+  const h = await call(env, 'POST', '/api/booking/hold', { token: tok, body: { type: 'space', startsAt: s.starts, ...guest } });
+  const sig = pay({ from: buyer, usdc: h.body.usdc, reference: h.body.reference });
+  chain.heliusDown = true;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).startsWith('https://backup-rpc.test/') ? new Response('down', { status: 502 }) : realFetch(url, init);
+  const c = await call(env, 'POST', '/api/booking/confirm', { token: tok, body: { ref: h.body.ref, signature: sig } });
+  globalThis.fetch = realFetch;
+  chain.heliusDown = false;
+  eq('the confirm is refused, not crashed', c.status, 402);
+  ok('with a try-again message', /try again/.test(c.body.error || ''), c.body.error);
+  eq('the booking stays held', row(env, h.body.ref).status, 'held');
+  const later = await call(env, 'POST', '/api/booking/confirm', { token: tok, body: { ref: h.body.ref, signature: sig } });
+  eq('and settles once a provider is back', later.status, 200);
+}
+
 finish();
+
