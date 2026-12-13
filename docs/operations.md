@@ -1,5 +1,7 @@
 # Running the site
 
+Something wrong right now? Go to [incident-response.md](incident-response.md).
+
 ## Health
 
 ```bash

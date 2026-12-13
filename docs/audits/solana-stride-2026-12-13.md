@@ -95,7 +95,7 @@ is still a single key. For STRIDE the upgrade authority should be a
 `/audit-solana` and `/profile-cu` first, then an external audit, then request a
 STRIDE assessment, because it unlocks fuzzing and AI-scan credits.
 
-### [LOW] No published security contact or disclosure policy (P3.2, M5.2, M5.3): **fixed in this PR** (GitHub private reporting still needs switching on)
+### [LOW] No published security contact or disclosure policy (P3.2, M5.2, M5.3): **fixed in this PR** (GitHub private reporting switched on 2026-12-13)
 
 `https://solquicks.com/.well-known/security.txt` returns 404, and GitHub
 private vulnerability reporting is **off** on the repo. A researcher who finds
@@ -105,7 +105,7 @@ a bug in the swap or payment flow has no private way to report it.
 policy link and an `Expires` date. Turn on private vulnerability reporting
 under repo Settings → Security.
 
-### [LOW] No incident playbook, and SIRN is not on file (M3.1, M3.2, M5.1)
+### [LOW] No incident playbook, and SIRN is not on file (M3.1, M3.2, M5.1): **fixed**, see `docs/incident-response.md`
 
 `docs/operations.md` covers rotating the admin token and nothing more. STRIDE
 asks for written steps for these scenarios: key compromise (treasury, admin
@@ -152,9 +152,9 @@ INFRA-11 (Vercel deploying before CI passes) as persistent. Today
 | # | Item | Effort |
 |---|---|---|
 | 1 | ~~Median price with a maximum age, and no fee without a trusted price~~ done | — |
-| 2 | ~~`security.txt` and `SECURITY.md`~~ done; switch on GitHub private vulnerability reporting | 1 min (user) |
+| 2 | ~~`security.txt`, `SECURITY.md`, GitHub private vulnerability reporting~~ done | — |
 | 3 | Treasury moved to a Squads multisig | 1 h (user action: hardware wallets) |
-| 4 | Incident section in operations.md, with SIRN | 30 min |
+| 4 | ~~Incident playbook with SIRN~~ done: `docs/incident-response.md` | — |
 | 5 | MAINNET.md gates: multisig upgrade authority, external audit, verifiable build, security_txt | 20 min docs |
 | 6 | Second RPC provider for payment reads | 1 h |
 | 7 | Request a STRIDE assessment before the staking program reaches mainnet | form |
