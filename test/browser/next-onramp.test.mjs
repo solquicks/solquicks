@@ -42,6 +42,47 @@ try {
     await b.close();
   }
 
+  console.log('on a bookings invoice');
+  {
+    // Enough of the booking flow to reach an invoice. The first slot is the
+    // rush one, so the total is 262.50 — a figure with pennies on purpose.
+    // MoonPay only takes whole dollars, so the invoice has to round *up*:
+    // rounding down would leave someone a cent short of what they owe.
+    const NOW = Date.now();
+    const first = new Date(NOW + 3 * 24 * 3600e3);
+    first.setHours(10, 0, 0, 0);
+    const SLOTS = [{ starts: first.getTime(), rush: true }, { starts: first.getTime() + 24 * 3600e3, rush: false }];
+    const asked = [];
+    const b = await open(env, env.NEW, '/#book', {
+      wallet: true, before: standIn,
+      worker: (p, url) => {
+        if (p === '/api/onramp/moonpay') { asked.push(url.search); return { url: SIGNED, sandbox: true }; }
+        if (p === '/api/booking/types') return { types: [{ id: 'space', name: 'X Space co-host', mode: 'slot', minutes: 60, price: 250, blurb: 'An hour on air.', includes: ['Prep call'] }], policy: { rush: 'Inside 48 hours is a rush, +50%.', currency: 'Paid in USDC.' }, discountPct: 0 };
+        if (p === '/api/bundle/types') return { bundles: [], policy: {}, discountPct: 0 };
+        if (p === '/api/booking/slots') return { slots: SLOTS };
+        if (p === '/api/booking/hold') return { ref: 'FOX-SPC00R', totalUsd: 262.5, usdc: 262500000, payTo: 'Vote111111111111111111111111111111111111111', reference: 'SysvarRent111111111111111111111111111111111', holdUntil: NOW + 20 * 60000, serverNow: NOW, type: 'space', startsAt: SLOTS[0].starts, quote: { base: 250, rushPct: 50, discountPct: 0, total: 262.5 } };
+        if (/\/watch$/.test(p)) return { status: 'pending' };
+      },
+    });
+    await b.page.waitForSelector('#panel-book.active');
+    await connect(b.page);
+    await b.page.click('#panel-book .bk-card:has-text("X Space co-host") .bk-go');
+    await b.page.click('#panel-book #bk-slots .bk-slot >> nth=0');
+    for (const [k, v] of [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]) await b.page.fill(k, v);
+    await b.page.click('#bk-submit');
+    await b.page.waitForSelector('#pay-qr img', { timeout: 8000 });
+
+    await b.page.waitForSelector('#panel-book .card-buy-go');
+    eq('the invoice button has its own wording', (await b.page.textContent('#panel-book .card-buy-go')).trim(), '💳 Need USDC? Buy it with a card');
+
+    const [tab] = await Promise.all([b.page.waitForEvent('popup'), b.page.click('#panel-book .card-buy-go')]);
+    await tab.waitForURL(/moonpay\.com/);
+    eq('it asks for enough to cover the invoice, rounded up to whole dollars', asked[0], '?wallet=' + WALLET + '&back=book&amount=263');
+    ok('and the page says where it went', /new tab/.test(await b.page.textContent('#panel-book .card-buy-note')));
+    eq('no page errors', b.errors.join(' | '), '');
+    await b.close();
+  }
+
   console.log('when it is not switched on');
   {
     const b = await open(env, env.NEW, '/#swap', {
