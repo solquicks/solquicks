@@ -10,7 +10,7 @@
   let SOCIALS = [];
   let AVATAR_MAX = 400000;
   let ROOT = 'solquicks.com';
-  let USDC_MAX = 50, PLATFORM = 1;
+  let TOKENS_LIVE = false, TOKEN_MAX = 49, PLATFORM = 1;
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
@@ -860,19 +860,27 @@
     return raw || 'That did not work. Try again.';
   }
 
+  // Cash-only until domain tokens exist: everything but the fee, in USDC.
+  function shares() {
+    const token = 0;
+    return { usdc: 100 - PLATFORM - token, token: token };
+  }
+
   function paintSplit() {
-    const usdc = USDC_MAX, token = 100 - PLATFORM - usdc;
+    const sh = shares();
     $('split').innerHTML =
       '<div class="split-bar">' +
-        '<i style="width:' + usdc + '%;background:var(--green)"></i>' +
-        '<i style="width:' + token + '%;background:var(--orange)"></i>' +
+        '<i style="width:' + sh.usdc + '%;background:var(--green)"></i>' +
+        (sh.token ? '<i style="width:' + sh.token + '%;background:var(--orange)"></i>' : '') +
         '<i style="width:' + PLATFORM + '%;background:var(--ink)"></i>' +
       '</div>' +
-      '<div class="split-row"><span>Straight to you, in USDC</span><b>' + usdc + '%</b></div>' +
-      '<div class="split-row"><span>Into your domain token</span><b>' + token + '%</b></div>' +
+      '<div class="split-row"><span>Straight to you, in USDC</span><b>' + sh.usdc + '%</b></div>' +
+      (sh.token ? '<div class="split-row"><span>Into your domain token</span><b>' + sh.token + '%</b></div>' : '') +
       '<div class="split-row"><span>Platform fee</span><b>' + PLATFORM + '%</b></div>' +
-      '<div class="feat-blurb" style="margin-top:6px">You can move more of your share into your ' +
-      'domain token later. ' + usdc + '% in cash is the most you can take.</div>';
+      '<div class="feat-blurb" style="margin-top:6px">' + (TOKENS_LIVE
+        ? 'You can move up to ' + TOKEN_MAX + '% of your share into your domain token.'
+        : 'Domain tokens are not live yet, so all of it comes to you in cash. Once they are, you can ' +
+          'choose to move up to ' + TOKEN_MAX + '% into yours.') + '</div>';
   }
 
   // ── address ────────────────────────────────────────────────────────────
@@ -934,7 +942,7 @@
 
   // ── review and launch ──────────────────────────────────────────────────
   function paintReview() {
-    const usdc = USDC_MAX, token = 100 - PLATFORM - usdc;
+    const sh = shares();
     $('review').innerHTML =
       '<div class="split-row"><span>Site</span><b>' + esc(draft.name) + '</b></div>' +
       '<div class="split-row"><span>Address</span><b>' + esc(draft.slug) + '.' + esc(ROOT) + '</b></div>' +
@@ -943,7 +951,7 @@
       (draft.picked.length > 3 ? '<div class="split-row"><span>In the menu</span><b>' +
         esc(draft.picked.slice(3).map(nameOf).join(', ')) + '</b></div>' : '') +
       '<div class="split-row"><span>Paid to</span><b class="addr">' + esc((draft.wallet || '').slice(0, 8)) + '…</b></div>' +
-      '<div class="split-row"><span>Your split</span><b>' + usdc + '% cash · ' + token + '% token · ' + PLATFORM + '% fee</b></div>';
+      '<div class="split-row"><span>Your split</span><b>' + sh.usdc + '% cash · ' + (sh.token ? sh.token + '% token · ' : '') + PLATFORM + '% fee</b></div>';
   }
 
   // ── proving the wallet is theirs ───────────────────────────────────────
@@ -1081,7 +1089,8 @@
     SOCIALS = (r.body && r.body.socials) || [];
     AVATAR_MAX = (r.body && r.body.avatarMaxBytes) || AVATAR_MAX;
     ROOT = (r.body && r.body.root) || ROOT;
-    USDC_MAX = (r.body && r.body.usdcMaxPct) || USDC_MAX;
+    TOKENS_LIVE = !!(r.body && r.body.tokensLive);
+    TOKEN_MAX = (r.body && r.body.tokenMaxPct) || TOKEN_MAX;
     PLATFORM = (r.body && r.body.platformPct) || PLATFORM;
     paintEarns();
     paintSocials();
