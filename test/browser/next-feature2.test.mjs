@@ -127,7 +127,13 @@ async function compare(label, opts) {
   await b.page.waitForSelector('#panel-leaderboard.active');
   const oldTab = await readTab(a.page);
   const newTab = await readTab(b.page);
-  for (const k of Object.keys(oldTab)) eq(label + ': ' + k + ' reads the same as the old page', newTab[k], oldTab[k]);
+  // Decided 2026-12-11: signed out, the new page shows no balance at all where
+  // the old one showed a 0 (checked on its own below).
+  const differs = opts.signedIn ? [] : ['#lb-total'];
+  for (const k of Object.keys(oldTab)) {
+    if (differs.includes(k)) continue;
+    eq(label + ': ' + k + ' reads the same as the old page', newTab[k], oldTab[k]);
+  }
   eq(label + ': no page errors', b.errors.join(' | '), '');
   await a.close();
   return b;
@@ -139,7 +145,9 @@ try {
   {
     const b = await compare('signed out', {});
     const t = await readTab(b.page);
-    eq('balance is 0', t['#lb-total'], '0');
+    eq('no balance is shown before signing in, not even a 0', t['#lb-total'], '');
+    eq('the number is hidden, label and all',
+      await b.page.evaluate(() => document.getElementById('lb-total').hidden && document.querySelector('.lb-points-label').hidden), true);
     ok('asks to connect a wallet', /Connect a wallet to start earning Fox Points/.test(t['#lb-rank-note']), t['#lb-rank-note']);
     eq('invite and code cards hidden', t['#iv-card'] + t['#iv-enter-card'] + t['#gp-card'], '');
     ok('the board lists both foxes', (await b.page.locator('#lb-table .lb-table-row').count()) === 2);
