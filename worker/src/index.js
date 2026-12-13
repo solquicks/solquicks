@@ -3256,9 +3256,9 @@ function bookingType(id) {
 
 /// SOL/USD, cached for five minutes. Bookings are quoted, not streamed, so a
 /// slightly stale rate is fine — the quote is locked at hold time anyway.
-// Sources are tried in order. CoinGecko answers a browser fine but blocks
+// All sources are asked at once. CoinGecko answers a browser fine but blocks
 // Cloudflare's egress, which is exactly the kind of thing that only shows up
-// in production — hence more than one, and a stale value beats none.
+// in production — hence more than one.
 const SOL_PRICE_SOURCES = [
   {
     name: 'coinbase',
@@ -3280,26 +3280,44 @@ const SOL_PRICE_SOURCES = [
   }
 ];
 
+// This price sets the SOL fee a wallet signs for, so one source is never
+// enough (Solana STRIDE E2.1/E2.3/E3.1). A price is trusted only when at least
+// two sources agree within SOL_PRICE_MAX_SPREAD of their median, and a cached
+// price is never used past SOL_PRICE_MAX_AGE_MS. With no trusted price the
+// answer is null and solFeeLamports charges nothing: undercharging is safe,
+// overcharging someone who signs is not.
+const SOL_PRICE_FRESH_MS = 5 * 60000;
+const SOL_PRICE_MAX_AGE_MS = 15 * 60000;
+const SOL_PRICE_MAX_SPREAD = 0.02;
+function agreedSolPrice(values) {
+  // a feed returning something absurd is worse than a feed returning nothing
+  const v = values.filter(function (x) { return x && isFinite(x) && x > 1 && x < 100000; })
+    .sort(function (a, b) { return a - b; });
+  if (v.length < 2) return null;
+  const mid = Math.floor(v.length / 2);
+  const median = v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+  const agree = v.filter(function (x) { return Math.abs(x - median) / median <= SOL_PRICE_MAX_SPREAD; });
+  if (agree.length < 2) return null;
+  return agree.reduce(function (s, x) { return s + x; }, 0) / agree.length;
+}
+
 async function solUsd(env) {
   const row = await env.DB.prepare(
     "SELECT n, ts FROM kv_cache WHERE k = 'solusd'"
   ).first().catch(function () { return null; });
-  if (row && Date.now() - row.ts < 300000 && row.n > 0) return row.n / 10000;
+  if (row && Date.now() - row.ts < SOL_PRICE_FRESH_MS && row.n > 0) return row.n / 10000;
 
-  let price = null;
-  for (const src of SOL_PRICE_SOURCES) {
+  const answers = await Promise.all(SOL_PRICE_SOURCES.map(async function (src) {
     try {
       const res = await fetch(src.url, { headers: { 'Accept': 'application/json' } });
-      if (!res.ok) continue;
-      const v = src.read(await res.json());
-      // a feed returning something absurd is worse than a feed returning nothing
-      if (v && isFinite(v) && v > 1 && v < 100000) { price = v; break; }
-    } catch (e) { /* try the next one */ }
-  }
+      return res.ok ? Number(src.read(await res.json())) : null;
+    } catch (e) { return null; }
+  }));
+  const price = agreedSolPrice(answers);
 
   if (price === null) {
-    await logError(env, 'solUsd', 'every price source failed');
-    return row && row.n > 0 ? row.n / 10000 : null;
+    await logError(env, 'solUsd', 'no two price sources agreed: ' + JSON.stringify(answers));
+    return row && row.n > 0 && Date.now() - row.ts < SOL_PRICE_MAX_AGE_MS ? row.n / 10000 : null;
   }
 
   await env.DB.prepare(
@@ -4599,7 +4617,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
+export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
