@@ -1,0 +1,7 @@
+# Found a security problem on solquicks.com, its Worker API or its Solana programs?
+# Please report it privately. Do not open a public issue.
+Contact: https://github.com/solquicks/solquicks/security/advisories/new
+Expires: 2027-12-13T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://solquicks.com/.well-known/security.txt
+Policy: https://github.com/solquicks/solquicks/security/policy

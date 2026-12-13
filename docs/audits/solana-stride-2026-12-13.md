@@ -36,7 +36,7 @@ the full list at `/framework/controls.json`).
 |---|---|
 | I1.2 Domain lock | RDAP shows client transfer, update and delete prohibited |
 | I2.2 CSP | Nonce-based `script-src` on pages Next.js renders (`proxy.ts`). The static pages are `'self'` only. `frame-ancestors 'none'` |
-| I2.3 SRI / no third-party script | No `<script src=https://…>` anywhere. Scripts are vendored and same-origin, which is stronger than SRI. |
+| I2.3 SRI | Scripts are vendored and same-origin, and CI fails if any CDN script lacks an integrity hash. |
 | I3.2–I3.4 Keys | The Worker holds **no signing key**. Secrets are API keys and the admin token, stored as Cloudflare secrets. No private key is in the tree (the secret scan runs in CI). |
 | S2.1/S2.2/S2.3 Branch protection | Checked through the GitHub API today: `enforce_admins: true`, required checks Secret scan, Solana program, Worker, Site |
 | S5.1/S5.6 CI | Workflows are in git, and every action is pinned to a commit SHA |
@@ -46,7 +46,7 @@ the full list at `/framework/controls.json`).
 
 ## Findings
 
-### [MEDIUM] SOL price feed: first answer wins, and a stale price has no age limit (E2.1, E2.3, E3.1)
+### [MEDIUM] SOL price feed: first answer wins, and a stale price has no age limit (E2.1, E2.3, E3.1): **fixed in this PR**
 
 `solUsd()` (`worker/src/index.js`) tries Coinbase, CoinGecko and Kraken in
 order and **takes the first answer between $1 and $100,000**. Nothing checks it
@@ -95,7 +95,7 @@ is still a single key. For STRIDE the upgrade authority should be a
 `/audit-solana` and `/profile-cu` first, then an external audit, then request a
 STRIDE assessment, because it unlocks fuzzing and AI-scan credits.
 
-### [LOW] No published security contact or disclosure policy (P3.2, M5.2, M5.3)
+### [LOW] No published security contact or disclosure policy (P3.2, M5.2, M5.3): **fixed in this PR** (GitHub private reporting still needs switching on)
 
 `https://solquicks.com/.well-known/security.txt` returns 404, and GitHub
 private vulnerability reporting is **off** on the repo. A researcher who finds
@@ -151,8 +151,8 @@ INFRA-11 (Vercel deploying before CI passes) as persistent. Today
 
 | # | Item | Effort |
 |---|---|---|
-| 1 | Median price with a maximum age, and no fee without a trusted price | 30 min |
-| 2 | `security.txt` and GitHub private vulnerability reporting | 10 min |
+| 1 | ~~Median price with a maximum age, and no fee without a trusted price~~ done | — |
+| 2 | ~~`security.txt` and `SECURITY.md`~~ done; switch on GitHub private vulnerability reporting | 1 min (user) |
 | 3 | Treasury moved to a Squads multisig | 1 h (user action: hardware wallets) |
 | 4 | Incident section in operations.md, with SIRN | 30 min |
 | 5 | MAINNET.md gates: multisig upgrade authority, external audit, verifiable build, security_txt | 20 min docs |

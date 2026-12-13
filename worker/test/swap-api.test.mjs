@@ -1303,4 +1303,53 @@ section('every swap error carries a stable code beside the sentence');
   eq('and the session gate elsewhere is unchanged', gate.status + ' ' + gate.body.code, '401 undefined');
 }
 
+section('the SOL fee needs two price sources that agree (STRIDE E2/E3)');
+{
+  const { agreedSolPrice } = _internals;
+  eq('three close answers: their mean', agreedSolPrice([150, 151, 149]), 150);
+  eq('one wild answer is dropped', agreedSolPrice([150, 1.5, 150.6]), 150.3);
+  eq('one source alone is not trusted', agreedSolPrice([150, null, null]), null);
+  eq('two sources that disagree are not trusted', agreedSolPrice([150, 120, null]), null);
+  eq('absurd values are ignored', agreedSolPrice([0, 1e9, NaN]), null);
+
+  // Stand-in price feeds. Each test sets what the three sources answer.
+  let feeds = {};
+  const priceHost = (u) => ['api.coinbase.com', 'api.coingecko.com', 'api.kraken.com'].find((h) => u.startsWith('https://' + h + '/') && !u.includes('/onchain/'));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const host = priceHost(String(url));
+    if (!host) return realFetch(url, init);
+    const v = feeds[host];
+    if (v === undefined) return new Response('down', { status: 503 });
+    const body = host === 'api.coinbase.com' ? { data: { amount: String(v) } }
+      : host === 'api.kraken.com' ? { result: { SOLUSD: { c: [String(v)] } } }
+      : { solana: { usd: v } };
+    return new Response(JSON.stringify(body), { status: 200 });
+  };
+  const solFee = async (env) => {
+    const { r } = await quote(env, BONK, WIF);
+    const res = await call(env, 'POST', '/api/swap/build', { body: { quote: r.body.quote, user: wallet(1) } });
+    return res.body.feeTransfer;
+  };
+
+  feeds = { 'api.coinbase.com': 150, 'api.kraken.com': 150 };
+  eq('two agreeing sources: 0.002 SOL on a $150 swap', JSON.stringify(await solFee(blankEnv())), JSON.stringify({ to: TREASURY, lamports: 2000000 }));
+
+  feeds = { 'api.coinbase.com': 1.5 };
+  eq('one source saying $1.50 charges nothing, not 0.2 SOL', await solFee(blankEnv()), null);
+
+  feeds = { 'api.coinbase.com': 1.5, 'api.kraken.com': 150, 'api.coingecko.com': 150.6 };
+  eq('a lone bad source is outvoted', (await solFee(blankEnv())).lamports, Math.floor(150 * 20 / 10000 / 150.3 * 1e9));
+
+  feeds = {};
+  const stale = blankEnv();
+  stale._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now() - 10 * 60000);
+  eq('every source down: a 10-minute-old price still works', (await solFee(stale)).lamports, 2000000);
+  const old = blankEnv();
+  old._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now() - 60 * 60000);
+  eq('every source down: an hour-old price charges nothing', await solFee(old), null);
+
+  globalThis.fetch = realFetch;
+}
+
 finish();
