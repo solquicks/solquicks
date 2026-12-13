@@ -386,6 +386,7 @@ jobs:
   # docs/audits/infra-2026-11-20.md, INFRA-11.
   #
   # This job makes CI the deploy path instead, so `needs:` below is the gate.
+  # Step by step, with the exact settings and the way back: docs/deploying.md
   #
   # It is deliberately inert until VERCEL_TOKEN exists: adding this file changes
   # nothing by itself, and Vercel's git deploys keep working meanwhile. The
