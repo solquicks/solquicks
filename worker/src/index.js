@@ -3,6 +3,7 @@
 // server-side; the client can only ask, never assert a balance.
 
 import { handleGameRequest, adminListPending, adminDecidePending } from './game/routes.js';
+import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 100;
@@ -558,6 +559,12 @@ const RATE_RULES = [
   { match: ['scan:global'], name: 'scanbudget', by: 'global', limit: 600, windowMs: 3600000 },
   { match: ['holdings:global'], name: 'holdingsbudget', by: 'global', limit: 1200, windowMs: 3600000 },
   { match: ['/api/collectible'], name: 'collectible', by: 'ip', limit: 30, windowMs: 60000 },
+  { match: ['/api/finance/stocks', '/api/finance/stocks/history', '/api/finance/yields'], name: 'finread', by: 'ip', limit: 60, windowMs: 60000 },
+  // three Jupiter quotes or a mint read each, so fewer than a plain read
+  { match: ['/api/finance/stocks/cost', '/api/finance/token'], name: 'finlookup', by: 'ip', limit: 30, windowMs: 60000 },
+  // a Helius parsed-history page is the most expensive read on the site
+  { match: ['/api/finance/history'], name: 'finhistory', by: 'ip', limit: 20, windowMs: 60000 },
+  { match: ['/api/finance/revenue'], name: 'finrevenue', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/collectible/claim'], name: 'collectibleclaim', by: 'ip', limit: 10, windowMs: 60000 },
   // Checking whether a stranger holds one costs a DAS call. The answer is
   // remembered per wallet, so this only bites on a flood of fresh addresses —
@@ -738,7 +745,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'backup-rpc-payments-2026-12-13';
+const BUILD = 'finance-tools-backup-rpc-2026-12-13';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2588,6 +2595,11 @@ async function rpcCall(env, method, params) {
   return data.result;
 }
 
+/// The helpers finance.js borrows from this file.
+function financeDeps() {
+  return { json, jupFetch, rpcCall, tokenInfo, tokenCard, getSession, rateLimited, tooMany, logError, isWallet };
+}
+
 /// Every fungible token a wallet holds, with a dollar value, largest first — so
 /// the swap can start from what someone owns rather than a search box. Reads
 /// both token programs: the balance line used to look only under the classic
@@ -2626,9 +2638,16 @@ async function walletHoldings(env, wallet) {
     Object.assign(prices, await jupPrices(env, priced.slice(i, i + 50).map(function (t) { return t.mint; })));
   }
   for (const t of priced) {
-    const p = prices[t.mint] && Number(prices[t.mint].usdPrice);
+    const info = prices[t.mint] || {};
+    const p = Number(info.usdPrice);
+    // Tokens with the scaled-UI-amount extension (xStocks) are priced per
+    // scaled unit; `amount` here is unscaled, so it needs the prescaled price.
+    const scaled = info.scaledUiConfig || null;
+    const multiplier = (scaled && Number(scaled.multiplier)) || 1;
     t.price = p || null;
-    t.usd = p ? t.amount * p : null;
+    t.uiAmount = t.amount * multiplier;
+    t.usd = p ? t.uiAmount * p : null;
+    t.change24h = info.priceChange24h === undefined ? null : Number(info.priceChange24h);
   }
   priced.sort(function (a, b) { return (b.usd || 0) - (a.usd || 0); });
 
@@ -2654,7 +2673,10 @@ async function walletHoldings(env, wallet) {
       decimals: t.decimals,
       verified: !!m.isVerified,
       amount: t.amount,
+      uiAmount: t.uiAmount,
       price: t.price,
+      change24h: t.change24h,
+      stock: isXStock(t.mint),
       usd: t.usd === null ? null : Math.round(t.usd * 100) / 100
     };
   });
@@ -4647,6 +4669,10 @@ export default {
     // Swap-tab prices and the trending list, so no page view calls GeckoTerminal.
     ctx.waitUntil(refreshMarket(env).catch(function (e) {
       return logError(env, 'market', e && e.message);
+    }));
+    // One gap reading per xStock, so the Stocks view can say what is normal.
+    ctx.waitUntil(recordStockGaps(financeDeps(), env).catch(function (e) {
+      return logError(env, 'stockGaps', e && e.message);
     }));
 
     const h = await healthCheck(env);
@@ -7163,6 +7189,14 @@ export default {
         await env.DB.prepare('INSERT INTO sessions (token, wallet, expires) VALUES (?, ?, ?)')
           .bind(token, wallet, expires).run();
         return json(request, env, { token, expires, player: await playerState(env, wallet) });
+      }
+
+      // ── finance tools (finance.js) ──
+      // Public reads, plus the admin revenue view, which checks the session
+      // and the admin list itself.
+      if (path.startsWith('/api/finance/')) {
+        const finRes = await handleFinanceRequest(path, request, env, ctx, financeDeps(), BUILD);
+        return finRes || json(request, env, { error: 'not found' }, 404);
       }
 
       // ── the game ──

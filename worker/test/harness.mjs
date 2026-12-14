@@ -77,6 +77,7 @@ export const chain = {
   me: null,        // a test's Magic Eden stand-in: (url) => body
   store: null,     // a test's store.fun stand-in: (url) => body
   gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
+  web: null,       // any other host a test answers: (url, init) => body, a Response, or undefined to fall through
   gtCalls: [], gtKeys: [],
   rpcCalls: [], jupCalls: [], meCalls: [],
   heliusDown: false,   // a test sets true and Helius answers 503
@@ -186,6 +187,11 @@ globalThis.fetch = async (url, init) => {
   if (u.startsWith('https://api.telegram.org/')) {
     chain.alerts.push(JSON.parse(init.body).text);
     return new Response('{"ok":true}', { status: 200 });
+  }
+  if (chain.web) {
+    const out = await chain.web(new URL(u), init);
+    if (out instanceof Response) return out;
+    if (out !== undefined) return new Response(JSON.stringify(out), { status: 200 });
   }
   if (chain.inScheduled) return new Response('', { status: 503 });
   chain.unexpected.push(u);

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { POINTS_API } from '@/lib/config';
 import { sendBuiltTransaction, tokenBalance, USDC_DECIMALS, USDC_MINT } from '@/lib/send';
 import { getState, useSiteState } from '@/lib/store';
+import YieldCompare from './YieldCompare';
 
 // Savings (Reflect): USDC in, USDC+ back, yield out. Ported from the old page
 // with the same ids and classes. Every amount is in USDC's smallest unit; floats
@@ -459,6 +460,8 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
           has been audited by Offside Labs and Adevar Labs and publishes both reports. Only deposit what you could stand to be without.
         </div>
       </div>
+
+      <YieldCompare active={active} reflectApy={rate.apy} />
     </>
   );
 }

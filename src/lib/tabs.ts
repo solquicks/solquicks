@@ -5,7 +5,8 @@
 
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
-  | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist';
+  | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
+  | 'portfolio' | 'check' | 'revenue';
 
 export interface Partner { name: string; logo?: string; what?: string }
 
@@ -21,6 +22,8 @@ export interface TabDef {
   quick?: boolean;
   /** Bar label when it differs from the name ("Book The Fox" → "Book" + long part). */
   quickLabel?: { short: string; long?: string };
+  /** Reachable by its #hash only, never listed in the menu (the admin pages). */
+  hidden?: boolean;
   /** A "coming soon" page generated from lead/what/partners. */
   soon?: { lead: string; what: string; partners?: Partner[] };
 }
@@ -35,6 +38,9 @@ export const TABS: TabDef[] = [
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
   { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
+  { tab: 'portfolio', name: 'Portfolio', note: 'Holdings, today’s move, and a tax CSV', icon: '◔' },
+  { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓' },
+  { tab: 'revenue', name: 'Revenue', hidden: true },
   {
     tab: 'mine', name: 'Mine Bitcoin', icon: '₿', note: 'Deposit USDC, earn Bitcoin',
     soon: {
@@ -91,7 +97,7 @@ export function tabDef(tab: string): TabDef | undefined {
 const TAB_NAMES: Partial<Record<TabId, string>> = {
   swap: 'Swap', store: 'Store', book: 'Book', cleanup: 'Cleanup', gacha: 'Gacha',
   wishlist: 'Wishlist', defi: 'Savings', referrals: 'Referrals', mine: 'Mine Bitcoin',
-  travel: 'Travel', games: 'Games',
+  travel: 'Travel', games: 'Games', portfolio: 'Portfolio', check: 'Token Check',
 };
 export function tabName(tab: string): string {
   return TAB_NAMES[tab as TabId] || tab;

@@ -255,6 +255,12 @@ jobs:
         working-directory: worker
         run: node test/market.test.mjs
 
+      # xStock gaps, cost to buy, wallet history, token safety, yields, the
+      # admin-only revenue view, and scaled-amount valuation in holdings.
+      - name: Finance tools
+        working-directory: worker
+        run: node test/finance.test.mjs
+
       # Traits, rarity ranking and the sales feed the Moon Rangers page reads.
       - name: Collection API
         working-directory: worker

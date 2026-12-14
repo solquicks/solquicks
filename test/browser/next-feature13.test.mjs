@@ -103,9 +103,10 @@ const read = async (page, tag) => {
   await page.waitForTimeout(900);
   return tag + ' ' + JSON.stringify({
     // The card button (MoonPay) is new, with nothing to compare it to on the old
-    // page; next-onramp.test.mjs checks it. Left out of the comparison here.
+    // page; next-onramp.test.mjs checks it. Sections added after the migration
+    // (data-added) have none either. Both are left out of the comparison here.
     text: await page.$eval('#panel-swap', (e) => {
-      const card = [...e.querySelectorAll('.card-buy')];
+      const card = [...e.querySelectorAll('.card-buy, [data-added]')];
       card.forEach((n) => { n.style.display = 'none'; });
       const t = e.innerText;
       card.forEach((n) => { n.style.display = ''; });
@@ -114,7 +115,7 @@ const read = async (page, tag) => {
     go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
     out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
-    on: await page.$$eval('#panel-swap button.on', (bs) => bs.map((b) => b.textContent.trim()).join(',')),
+    on: await page.$$eval('#panel-swap button.on', (bs) => bs.filter((b) => !b.closest('[data-added]')).map((b) => b.textContent.trim()).join(',')),
     warn: await page.$$eval('#panel-swap .sw-warn', (es) => es.length),
   });
 };

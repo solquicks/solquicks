@@ -32,6 +32,10 @@ STAKING_ONCHAIN = "false"
 # to decide which callers are one of ours, so it is not only cosmetic.
 LAUNCH_ROOT = "solquicks.com"
 
+# Wallets that may open the revenue dashboard (/api/finance/revenue), comma
+# separated. Public addresses, not secrets. Empty means nobody can.
+ADMIN_WALLETS = ""
+
 # health check every 30 minutes; alerts only when the state changes
 [triggers]
 crons = ["*/30 * * * *"]
