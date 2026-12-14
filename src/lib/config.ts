@@ -32,7 +32,8 @@ export const MINT = {
   candyMachine: '6wjQnzNY2yiRd2mFdkkjd8KzzHR31PRrdWmdpqi38rsH',
   candyGuard: '4XPdr5vnEMJAKzCuMUQBTsriuACEXxS6DtQ9zutCsEPA',
   collection: 'GHhygKTrAoPzdFABab4SRErtTcZVfrbhxtpNDWJHLJwW',
-  live: true,
+  // Off 2026-12-14 until the owner confirms who holds the treasury below.
+  live: false,
   // Must match the solPayment guard: the program checks it.
   treasury: 'FndhEjYMXMhihnoUfZbgm7mTWgCpcwoT3NikTABLV37m',
   priceSol: 0.1,
