@@ -9,6 +9,24 @@ make that window impossible, not just short.
 **Nothing here is reversible except by another transaction. Do not skip the
 verification step at the end of each phase.**
 
+### Launch gates (Solana STRIDE, checked 2026-12-13)
+
+Phase 1 does not start until every line here is ticked. Each one is a STRIDE
+control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
+
+| Gate | STRIDE | Status |
+|---|---|---|
+| Independent review of the program (Tony at minimum, a paid audit if staked value grows) | P2.1 / P2.3 | open |
+| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | open: needs a program change |
+| Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
+| Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
+| Orphaned devnet program closed | (hygiene) | open: `AbiL2m…` still deployed on devnet |
+| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | open |
+
+Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
+holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
+(`DSWFRc…`, `AbiL2m…`) still exist.
+
 ---
 
 ## Fixed values
@@ -48,10 +66,35 @@ Current balances (checked 2026-09-09): deployer
 
 - [ ] **Tony has reviewed** `program/REVIEW.md`. This is the last point where a
       finding is cheap.
-- [ ] **Docker installed** and `anchor build --verifiable` succeeds. Not
-      installed as of 2026-09-09. A verifiable build lets anyone confirm the
-      deployed bytes match this source; without it "trust me" is the only
-      answer available. Skippable, but say so publicly if skipped.
+- [ ] **`security_txt!` added to `programs/moon-stake/src/lib.rs`** (needs the
+      `solana-security-txt` crate; gate it on `not(feature = "no-entrypoint")`).
+      Point it at pages, not inline addresses, so contacts can change without
+      an upgrade:
+      ```rust
+      #[cfg(not(feature = "no-entrypoint"))]
+      solana_security_txt::security_txt! {
+          name: "Moon Rangers staking (moon-stake)",
+          project_url: "https://solquicks.com",
+          contacts: "link:https://github.com/solquicks/solquicks/security/advisories/new",
+          policy: "https://github.com/solquicks/solquicks/blob/main/SECURITY.md",
+          preferred_languages: "en",
+          source_code: "https://github.com/solquicks/solquicks/tree/main/program"
+      }
+      ```
+      Check it with `query-security-txt target/deploy/moon_stake.so` before
+      deploying. It is a program change, so it gets the full build, clippy, test
+      and review cycle like any other.
+- [ ] **Docker and `solana-verify` installed** (neither is, as of 2026-12-13),
+      and a verifiable build succeeds from a clean checkout of the commit you
+      will deploy:
+      ```bash
+      cargo install solana-verify
+      cd program
+      solana-verify build --library-name moon_stake --arch v3
+      solana-verify get-executable-hash target/deploy/moon_stake.so   # write this down
+      ```
+      Build it twice; the hashes must match. **Deploy this binary, not a plain
+      `cargo-build-sbf` one**, or the verification in Phase 5 fails.
 - [ ] `cargo test --package moon-stake` — 28 passing (38 across the workspace).
 - [ ] **Redeploy devnet first.** The 2026-09-12 audit moved the escrow vault from
       an associated token account to a program PDA, which changes the `stake`
@@ -62,23 +105,33 @@ Current balances (checked 2026-09-09): deployer
       points at it now, but anyone holding the old account list can still stake
       into it. `solana program close` it and reclaim the rent.
 - [ ] `cargo clippy --all-targets -- -D warnings` clean.
+- [ ] **Squads multisig created** (app.squads.so) to hold upgrade authority:
+      the Seeker plus at least one other key on separate hardware (Tony, or a
+      hardware wallet kept apart), threshold 2. Write its **vault** address
+      here. It needs a little SOL for proposal rent.
+- [ ] **Pause and rescue rehearsed on devnet**: `set_paused true`, confirm
+      `stake` fails and `unstake` still works, then `emergency_return` one
+      test NFT. Do this before mainnet, not during an incident.
 - [ ] Program keypair backed up somewhere that is not this laptop.
 - [ ] Deployer funded with ~1.8 SOL.
 - [ ] Seeker funded with ~0.05 SOL for the init transaction.
 
-**Decide upgrade authority before deploying**, because the answer changes the
-deploy command:
+**Upgrade authority goes to the Squads multisig** once initialisation is
+verified (end of Phase 2). Whoever holds it can replace the whole program, so
+one stolen key must not be enough:
 
-- *Keep it on the deployer key* — bugs are patchable, and a laptop key can
-  replace the program. This is the current stance in REVIEW.md and is honest
-  only while the holder group is small.
-- *Move it to the Seeker* — patchable only with hardware in hand.
+- *Deployer key* — only for the minutes between deploy and Phase 2.
+- *The Seeker alone* — better than a laptop, but still one device. Not enough
+  once real Rangers are in the vault (STRIDE G2.2).
+- *Squads multisig* — **the plan.** Upgrades become a proposal that a second
+  person must approve.
 - *Discard it* — immutable, unpatchable. Do not do this before the program has
   held real Rangers for a while.
 
-Recommend deploying with the deployer key, then transferring upgrade authority
-to the Seeker once initialisation is verified, so a laptop compromise cannot
-replace the program.
+The config **admin** stays on the Seeker. Its powers are limited: pause, fees,
+treasury, and `emergency_return`, which can only send an NFT back to the
+wallet that deposited it. The worst a stolen admin key can do is redirect
+future fees with `set_treasury`, which is visible on chain and reversible.
 
 ---
 
@@ -88,9 +141,9 @@ replace the program.
 cd program
 solana config set --url mainnet-beta
 solana balance                       # expect ~1.8 SOL
-~/.cargo/bin/cargo-build-sbf --arch v3   # must be sBPFv3; see REVIEW.md
+solana-verify build --library-name moon_stake --arch v3   # sBPFv3; see REVIEW.md
 # check it: llvm-readelf -h target/deploy/moon_stake.so must show Flags: 0x3
-# (a verifiable build also needs --cargo-build-sbf-args="--arch v3")
+solana-verify get-executable-hash target/deploy/moon_stake.so  # must match Phase 0
 solana program deploy target/deploy/moon_stake.so \
   --program-id target/deploy/moon_stake-keypair.json
 ```
@@ -147,12 +200,20 @@ config PDA can only be created once. If the treasury or fee is wrong, that is
 recoverable: `set_treasury` and `set_fee` fix them. **A wrong admin is not
 recoverable without the wrong admin's signature**, so check that field hardest.
 
-Once verified, if you chose to move upgrade authority:
+Once verified, move upgrade authority to the Squads vault. A vault cannot sign
+on the command line, so the check that the new authority signs has to be
+skipped; **paste the vault address from the Squads app, then read it back
+character by character**, because a typo here hands the program to nobody:
 
 ```bash
 solana program set-upgrade-authority DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
-  --new-upgrade-authority uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc
+  --new-upgrade-authority <SQUADS_VAULT> --skip-new-upgrade-authority-signer-check
+solana program show DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5   # Authority must be the vault
 ```
+
+From now on an upgrade means: write the new build to a buffer, hand the buffer
+to the vault (`solana program set-buffer-authority <BUFFER> --new-buffer-authority <SQUADS_VAULT>`),
+then create the upgrade in Squads and have the second signer approve it.
 
 ---
 
@@ -210,6 +271,39 @@ Order matters. Stop the old path first, then open the new one.
 
 ---
 
+## Phase 5 — prove it publicly
+
+Do this the same day, before announcing staking.
+
+1. Upload the verification. Because the vault holds upgrade authority, the
+   verification record has to be written by the vault, through Squads:
+   ```bash
+   solana-verify verify-from-repo -um \
+     --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
+     --mount-path program --library-name moon_stake \
+     https://github.com/solquicks/solquicks --commit-hash <DEPLOYED_COMMIT>
+   solana-verify export-pda-tx https://github.com/solquicks/solquicks \
+     --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
+     --uploader <SQUADS_VAULT> --mount-path program --library-name moon_stake \
+     --encoding base58 --compute-unit-price 0
+   ```
+   Import it in the Squads transaction builder. **Before approving, check the
+   simulation calls only the OtterSec verify program
+   (`verifycLy8mB96wd9wqq3WDXQwM4oU6r42Th37Db9fC`) and the compute budget
+   program**; anything else, reject it. Approve, then:
+   ```bash
+   solana-verify remote submit-job \
+     --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 --uploader <SQUADS_VAULT>
+   ```
+2. Check the result on [verify.osec.io](https://verify.osec.io) and on the
+   program's page in Solana Explorer. It should say **Verified** and show
+   the security.txt contacts.
+3. Add the program ID, the verified commit and the vault address to
+   `docs/incident-response.md` section F, so whoever handles an incident
+   knows where they are.
+
+---
+
 ## If something goes wrong
 
 | Symptom | What to do |
@@ -220,7 +314,9 @@ Order matters. Stop the old path first, then open the new one.
 | Config initialised with the wrong admin | Only that admin can call `set_admin`. If it's a key you hold, hand it over. If not, the config is stranded and the program needs a new one — which means an upgrade. |
 | Someone front-ran `initialize` | `solana account <config PDA>` will show an admin that isn't yours. Nothing is at risk; no NFT can be staked yet. Use the upgrade authority to patch, or redeploy under a fresh program ID. Do **not** announce staking until `config.admin` reads as the Seeker. |
 | A Ranger is stuck in a vault | `emergency_return`, admin only, and it can only return the NFT to the recorded depositor. |
-| Staking needs to stop right now | `set_paused true`. `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. |
+| Staking needs to stop right now | `set_paused true`, signed by the admin (the Seeker). `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. Also pause money on the site (see `docs/incident-response.md`) so the staking fee route stops too. |
+| A bug needs a program fix | Build verifiably, write a buffer, hand it to the vault, upgrade through Squads (Phase 2). Re-run Phase 5 afterwards, or the Explorer shows the program as unverified. |
+| A multisig signer's key is lost or stolen | Rotate them out with a Squads config proposal using the remaining signers. Do not upgrade anything until it is done. |
 
 ---
 

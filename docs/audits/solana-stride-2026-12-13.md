@@ -80,7 +80,13 @@ swap-fee accounts at the vault. A solo builder cannot fully meet "no single
 entity" (G4.7), so write down who holds each key (G4.3). Squads is a SIRN
 founding member, which helps if an incident ever happens.
 
-### [MEDIUM] Mainnet plan for the programs is missing three STRIDE critical controls (G2.2, P2.1/P2.3, S4.2)
+### [MEDIUM] Mainnet plan for the programs is missing three STRIDE critical controls (G2.2, P2.1/P2.3, S4.2): **plan updated**
+
+> Update: `program/MAINNET.md` now has these as launch gates before Phase 1:
+> Squads upgrade authority, a verifiable build deployed and verified through
+> the vault, `security_txt!` with the exact block, an independent review, and
+> a devnet rehearsal of pause/rescue. The gates are written down, not done.
+> The controls stay open until the work itself lands.
 
 `program/MAINNET.md` recommends moving upgrade authority to "the Seeker", which
 is still a single key. For STRIDE the upgrade authority should be a
