@@ -17,7 +17,7 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | Gate | STRIDE | Status |
 |---|---|---|
 | Independent review of the program (Tony at minimum, a paid audit if staked value grows) | P2.1 / P2.3 | open |
-| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | open: needs a program change |
+| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done in code (2026-12-14); check the built `.so` before deploying |
 | Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
 | Orphaned devnet program closed | (hygiene) | open: `AbiL2m…` still deployed on devnet |
@@ -66,9 +66,9 @@ Current balances (checked 2026-09-09): deployer
 
 - [ ] **Tony has reviewed** `program/REVIEW.md`. This is the last point where a
       finding is cheap.
-- [ ] **`security_txt!` added to `programs/moon-stake/src/lib.rs`** (needs the
-      `solana-security-txt` crate; gate it on `not(feature = "no-entrypoint")`).
-      Point it at pages, not inline addresses, so contacts can change without
+- [x] **`security_txt!` added to `programs/moon-stake/src/lib.rs`** (2026-12-14,
+      `solana-security-txt` 1.1.3, gated on `not(feature = "no-entrypoint")`).
+      It points at pages, not inline addresses, so contacts can change without
       an upgrade:
       ```rust
       #[cfg(not(feature = "no-entrypoint"))]
@@ -81,9 +81,9 @@ Current balances (checked 2026-09-09): deployer
           source_code: "https://github.com/solquicks/solquicks/tree/main/program"
       }
       ```
-      Check it with `query-security-txt target/deploy/moon_stake.so` before
-      deploying. It is a program change, so it gets the full build, clippy, test
-      and review cycle like any other.
+      Still to do: check the exact `.so` you will deploy with
+      `query-security-txt target/deploy/moon_stake.so` (or
+      `strings target/deploy/moon_stake.so | grep -A14 "BEGIN SECURITY.TXT"`).
 - [ ] **Docker and `solana-verify` installed** (neither is, as of 2026-12-13),
       and a verifiable build succeeds from a clean checkout of the commit you
       will deploy:

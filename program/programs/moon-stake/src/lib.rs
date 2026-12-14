@@ -21,6 +21,18 @@ use anchor_spl::token::{
 
 declare_id!("DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5");
 
+// Shown by explorers so a researcher knows where to report a bug. Every field
+// is a link, so contacts can change without a program upgrade.
+#[cfg(not(feature = "no-entrypoint"))]
+solana_security_txt::security_txt! {
+    name: "Moon Rangers staking (moon-stake)",
+    project_url: "https://solquicks.com",
+    contacts: "link:https://github.com/solquicks/solquicks/security/advisories/new",
+    policy: "https://github.com/solquicks/solquicks/blob/main/SECURITY.md",
+    preferred_languages: "en",
+    source_code: "https://github.com/solquicks/solquicks/tree/main/program"
+}
+
 /// Metaplex Token Metadata program.
 pub const TOKEN_METADATA_ID: Pubkey = pubkey!("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 
