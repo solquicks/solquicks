@@ -179,9 +179,23 @@ settling, points awarded wrongly.
 
 ## F. Solana program (moon-stake, moon-draw)
 
-Devnet only today, so no real funds are at risk. Before mainnet this section
-needs: who holds upgrade authority (it should be a multisig), how to pause
-staking, and how users get their Rangers back if the program is paused.
+Devnet only today, so no real funds are at risk. The mainnet plan and its
+launch gates are in `program/MAINNET.md`. Once moon-stake is live:
+
+- **Stop new stakes:** the admin (the Seeker) signs `set_paused true`.
+  `unstake` ignores the pause on purpose, so nobody's Ranger is trapped.
+  Pause money on the site too (above), which stops the staking fee route.
+- **Get a stuck Ranger back:** the admin calls `emergency_return`. It can only
+  send the NFT to the wallet that deposited it.
+- **Fix the program:** upgrade authority is the Squads multisig, so an upgrade
+  needs a second signer. Build verifiably, write a buffer, hand it to the
+  vault, propose the upgrade in Squads, then re-verify (MAINNET.md Phase 5).
+- **A multisig signer's key is lost or stolen:** remove them with a Squads
+  config proposal before anything else is approved.
+
+moon-draw has no mainnet plan yet. Its `set_authority` moves authority in one
+step without the new key signing, unlike moon-stake's `set_admin`. Fix that,
+and the `rkyv` advisory (2026-09-12 audit, AUDIT-04), before it gets one.
 
 ---
 
