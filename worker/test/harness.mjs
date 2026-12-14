@@ -79,7 +79,9 @@ export const chain = {
   gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
   web: null,       // any other host a test answers: (url, init) => body, a Response, or undefined to fall through
   gtCalls: [], gtKeys: [],
-  rpcCalls: [], jupCalls: [], meCalls: []
+  rpcCalls: [], jupCalls: [], meCalls: [],
+  heliusDown: false,   // a test sets true and Helius answers 503
+  backupCalls: []      // RPC methods the backup provider answered
 };
 
 // usdc and sol are in base units: micro-USDC and lamports
@@ -106,8 +108,12 @@ export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false,
 
 globalThis.fetch = async (url, init) => {
   const u = String(url);
-  if (u.startsWith('https://mainnet.helius-rpc.com/')) {
+  const isHelius = u.startsWith('https://mainnet.helius-rpc.com/');
+  const isBackup = u === 'https://api.mainnet-beta.solana.com' || u.startsWith('https://backup-rpc.test/');
+  if (isHelius && chain.heliusDown) return new Response('down', { status: 503 });
+  if (isHelius || isBackup) {
     const { method, params } = JSON.parse(init.body);
+    if (isBackup) chain.backupCalls.push(u.replace(/\?.*$/, '') + ' ' + method);
     chain.rpcCalls.push(method);
     let result = null;
     if (method === 'getTransaction') result = chain.txs.get(params[0]) || null;

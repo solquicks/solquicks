@@ -18,6 +18,21 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Node 24 everywhere below, because that is what Vercel builds production with
+# (project nodeVersion 24.x). CI used to run 22, which meant the checks were
+# not testing the runtime that actually serves the site.
+#
+# It also keeps npm majors in step, which is not cosmetic. npm 11 omits
+# optional and peer entries from package-lock.json that npm 10's `npm ci`
+# then reports as missing, so a lock file written by one and installed by the
+# other fails before a single test runs:
+#
+#   npm error Missing: @vercel/functions@3.13.0 from lock file
+#
+# That is what broke #39 and the repeated ws update runs, and why ac72532 had
+# to resync the lock file by hand. If you change the version here, change it
+# in Vercel too, and expect the next dependency PR to need a fresh lock file.
+
 env:
   # Match the toolchain the program is actually developed against.
   SOLANA_VERSION: v3.1.10
@@ -172,7 +187,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Worker parses
         run: node --check worker/src/index.js
@@ -300,7 +315,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
 
       # index.html is one file with a large inline script. A syntax error in it
       # takes the whole site down, and nothing else here would catch it.
@@ -464,7 +479,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Deploy to Vercel production
         env:

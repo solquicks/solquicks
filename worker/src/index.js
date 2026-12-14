@@ -287,6 +287,38 @@ async function stakedMints(env, wallet) {
   return (r.results || []).map(function (x) { return x.mint; });
 }
 
+// The RPC reads that settle money (Solana STRIDE I5.2/I5.3): finding a
+// payment by its reference and reading the transaction. Helius first; a second
+// provider only when Helius fails outright (network error, non-2xx, JSON-RPC
+// error). A successful "not found" from Helius is an answer, not a failure, so
+// it never sends the question elsewhere. BACKUP_RPC_URL can name a keyed
+// provider (it is a secret because the URL holds the key); unset, the public
+// Solana Foundation endpoint is the backup.
+const PUBLIC_MAINNET_RPC = 'https://api.mainnet-beta.solana.com';
+async function paymentRpc(env, method, params) {
+  const urls = [];
+  if (env.HELIUS_API_KEY) urls.push('https://mainnet.helius-rpc.com/?api-key=' + env.HELIUS_API_KEY);
+  urls.push(env.BACKUP_RPC_URL || PUBLIC_MAINNET_RPC);
+  let lastError = null;
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const res = await fetch(urls[i], {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'pay', method: method, params: params })
+      });
+      if (!res.ok) throw new Error('rpc ' + res.status);
+      const data = await res.json();
+      if (data.error) throw new Error(data.error.message || 'rpc error');
+      if (i > 0) await logError(env, 'paymentRpc', method + ' answered by the backup: ' + (lastError && lastError.message));
+      return data.result === undefined ? null : data.result;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError || new Error('no rpc');
+}
+
 // Verify a SOL payment on-chain before it unlocks anything.
 //
 // Fails closed (security fix 2026-10-29): a fee that is due but cannot be
@@ -300,16 +332,13 @@ async function verifyPayment(env, wallet, signature, minLamports, purpose) {
   const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
   if (seen) return { ok: false, error: 'this payment was already used' };
 
-  const res = await fetch('https://mainnet.helius-rpc.com/?api-key=' + env.HELIUS_API_KEY, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0', id: 'tx', method: 'getTransaction',
-      params: [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]
-    })
-  });
-  const data = await res.json();
-  const tx = data && data.result;
+  let tx;
+  try {
+    tx = await paymentRpc(env, 'getTransaction',
+      [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]);
+  } catch (e) {
+    return { ok: false, error: 'could not check the payment right now — try again in a moment' };
+  }
   if (!tx) return { ok: false, error: 'payment not found yet — try again in a moment' };
   if (tx.meta && tx.meta.err) return { ok: false, error: 'that payment failed on-chain' };
 
@@ -716,7 +745,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'finance-tools-2026-12-13';
+const BUILD = 'finance-tools-backup-rpc-2026-12-13';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1369,17 +1398,12 @@ async function analyticsPayload(env) {
 /// settle on the first one that really pays the invoice.
 async function findPaymentsByReference(env, reference) {
   if (!env.HELIUS_API_KEY || !reference) return [];
-  const res = await fetch('https://mainnet.helius-rpc.com/?api-key=' + env.HELIUS_API_KEY, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0', id: 'ref', method: 'getSignaturesForAddress',
-      params: [reference, { limit: 10 }]
-    })
-  });
-  if (!res.ok) return [];
-  const data = await res.json();
-  const list = (data && data.result) || [];
+  let list;
+  try {
+    list = (await paymentRpc(env, 'getSignaturesForAddress', [reference, { limit: 10 }])) || [];
+  } catch (e) {
+    return [];
+  }
   return list.filter(function (s) { return !s.err && s.signature; }).map(function (s) { return s.signature; });
 }
 
@@ -2990,16 +3014,13 @@ async function treasuryFor(env, siteSlug) {
 }
 
 async function inspectPayment(env, signature, treasury) {
-  const res = await fetch('https://mainnet.helius-rpc.com/?api-key=' + env.HELIUS_API_KEY, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0', id: 'tx', method: 'getTransaction',
-      params: [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]
-    })
-  });
-  const data = await res.json();
-  const tx = data && data.result;
+  let tx;
+  try {
+    tx = await paymentRpc(env, 'getTransaction',
+      [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]);
+  } catch (e) {
+    return { found: false, error: 'could not check the payment right now — try again in a moment' };
+  }
   if (!tx) return { found: false, error: 'payment not found yet — try again in a moment' };
   if (tx.meta && tx.meta.err) return { found: true, error: 'that payment failed on-chain' };
 

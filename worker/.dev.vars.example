@@ -21,6 +21,11 @@ STAKE_FEE_LAMPORTS=
 # building a deposit or withdrawal transaction needs it.
 REFLECT_API_KEY=
 
+# Optional second RPC for reading payments when Helius fails (Solana STRIDE
+# I5.2). Unset, the public https://api.mainnet-beta.solana.com is the backup.
+# A secret because a keyed provider's URL contains its key.
+BACKUP_RPC_URL=
+
 # MoonPay, the "buy with a card" button. From the MoonPay dashboard: the
 # publishable key (pk_...) and the secret key (sk_...) that signs the link so
 # the coins can only go to the visitor's own wallet. A pk_test_ key opens the

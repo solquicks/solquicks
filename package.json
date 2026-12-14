@@ -13,7 +13,7 @@
     "@privy-io/js-sdk-core": "0.77.0",
     "@solana/web3.js": "1.99.0",
     "buffer": "6.0.3",
-    "next": "16.3.8",
+    "next": "16.4.5",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
@@ -23,9 +23,15 @@
     "@types/react-dom": "19.3.0",
     "typescript": "5.9.3"
   },
+  "engines": {
+    "node": ">=24",
+    "npm": ">=10"
+  },
   "overrides": {
     "jayson": {
       "uuid": "11.1.1"
-    }
+    },
+    "ws@7": "7.5.14",
+    "ws@8": "8.23.2"
   }
 }
