@@ -38,7 +38,7 @@ LAUNCH_ROOT = "solquicks.com"
 
 # Wallets that may open the revenue dashboard (/api/finance/revenue), comma
 # separated. Public addresses, not secrets. Empty means nobody can.
-ADMIN_WALLETS = ""
+ADMIN_WALLETS = "31jpe6JUemS1YBSnjn8uR9vgfb2eXVAGwGyssMzz6HBU"
 
 # health check every 30 minutes; alerts only when the state changes
 [triggers]
