@@ -95,7 +95,7 @@ is still a single key. For STRIDE the upgrade authority should be a
 - an external audit of the deployed version (P2.1/P2.3, critical)
 - a verifiable build that matches the on-chain hash, submitted to the verified
   builds API (S4.2/G2.4). MAINNET.md already notes Docker is missing for this.
-- `solana-security-txt` embedded in both programs (P3.3). Added to moon-stake on 2026-12-14; still absent from moon-draw.
+- `solana-security-txt` embedded in both programs (P3.3). Added to moon-stake and moon-draw on 2026-12-14.
 
 **Fix:** add these as gates in MAINNET.md before the deploy phase. Run
 `/audit-solana` and `/profile-cu` first, then an external audit, then request a

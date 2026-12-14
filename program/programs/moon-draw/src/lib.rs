@@ -22,6 +22,18 @@ use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
 
 declare_id!("8BqrCR3hdX6o1P3tnEjX5xuV9FbTJLU2F8aNBNF5XvCp");
 
+// Shown by explorers so a researcher knows where to report a bug. Every field
+// is a link, so contacts can change without a program upgrade.
+#[cfg(not(feature = "no-entrypoint"))]
+solana_security_txt::security_txt! {
+    name: "Moon Rangers quarterly draw (moon-draw)",
+    project_url: "https://solquicks.com",
+    contacts: "link:https://github.com/solquicks/solquicks/security/advisories/new",
+    policy: "https://github.com/solquicks/solquicks/blob/main/SECURITY.md",
+    preferred_languages: "en",
+    source_code: "https://github.com/solquicks/solquicks/tree/main/program"
+}
+
 /// A mission id such as "2027-Q1". Bounded so it is safe as a PDA seed.
 pub const MAX_MISSION_LEN: usize = 16;
 /// More winners than this in a single draw is a configuration mistake.
