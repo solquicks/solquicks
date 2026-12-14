@@ -23,6 +23,7 @@ idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
 [dependencies]
 anchor-lang = "1.2.2"
 anchor-spl = "1.2.2"
+solana-security-txt = "1.1.3"
 
 [dev-dependencies]
 # match litesvm 0.16's own crate versions; the umbrella solana-sdk pulls
