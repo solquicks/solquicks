@@ -15,7 +15,8 @@ to one drained wallet.
    message from a user). Start a note; everything below gets logged there.
 2. **Decide if users are at risk right now.** Could the site, the swap or a
    payment ask a wallet to sign something it shouldn't? If yes or unsure:
-   take the site offline (section A) *before anything else*.
+   **pause money** (below) at once, and take the site offline (section A) if
+   the site itself may be compromised.
 3. **Find which part is affected** with the table below, and jump to its
    section.
 4. **Tell users** on X (@solquicks) once the site is safe: "We've taken
@@ -35,6 +36,34 @@ to one drained wallet.
 | Staking program misbehaving (devnet today) | Program bug | F |
 
 ---
+
+## Pause money (seconds, no deploy)
+
+One call stops every route that starts a payment, a swap or a transaction for
+a wallet to sign: swap quotes and builds, booking/bundle/banner holds, cart
+checkout, points purchases, site launches, the MoonPay card link, staking fees,
+wallet cleanup, and Reflect deposits/withdrawals. Users see *"Payments and
+swaps are paused for a safety check. Nothing in your wallet is affected."*
+
+```bash
+export ADMIN_TOKEN=...   # from your password manager
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"paused": true}' https://solquicks-points.solquicks-45c.workers.dev/api/admin/pause
+```
+
+- **Check it:** the same URL with `GET` (drop `-X POST` and `-d`) says
+  `paused`, since when, and whether a deploy forced it.
+- **Resume:** send `{"paused": false}`.
+- **What keeps working:** reads, sign-in, and settling payments people
+  already sent (confirm, watch and the half-hourly reconcile), so pausing
+  never strands money that is on its way.
+- **If the database is down** and the call fails: set `PAUSE_MONEY = "true"`
+  in `worker/wrangler.toml` and `npx wrangler deploy`. That pause cannot be
+  lifted by the switch; set it back to `"false"` and deploy to undo.
+- With Telegram alerts on, every pause and resume sends a message.
+
+It does not stop the website itself. If the site may be compromised, a
+bad page could build transactions without the server: also do section A.
 
 ## A. Frontend compromise: take the site offline
 
@@ -130,10 +159,9 @@ if that key is at risk.
 Examples: users overcharged, a swap fee in the wrong place, payments not
 settling, points awarded wrongly.
 
-1. **Stop the harm**: roll the Worker back (section B, step 1) if a recent
-   deploy caused it. If it's in the site, promote the last good Vercel
-   deployment. There is no switch that turns off one tab; a rollback or a
-   pause is the fastest lever today.
+1. **Stop the harm**: pause money (above) first. Then roll the Worker back
+   (section B, step 1) if a recent deploy caused it, or promote the last good
+   Vercel deployment if it is in the site, and resume once it's fixed.
 2. **List who was affected**: query the payments/bookings tables or the
    treasury's transaction history, and keep the transaction signatures.
 3. **Make users whole** from the treasury, and tell each one what happened.
@@ -194,9 +222,6 @@ Publish a summary if users were affected (M3.3).
 
 ## Known gaps
 
-- No single switch turns off swaps or payments without a redeploy. A `PAUSE`
-  variable that the Worker checks on every money route would be faster
-  (STRIDE M3.4).
 - The treasury is a single key (audit finding 2).
 - Alerts go to Telegram only if `TELEGRAM_ALERT_*` are set (see
   `operations.md`).

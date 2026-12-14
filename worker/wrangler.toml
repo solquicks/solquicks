@@ -27,6 +27,10 @@ COLLECTIBLE_COLLECTION = "GHhygKTrAoPzdFABab4SRErtTcZVfrbhxtpNDWJHLJwW"
 # records drift apart. This makes /api/stake refuse new positions while leaving
 # unstake open, so anyone mid-position can still get out.
 STAKING_ONCHAIN = "false"
+# Emergency stop for every route that starts a payment or a swap. Normally
+# flipped at runtime with POST /api/admin/pause; this is the fallback when
+# the database is unavailable. See docs/incident-response.md.
+PAUSE_MONEY = "false"
 
 # The domain creator sites are subdomains of. Also what the origin check uses
 # to decide which callers are one of ours, so it is not only cosmetic.

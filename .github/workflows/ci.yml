@@ -295,6 +295,12 @@ jobs:
         working-directory: worker
         run: node test/onramp.test.mjs
 
+      # The money pause switch: every money route refuses while paused, and
+      # payments already sent still settle.
+      - name: Money pause switch
+        working-directory: worker
+        run: node test/pause.test.mjs
+
       # Money in, a balance out: a point must never be credited without a
       # payment that is really on chain, for the right amount, and never twice.
       - name: Buying points

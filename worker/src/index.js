@@ -319,6 +319,30 @@ async function paymentRpc(env, method, params) {
   throw lastError || new Error('no rpc');
 }
 
+// ── the money pause switch (Solana STRIDE M3.4) ──
+// One switch that stops every route which starts a payment, a swap or a
+// transaction for a wallet to sign, without a redeploy:
+//   POST /api/admin/pause  {"paused": true}   (Bearer ADMIN_TOKEN)
+// It lives in D1, so it takes effect within seconds and survives deploys.
+// PAUSE_MONEY = "true" in wrangler.toml does the same from a deploy, for when
+// the database itself is the problem. Settling payments already made
+// (confirm, watch, the cron reconcile) and reads keep working on purpose:
+// pausing must never strand money someone has already sent.
+const MONEY_ROUTES = new Set([
+  '/api/swap/quote', '/api/swap/build',
+  '/api/booking/hold', '/api/bundle/hold', '/api/banner/hold',
+  '/api/cart/checkout', '/api/points/buy', '/api/launch/create',
+  '/api/onramp/moonpay', '/api/stake', '/api/cleanup/scan',
+  '/api/reflect/deposit', '/api/reflect/withdraw'
+]);
+const PAUSED_MESSAGE = 'Payments and swaps are paused for a safety check. Nothing in your wallet is affected. Please try again later.';
+async function moneyPaused(env) {
+  if (env.PAUSE_MONEY === 'true') return true;
+  const row = await env.DB.prepare("SELECT n FROM kv_cache WHERE k = 'pause:money'")
+    .first().catch(function () { return null; });
+  return !!(row && row.n === 1);
+}
+
 // Verify a SOL payment on-chain before it unlocks anything.
 //
 // Fails closed (security fix 2026-10-29): a fee that is due but cannot be
@@ -745,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'finance-tools-backup-rpc-2026-12-13';
+const BUILD = 'money-pause-2026-12-13';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4779,6 +4803,36 @@ export default {
       // secret cannot be guessed at speed.
       if (path.startsWith('/api/admin/')) {
         if (await rateLimited(request, env, 'admin:*', null)) return tooMany(request, env);
+      }
+
+      // ── the money pause switch: flip it, read it, and enforce it ──
+      if (path === '/api/admin/pause') {
+        if (!tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) {
+          return json(request, env, { error: 'not authorised' }, 401);
+        }
+        if (request.method === 'POST') {
+          const body = await request.json().catch(function () { return null; });
+          if (!body || typeof body.paused !== 'boolean') {
+            return json(request, env, { error: 'send {"paused": true} or {"paused": false}' }, 400);
+          }
+          await env.DB.prepare(
+            "INSERT INTO kv_cache (k, n, ts) VALUES ('pause:money', ?, ?) " +
+            'ON CONFLICT(k) DO UPDATE SET n = excluded.n, ts = excluded.ts'
+          ).bind(body.paused ? 1 : 0, Date.now()).run();
+          await alert(env, body.paused
+            ? '⏸ Money routes PAUSED on solquicks.com. Swaps, checkouts and payments are refused until resumed.'
+            : '▶️ Money routes resumed on solquicks.com.');
+        }
+        const row = await env.DB.prepare("SELECT n, ts FROM kv_cache WHERE k = 'pause:money'").first();
+        return json(request, env, {
+          paused: await moneyPaused(env),
+          switch: !!(row && row.n === 1),
+          byDeploy: env.PAUSE_MONEY === 'true',
+          since: row ? new Date(row.ts).toISOString() : null
+        });
+      }
+      if (MONEY_ROUTES.has(path) && await moneyPaused(env)) {
+        return json(request, env, { error: PAUSED_MESSAGE, code: 'paused' }, 503);
       }
 
       // ── public: Ranger artwork ──
