@@ -180,7 +180,14 @@ export function Collectible({ active, onMint, refreshKey = 0, note = null, butto
   }, [active, configured, wallet.pubkey, refreshKey]);
 
   const p = s.minted === null ? null : progressLabel(s.minted, s.cap);
-  const btn = s.holder ? { text: 'You have one ✓', disabled: true } : button || { text: 'Mint — 0.1 SOL', disabled: !configured };
+  // While the mint is shut the button says so, rather than offering a price it
+  // will not honour. Same wording as the old page, which the parity tests check.
+  const shut = { text: 'Opening soon', disabled: true };
+  const btn = s.holder
+    ? { text: 'You have one ✓', disabled: true }
+    : !configured
+      ? shut
+      : button || { text: 'Mint — 0.1 SOL', disabled: false };
   const shownNote = s.holder ? { text: 'One per wallet, and yours is already in there.', kind: 'ok' } : note;
 
   return (

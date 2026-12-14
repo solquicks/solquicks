@@ -2377,10 +2377,17 @@ const MINT = {
   candyMachine: '6wjQnzNY2yiRd2mFdkkjd8KzzHR31PRrdWmdpqi38rsH',
   candyGuard: '4XPdr5vnEMJAKzCuMUQBTsriuACEXxS6DtQ9zutCsEPA',
   collection: 'GHhygKTrAoPzdFABab4SRErtTcZVfrbhxtpNDWJHLJwW',
-  // Open. #0 was minted and checked first: it arrived, the 0.1 reached the
-  // treasury in the same transaction, and a transfer of it is refused by
-  // the chain rather than merely discouraged.
-  live: true,
+  // ON HOLD (2026-12-14). It was open: #0 was minted and checked first, it
+  // arrived, the 0.1 reached the treasury in the same transaction, and a
+  // transfer of it is refused by the chain rather than merely discouraged.
+  // Paused because the owner cannot identify the destination below. Nothing
+  // is known to be wrong with it; the mint simply does not take money while
+  // the question is open.
+  live: false,
+  // Checked before everything else, because ?mint=preview opens the REAL
+  // mainnet mint rather than a mock: live:false alone would still leave a URL
+  // that takes 0.1 SOL. Clear this and live together, never one alone.
+  onHold: true,
   // The collectible's takings go to the staking wallet, not the Seeker
   // the rest of the site pays into. Must match the solPayment guard: the
   // program checks it, so a mismatch fails the mint rather than paying
@@ -2397,6 +2404,7 @@ const MINT = {
 };
 
 function mintConfigured() {
+  if (MINT.onHold) return false;
   if (!(MINT.candyMachine && MINT.candyGuard && MINT.collection)) return false;
   if (MINT.live) return true;
   try { return new URLSearchParams(location.search).get('mint') === 'preview'; } catch (e) { return false; }

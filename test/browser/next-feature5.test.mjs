@@ -46,8 +46,13 @@ try {
   ]) {
     const { b } = await compare(env, label, '/#store', { worker: shop(product, coll) }, readStore);
     if (label === 'shop unreachable') eq('unreachable: says so rather than the typed-in number', await text(b.page, '#product-stock'), 'stock unavailable');
-    if (label === 'sold out') eq('sold out: count shown', await text(b.page, '#collectible-minted'), '1,234 of 100,000');
-    if (label === 'tiny fraction') eq('a fraction of a percent is not rounded up', await text(b.page, '#collectible-progress'), 'under 0.1%');
+    // The mint is on hold (see MINT.onHold), so the card is hidden and these
+    // read empty on both pages. When it reopens, restore the figures: sold out
+    // was '1,234 of 100,000' and the tiny fraction was 'under 0.1%'. The
+    // open-mint rendering itself stays covered in site.test.mjs, which lifts
+    // the hold and checks the counts and the bar there.
+    if (label === 'sold out') eq('sold out: count hidden while held', await text(b.page, '#collectible-minted'), '');
+    if (label === 'tiny fraction') eq('progress hidden while held', await text(b.page, '#collectible-progress'), '');
     await b.close();
   }
 
@@ -70,7 +75,9 @@ try {
       await b.close();
     }
     for (const k of Object.keys(seen.old)) eq('holder: ' + k + ' same as old', JSON.stringify(seen.new[k]), JSON.stringify(seen.old[k]));
-    eq('holder: the button says so', seen.new.mint, 'You have one ✓ (off)');
+    // Held: the card never asks the worker who holds one, so the holder badge
+    // cannot appear. Restore 'You have one ✓ (off)' when the mint reopens.
+    eq('holder: the button says the mint is shut', seen.new.mint, 'Opening soon (off)');
   }
 
   console.log('store: the photos turn over');

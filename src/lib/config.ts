@@ -32,8 +32,17 @@ export const MINT = {
   candyMachine: '6wjQnzNY2yiRd2mFdkkjd8KzzHR31PRrdWmdpqi38rsH',
   candyGuard: '4XPdr5vnEMJAKzCuMUQBTsriuACEXxS6DtQ9zutCsEPA',
   collection: 'GHhygKTrAoPzdFABab4SRErtTcZVfrbhxtpNDWJHLJwW',
-  live: true,
+  live: false,
+  // Checked before everything else, because ?mint=preview opens the REAL
+  // mainnet mint rather than a mock: live:false alone would still leave a URL
+  // that takes 0.1 SOL. Clear this and live together, never one alone.
+  onHold: true,
   // Must match the solPayment guard: the program checks it.
+  // PAYMENTS ARE ON HOLD. This is where every 0.1 SOL mint payment lands, and
+  // the owner cannot identify it: it is neither the Seeker treasury nor the
+  // admin wallet, it does not appear anywhere in the candy machine account, and
+  // it transacted as recently as 2026-12-14 while holding nothing. Until
+  // somebody can say whose key this is, the mint does not take money.
   treasury: 'FndhEjYMXMhihnoUfZbgm7mTWgCpcwoT3NikTABLV37m',
   priceSol: 0.1,
   mintLimitId: 1,
@@ -47,6 +56,7 @@ export const MINT = {
 
 /** Mint open (or ?mint=preview). A half-configured site cannot take money. */
 export function mintConfigured(): boolean {
+  if (MINT.onHold) return false;
   if (!(MINT.candyMachine && MINT.candyGuard && MINT.collection)) return false;
   if (MINT.live) return true;
   try {

@@ -1066,24 +1066,37 @@ try {
 try {
   section('the collectible: the card');
   {
-    // The mint is open. The card is on the shelf and the button works.
-    eq('the card is on show', await page.evaluate(() => document.getElementById('collectible-card').hidden), false);
-    eq('and the button can be pressed', await page.evaluate(() => document.getElementById('collectible-mint').disabled), false);
-    eq('the page names the wallet the takings go to',
+    // Payments are on hold: the destination is an address the owner cannot
+    // identify, so the card is off the shelf and nothing can take 0.1 SOL.
+    eq('the card is off the shelf while payments are held', await page.evaluate(() => document.getElementById('collectible-card').hidden), true);
+    eq('the hold is on', await page.evaluate(() => MINT.onHold), true);
+    eq('the page still names the wallet the takings would go to',
       await page.evaluate(() => MINT.treasury), 'FndhEjYMXMhihnoUfZbgm7mTWgCpcwoT3NikTABLV37m');
 
-    // The switch that kept it shut still works, because it is what a future
-    // pause would use.
-    eq('turning it off hides the card again', await page.evaluate(() => {
-      MINT.live = false;
+    // The hold has to beat ?mint=preview, which opens the REAL mainnet mint
+    // rather than a mock. Turning live off without it would leave a URL that
+    // still takes money — which is the whole reason the hold exists.
+    eq('and ?mint=preview cannot open it either', await page.evaluate(async () => {
+      const u = new URL(location.href);
+      u.searchParams.set('mint', 'preview');
+      history.replaceState(null, '', u);
       collectibleLoaded = false;
-      loadCollectible();
+      await loadCollectible();
       const hidden = document.getElementById('collectible-card').hidden;
-      MINT.live = true;
+      u.searchParams.delete('mint');
+      history.replaceState(null, '', u);
       collectibleLoaded = false;
       return hidden;
     }), true);
-    await page.evaluate(() => loadCollectible());
+
+    // Lifting the hold puts it back, because that is what reopening will do.
+    eq('lifting the hold shows the card again', await page.evaluate(async () => {
+      MINT.onHold = false;
+      MINT.live = true;
+      collectibleLoaded = false;
+      await loadCollectible();
+      return document.getElementById('collectible-card').hidden;
+    }), false);
     await page.waitForFunction(() => document.getElementById('collectible-card').hidden === false, null, { timeout: 10000 });
 
     // Once the addresses are in, it reads the count from the worker.
