@@ -3,7 +3,7 @@ import { PRIVY_APP_ID } from '../config';
 // Email / phone / Google / Apple sign-in that makes the visitor a Solana
 // wallet. Port of the old `Privy` object. The SDK (~800 KB) is still only
 // loaded when somebody chooses to sign in — now from npm (pinned
-// @privy-io/js-sdk-core@0.77.0) instead of the committed vendor/privy.js.
+// @privy-io/js-sdk-core@0.82.2) instead of the committed vendor/privy.js.
 //
 // The key lives in a frame on Privy's origin, never in this page.
 

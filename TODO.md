@@ -870,7 +870,7 @@ that changes, it goes in with `npx wrangler secret put PRIVY_APP_SECRET` and
 never into a file — this repo is public.
 
 The bundle is committed at `vendor/privy.js`, pinned to @privy-io/js-sdk-core
-0.77.0. To move versions: edit the pin in `tools/build-privy.sh`, run it, and
+0.82.2 (from 0.77.0 on 2026-12-13, which cleared the zod alert). To move versions: edit the pin in `tools/build-privy.sh`, run it, and
 run the wizard tests.
 
 ---

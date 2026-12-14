@@ -10,7 +10,7 @@
 # change it, never because an upstream release landed overnight.
 set -euo pipefail
 
-VERSION=0.77.0
+VERSION=0.82.2
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
