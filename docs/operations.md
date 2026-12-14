@@ -1,6 +1,7 @@
 # Running the site
 
 Something wrong right now? Go to [incident-response.md](incident-response.md).
+To stop all payments and swaps in seconds, see its "Pause money" section.
 
 ## Health
 
