@@ -333,7 +333,7 @@ pub struct Initialize<'info> {
     #[account(
         init,
         payer = admin,
-        space = Config::DISCRIMINATOR.len() + Config::INIT_SPACE,
+        space = Config::SPACE,
         seeds = [b"config"],
         bump
     )]
@@ -410,7 +410,7 @@ pub struct Stake<'info> {
     #[account(
         init,
         payer = owner,
-        space = StakeRecord::DISCRIMINATOR.len() + StakeRecord::INIT_SPACE,
+        space = StakeRecord::SPACE,
         seeds = [b"stake", nft_mint.key().as_ref()],
         bump
     )]
@@ -527,6 +527,10 @@ pub struct Config {
     pub bump: u8,
 }
 
+impl Config {
+    pub const SPACE: usize = Self::DISCRIMINATOR.len() + Self::INIT_SPACE;
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct StakeRecord {
@@ -534,6 +538,10 @@ pub struct StakeRecord {
     pub nft_mint: Pubkey,
     pub staked_at: i64,
     pub bump: u8,
+}
+
+impl StakeRecord {
+    pub const SPACE: usize = Self::DISCRIMINATOR.len() + Self::INIT_SPACE;
 }
 
 #[event]
@@ -597,6 +605,12 @@ pub enum StakeError {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 mod parser_fuzz {
     //! `read_collection` walks attacker-influenceable bytes with raw offsets,
     //! which makes it the most likely place for a panic to hide. A panic here

@@ -4,6 +4,13 @@
 //! before anyone knows the randomness, and the randomness cannot be rerolled
 //! once it lands. Everything below is an attempt to break one of those.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)] // tests may panic
+
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use litesvm::LiteSVM;
 use solana_address::Address;

@@ -165,6 +165,10 @@ pub struct DrawConfig {
     pub bump: u8,
 }
 
+impl DrawConfig {
+    pub const SPACE: usize = Self::DISCRIMINATOR.len() + Self::INIT_SPACE;
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct Draw {
@@ -182,6 +186,10 @@ pub struct Draw {
     pub bump: u8,
 }
 
+impl Draw {
+    pub const SPACE: usize = Self::DISCRIMINATOR.len() + Self::INIT_SPACE;
+}
+
 #[derive(Accounts)]
 pub struct Initialize<'info> {
     #[account(mut)]
@@ -189,7 +197,7 @@ pub struct Initialize<'info> {
     #[account(
         init,
         payer = authority,
-        space = DrawConfig::DISCRIMINATOR.len() + DrawConfig::INIT_SPACE,
+        space = DrawConfig::SPACE,
         seeds = [b"config"],
         bump
     )]
@@ -223,7 +231,7 @@ pub struct CommitDraw<'info> {
     #[account(
         init,
         payer = authority,
-        space = Draw::DISCRIMINATOR.len() + Draw::INIT_SPACE,
+        space = Draw::SPACE,
         seeds = [b"draw", mission.as_bytes()],
         bump
     )]

@@ -20,8 +20,8 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done in code (2026-12-14); check the built `.so` before deploying |
 | Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
-| Orphaned devnet program closed | (hygiene) | open: `AbiL2m…` still deployed on devnet |
-| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | open |
+| Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
+| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15 with a CLI admin; the Seeker signing path is not yet rehearsed |
 
 Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
 holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
@@ -60,6 +60,10 @@ Current balances (checked 2026-09-09): deployer
 `Fwj6BE9ea7cexku9vhAwDwhhMsHN4bzzhnT2baKRayDk` has **0 SOL**; Seeker has
 0.0219 SOL. Both need funding.
 
+The deployer's key is this laptop's default Solana CLI keypair (`solana address`
+prints `Fwj6BE9…`; confirmed 2026-12-15). It is also the devnet upgrade
+authority and devnet config admin. Back it up with the program keypair.
+
 ---
 
 ## Phase 0 — before anything touches mainnet
@@ -96,22 +100,41 @@ Current balances (checked 2026-09-09): deployer
       Build it twice; the hashes must match. **Deploy this binary, not a plain
       `cargo-build-sbf` one**, or the verification in Phase 5 fails.
 - [ ] `cargo test --package moon-stake` — 28 passing (38 across the workspace).
-- [ ] **Redeploy devnet first.** The 2026-09-12 audit moved the escrow vault from
+- [x] **Redeploy devnet first** (done 2026-12-15, slot 533422345; the deployed
+      bytes match the local `--arch v3` build). Deploy with Solana CLI **4.x**:
+      CLI 3.1.10 refuses v3 binaries ("sbpf_version … not enabled"). The public
+      devnet RPC rate-limits `--use-rpc` uploads, so leave that flag off.
+      **The devnet config points at the mainnet Rangers collection**, which does
+      not exist on devnet, so nothing can be staked there and `?devnet=1` can
+      only show the pause and fee state. Use a throwaway copy, as the rehearsal
+      below did, to test staking on devnet.
+      Original note: the 2026-09-12 audit moved the escrow vault from
       an associated token account to a program PDA, which changes the `stake`
       account list. The devnet program is still the old build, so the
       `?devnet=1` path will fail until it is upgraded. Test there before mainnet.
-- [ ] **Close the orphaned devnet program.** `AbiL2mVBQgPbCujUuZFbdWXkHVAycriKjmQw16RiTKLG`
+- [x] **Close the orphaned devnet program** (confirmed closed on chain 2026-12-15). `AbiL2mVBQgPbCujUuZFbdWXkHVAycriKjmQw16RiTKLG`
       is an earlier build still deployed and still upgradeable on devnet. Nothing
       points at it now, but anyone holding the old account list can still stake
       into it. `solana program close` it and reclaim the rent.
-- [ ] `cargo clippy --all-targets -- -D warnings` clean.
+- [x] `cargo clippy --all-targets -- -D warnings` clean. Also clean under CI's
+      stricter lints (`unwrap_used`, `expect_used`, `panic`,
+      `arithmetic_side_effects`) since 2026-12-15.
 - [ ] **Squads multisig created** (app.squads.so) to hold upgrade authority:
       the Seeker plus at least one other key on separate hardware (Tony, or a
       hardware wallet kept apart), threshold 2. Write its **vault** address
       here. It needs a little SOL for proposal rent.
-- [ ] **Pause and rescue rehearsed on devnet**: `set_paused true`, confirm
+- [x] **Pause and rescue rehearsed on devnet** (2026-12-15): `set_paused true`, confirm
       `stake` fails and `unstake` still works, then `emergency_return` one
       test NFT. Do this before mainnet, not during an incident.
+      Run on a throwaway copy of this exact code (only `declare_id!` changed)
+      with a test collection and three verified test NFTs. Results: two stakes
+      went into the vault; paused, a third stake failed with `Paused` (6000);
+      `unstake` still returned NFT 0; `emergency_return`, signed by the admin
+      alone, sent NFT 1 back to its depositor; `set_paused false` reopened it.
+      The copy was then closed and its SOL reclaimed.
+      **Still open:** the admin here was a CLI key. On mainnet the admin is the
+      Seeker, so confirm before launch that the Seeker can actually sign
+      `set_paused` and `emergency_return` (an admin page or a signing link).
 - [ ] Program keypair backed up somewhere that is not this laptop.
 - [ ] Deployer funded with ~1.8 SOL.
 - [ ] Seeker funded with ~0.05 SOL for the init transaction.
