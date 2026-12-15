@@ -21,7 +21,7 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
 | Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
-| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15 with a CLI admin; the Seeker signing path is not yet rehearsed |
+| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; Seeker page built (`/stake-admin.html`), try it on the Seeker on devnet |
 
 Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
 holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
@@ -132,9 +132,10 @@ authority and devnet config admin. Back it up with the program keypair.
       `unstake` still returned NFT 0; `emergency_return`, signed by the admin
       alone, sent NFT 1 back to its depositor; `set_paused false` reopened it.
       The copy was then closed and its SOL reclaimed.
-      **Still open:** the admin here was a CLI key. On mainnet the admin is the
-      Seeker, so confirm before launch that the Seeker can actually sign
-      `set_paused` and `emergency_return` (an admin page or a signing link).
+      The admin here was a CLI key. For the Seeker, `/stake-admin.html` (PR #73)
+      signs both from the wallet app's browser; it passed the same steps on
+      devnet with a test wallet. **Before launch, open it on the Seeker with
+      `?devnet=1`** and check the wallet connects and gets its signing prompt.
 - [ ] Program keypair backed up somewhere that is not this laptop.
 - [ ] Deployer funded with ~1.8 SOL.
 - [ ] Seeker funded with ~0.05 SOL for the init transaction.
