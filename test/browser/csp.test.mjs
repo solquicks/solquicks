@@ -51,7 +51,7 @@ section('every page gets a policy that does more than forbid framing');
 const csp = (p) => vercelHeaders(VERCEL, p)['Content-Security-Policy'] || '';
 // '/' and '/c/<slug>' are rendered by Next.js and get their policy, with a
 // per-visit nonce, from proxy.ts: next-csp.test.mjs checks those on the server build.
-for (const p of ['/fees', '/fees.html', '/launch', '/launch.html', '/stake-init.html', '/games/moon-rangers/', '/games/moon-rangers/leaderboard/', '/games/moon-rangers/assets/x.js']) {
+for (const p of ['/fees', '/fees.html', '/launch', '/launch.html', '/stake-init.html', '/stake-admin.html', '/games/moon-rangers/', '/games/moon-rangers/leaderboard/', '/games/moon-rangers/assets/x.js']) {
   const v = csp(p);
   ok(p + ' has default-src, object-src none, base-uri, and frame-ancestors none',
     /default-src 'self'/.test(v) && /object-src 'none'/.test(v) && /base-uri 'self'/.test(v) && /frame-ancestors 'none'/.test(v), v);
@@ -66,7 +66,7 @@ ok('no third-party script host is allowed at all — every script is same-origin
   !/cdn\.jsdelivr\.net/.test(csp('/fees')) && /script-src 'self';/.test(csp('/fees')), csp('/fees'));
 // INFRA-17: no page may run inline script it was not given. The standalone
 // pages keep their code in files; the Next.js pages allow only a nonce.
-for (const p of ['/fees', '/launch', '/stake-init']) {
+for (const p of ['/fees', '/launch', '/stake-init', '/stake-admin']) {
   ok(p + ' allows no inline script', !/'unsafe-inline'/.test(csp(p).match(/script-src[^;]*/)[0]), csp(p));
   const html = fs.readFileSync(siteFile(p.slice(1) + '.html'), 'utf8');
   ok(p + '.html has no inline script left in it',

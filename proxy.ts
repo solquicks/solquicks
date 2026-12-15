@@ -17,14 +17,14 @@ import vercel from './vercel.json';
 // the one it writes. The rest of the policy is the one vercel.json gives the
 // standalone pages, so the two cannot drift apart.
 
-const STATIC_PAGE_RULE = '/(fees|launch|stake-init)(\\.html)?';
+const STATIC_PAGE_RULE = '/(fees|launch|stake-init|stake-admin)(\\.html)?';
 const BASE_POLICY = (vercel.headers.find((r) => r.source === STATIC_PAGE_RULE)?.headers ?? [])
   .find((h) => h.key === 'Content-Security-Policy')?.value;
 if (!BASE_POLICY || !BASE_POLICY.includes("script-src 'self';")) {
   throw new Error('vercel.json no longer has the standalone-page policy proxy.ts builds on');
 }
 
-// Plain files (/fees, /launch, /stake-init, the games, anything with an extension)
+// Plain files (/fees, /launch, /stake-init, /stake-admin, the games, anything with an extension)
 // get their policy from vercel.json, and a second one here would be enforced too.
 const STATIC_PAGE = new RegExp('^' + STATIC_PAGE_RULE + '$');
 function rendersHere(pathname: string): boolean {

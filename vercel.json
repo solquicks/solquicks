@@ -29,7 +29,7 @@
       ]
     },
     {
-      "source": "/(fees|launch|stake-init)(\\.html)?",
+      "source": "/(fees|launch|stake-init|stake-admin)(\\.html)?",
       "headers": [
         {
           "key": "Content-Security-Policy",

@@ -348,7 +348,7 @@ jobs:
       # The standalone pages keep their code in files now (no inline script is
       # allowed); a syntax error in one takes that page down.
       - name: Standalone page scripts parse
-        run: for f in public/fees.js public/launch.js public/stake-init.js; do node --check "$f" || exit 1; done
+        run: for f in public/fees.js public/launch.js public/stake-init.js public/stake-admin.js; do node --check "$f" || exit 1; done
 
       # The CDN scripts run on pages where people sign transactions. Losing the
       # integrity attribute would be silent and serious.
@@ -356,7 +356,7 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          for f in index.html public/stake-init.html public/fees.html; do
+          for f in index.html public/stake-init.html public/stake-admin.html public/fees.html; do
             [ -f "$f" ] || continue
             while IFS= read -r line; do
               case "$line" in

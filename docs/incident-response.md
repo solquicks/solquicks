@@ -182,11 +182,23 @@ settling, points awarded wrongly.
 Devnet only today, so no real funds are at risk. The mainnet plan and its
 launch gates are in `program/MAINNET.md`. Once moon-stake is live:
 
-- **Stop new stakes:** the admin (the Seeker) signs `set_paused true`.
+Both steps below are buttons on **https://solquicks.com/stake-admin.html**.
+Open it on the Seeker, inside the wallet app's browser (the RPC proxy only
+answers solquicks.com, so it will not work from anywhere else), and connect.
+Buttons stay off unless the connected wallet is the vault admin. Every action
+is simulated first and nothing is sent if the simulation fails. Practise with
+`?devnet=1`.
+
+- **Stop new stakes:** press *Pause staking* (`set_paused true`).
   `unstake` ignores the pause on purpose, so nobody's Ranger is trapped.
   Pause money on the site too (above), which stops the staking fee route.
-- **Get a stuck Ranger back:** the admin calls `emergency_return`. It can only
-  send the NFT to the wallet that deposited it.
+- **Get a stuck Ranger back:** paste the NFT's mint into *Return a stuck
+  Ranger* and press *Look it up*. It shows who staked it. *Return it to its
+  owner* calls `emergency_return`, which can only send the NFT to that wallet.
+  If they closed their token account, the page recreates it, with the admin
+  paying about 0.002 SOL. The page cannot list every stake, because the RPC
+  proxy refuses that query; ask the holder for the mint, or read the stakes
+  from Solscan or Helius.
 - **Fix the program:** upgrade authority is the Squads multisig, so an upgrade
   needs a second signer. Build verifiably, write a buffer, hand it to the
   vault, propose the upgrade in Squads, then re-verify (MAINNET.md Phase 5).
