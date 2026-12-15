@@ -1,3 +1,9 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)] // tests may panic
 use litesvm::LiteSVM;
 use solana_address::Address;
 use solana_keypair::Keypair;

@@ -20,7 +20,7 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done in code (2026-12-14); check the built `.so` before deploying |
 | Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
-| Orphaned devnet program closed | (hygiene) | open: `AbiL2m…` still deployed on devnet |
+| Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
 | Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | open |
 
 Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
@@ -59,6 +59,10 @@ buffer then; paying 1.66 SOL now to avoid a maybe-later step isn't worth it.
 Current balances (checked 2026-09-09): deployer
 `Fwj6BE9ea7cexku9vhAwDwhhMsHN4bzzhnT2baKRayDk` has **0 SOL**; Seeker has
 0.0219 SOL. Both need funding.
+
+The deployer's key is this laptop's default Solana CLI keypair (`solana address`
+prints `Fwj6BE9…`; confirmed 2026-12-15). It is also the devnet upgrade
+authority and devnet config admin. Back it up with the program keypair.
 
 ---
 
@@ -100,11 +104,13 @@ Current balances (checked 2026-09-09): deployer
       an associated token account to a program PDA, which changes the `stake`
       account list. The devnet program is still the old build, so the
       `?devnet=1` path will fail until it is upgraded. Test there before mainnet.
-- [ ] **Close the orphaned devnet program.** `AbiL2mVBQgPbCujUuZFbdWXkHVAycriKjmQw16RiTKLG`
+- [x] **Close the orphaned devnet program** (confirmed closed on chain 2026-12-15). `AbiL2mVBQgPbCujUuZFbdWXkHVAycriKjmQw16RiTKLG`
       is an earlier build still deployed and still upgradeable on devnet. Nothing
       points at it now, but anyone holding the old account list can still stake
       into it. `solana program close` it and reclaim the rent.
-- [ ] `cargo clippy --all-targets -- -D warnings` clean.
+- [x] `cargo clippy --all-targets -- -D warnings` clean. Also clean under CI's
+      stricter lints (`unwrap_used`, `expect_used`, `panic`,
+      `arithmetic_side_effects`) since 2026-12-15.
 - [ ] **Squads multisig created** (app.squads.so) to hold upgrade authority:
       the Seeker plus at least one other key on separate hardware (Tony, or a
       hardware wallet kept apart), threshold 2. Write its **vault** address

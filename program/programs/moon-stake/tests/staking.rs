@@ -4,6 +4,13 @@
 //! break the program: steal someone else's Ranger, stake a counterfeit, trap
 //! an NFT with the pause switch, or get the admin to hand one over.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)] // tests may panic
+
 use anchor_lang::{InstructionData, ToAccountMetas};
 use litesvm::LiteSVM;
 use solana_address::Address;
