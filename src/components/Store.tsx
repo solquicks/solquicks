@@ -180,7 +180,12 @@ export function Collectible({ active, onMint, refreshKey = 0, note = null, butto
   }, [active, configured, wallet.pubkey, refreshKey]);
 
   const p = s.minted === null ? null : progressLabel(s.minted, s.cap);
-  const btn = s.holder ? { text: 'You have one ✓', disabled: true } : button || { text: 'Mint — 0.1 SOL', disabled: !configured };
+  // A shut mint says so rather than showing a price it will not honour, as the old page does.
+  const btn = s.holder
+    ? { text: 'You have one ✓', disabled: true }
+    : !configured
+      ? { text: 'Opening soon', disabled: true }
+      : button || { text: 'Mint — 0.1 SOL', disabled: false };
   const shownNote = s.holder ? { text: 'One per wallet, and yours is already in there.', kind: 'ok' } : note;
 
   return (
