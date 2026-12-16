@@ -73,6 +73,8 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
   const sideRef = useRef<'in' | 'out'>('in');
   const balRef = useRef<Bal>(NO_BAL);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Lets the post-deposit settle loop stop when the tab is closed.
+  const watching = useRef<'on' | 'off'>('off');
 
   const note = (text: string, kind: string) => setMsg({ cls: 'plushie-note' + (kind ? ' ' + kind : ''), text });
 
@@ -172,7 +174,7 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
     }
   }, []);
 
-  const loadBalances = useCallback(async () => {
+  const loadBalances = useCallback(async (withHistory = true) => {
     const pk = getState().wallet.pubkey;
     if (!pk) {
       balRef.current = NO_BAL;
@@ -191,8 +193,25 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
     balRef.current = next;
     setBal(next);
     void paintPosition(next.held);
-    void loadHistory();
+    if (withHistory) void loadHistory();
   }, [loadHistory, paintPosition]);
+
+  // Sending a transaction returns as soon as the RPC accepts it, which is well
+  // before it is confirmed and the new balance exists to be read. Reading once
+  // at that moment always reads the old balance, so a deposit used to leave the
+  // figure unchanged until the tab was closed and opened again. Keep asking
+  // until it moves, then stop.
+  const settleAfter = useCallback(
+    async (before: number | null) => {
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 2500));
+        if (watching.current !== 'on') return;
+        await loadBalances(i === 0);
+        if (balRef.current.held !== before) return;
+      }
+    },
+    [loadBalances],
+  );
 
   const haveFor = (s: 'in' | 'out', b: Bal) => (s === 'in' ? b.usdc : b.held);
 
@@ -243,10 +262,15 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
       void loadRate();
       void loadBalances();
     }, 0);
+    watching.current = 'on';
+    // Re-read the balances, not just repaint the last one: this tick used to
+    // paint the cached figure back over itself, so a balance that changed while
+    // the tab was open was never picked up. History is left out of the tick.
     const tick = setInterval(() => {
-      if ((balRef.current.held || 0) > 0) void paintPosition(balRef.current.held);
+      void loadBalances(false);
     }, 30000);
     return () => {
+      watching.current = 'off';
       clearTimeout(t);
       clearInterval(tick);
     };
@@ -300,7 +324,7 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
         .then(() => loadHistory())
         .catch(() => {});
       void loadRate();
-      void loadBalances();
+      void settleAfter(balRef.current.held);
     } catch (e) {
       note(trouble(e), 'bad');
     } finally {

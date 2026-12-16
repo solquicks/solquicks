@@ -1897,6 +1897,19 @@ async function loadDefiBalances() {
   loadDefiHistory();
 }
 
+// Sending a transaction returns as soon as the RPC accepts it, which is well
+// before it is confirmed and the new balance exists to be read. Reading once at
+// that moment always reads the old balance, so a deposit left the figure
+// unchanged until the tab was reopened. Keep asking until it moves, then stop.
+async function settleDefiBalances(before) {
+  for (let i = 0; i < 12; i++) {
+    await new Promise(function (r) { setTimeout(r, i === 0 ? 1200 : 2500); });
+    if (!Wallet.pubkey) return;
+    await loadDefiBalances();
+    if (defi.held !== before) return;
+  }
+}
+
 function paintDefiBalance() {
   const bal = document.getElementById('df-bal');
   const chips = document.getElementById('df-chips');
@@ -2167,14 +2180,21 @@ async function doDefi() {
     // failed note about it is not a failed deposit.
     recordSaving(defi.side, units, signature).catch(function () { /* the chain is the record */ });
     loadDefiRate();
-    // The balances have just changed, and the position with them.
-    loadDefiBalances();
+    // The balances are about to change, but not yet: the transaction has only
+    // just been accepted, so this waits for it to land rather than reading the
+    // old figure straight back.
+    settleDefiBalances(defi.held);
     return signature;
   } catch (e) {
     note('df-msg', defiTrouble(e), 'bad');
   } finally {
     defi.busy = false;
     go.disabled = false;
+    // Re-enabling the button is not the same as deciding what it should say:
+    // the amount box has just been cleared, so it belongs back at "Enter an
+    // amount", disabled. Reading the balances used to do this on the way past;
+    // now that the read waits for the deposit to land, it has to be done here.
+    paintDefiButton();
   }
 }
 
@@ -5697,9 +5717,11 @@ async function startAdBooking() {
 function renderAdForm() {
   const flow = document.getElementById('bk-flow');
   const d = adData;
-  const base = d.rates[0].price;
-  // a shorter run can fit a gap a longer one cannot, so the date follows the length picked
-  const picked = d.rates.find(function (r) { return r.weeks === adWeeks; });
+  // One length, one price. The holder discount is the only thing that moves it,
+  // and the server has already decided whether this wallet gets it.
+  const picked = d.rates.find(function (r) { return r.weeks === adWeeks; }) || d.rates[0];
+  const adOff = Number(d.discountPct || 0);
+  const adPay = Math.round(picked.price * (1 - adOff / 100) * 100) / 100;
   const starts = new Date((picked && picked.startsAt) || d.nextFree)
     .toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
 
@@ -5709,17 +5731,17 @@ function renderAdForm() {
     (d.taken ? '<p class="bk-hint">The slot is running someone else\'s campaign right now. ' +
       'Yours would start when theirs ends.</p>' : '') +
     '<p class="bk-blurb">A 3:1 banner above the fold, on every tab of the site. ' +
-      'Yours alone for the whole run — no rotation, no one else sharing it. ' +
-      'Book it by the week, by the month, or take the year: the longer the run, ' +
-      'the less it costs per week, down to a floor at three months.</p>' +
-    '<div class="bk-weeks">' + d.rates.map(function (r) {
-      const perWeek = r.price / r.weeks;
-      const saving = Math.round((1 - perWeek / base) * 100);
-      return '<button class="bk-week' + (r.weeks === adWeeks ? ' on' : '') +
-        '" onclick="pickWeeks(' + r.weeks + ')">' +
-        '<b>$' + r.price.toLocaleString() + '</b><span>' + escapeHtml(r.label || (r.weeks + ' weeks')) + '</span>' +
-        (saving > 0 ? '<em>save ' + saving + '%</em>' : '<em>&nbsp;</em>') + '</button>';
-    }).join('') + '</div>' +
+      'Yours alone for the month — no rotation, no one else sharing it. ' +
+      'One length, one price: it is sold by the month and by nothing else.</p>' +
+    '<div class="bk-weeks">' +
+      '<div class="bk-week on">' +
+      '<b>$' + adPay.toLocaleString() + '</b><span>' + escapeHtml(picked.label || 'a month') + '</span>' +
+      (adOff > 0 ? '<em>' + adOff + '% off, was $' + picked.price.toLocaleString() + '</em>' : '<em>&nbsp;</em>') +
+      '</div></div>' +
+    (adOff === 0 && d.holderDiscountPct
+      ? '<p class="bk-hint">Hold a Moon Ranger and ' + d.holderDiscountPct +
+        '% comes off this too — connect to see your price.</p>'
+      : '') +
     '<p class="bk-hint">Runs from <strong>' + escapeHtml(starts) + '</strong>.</p>' +
     '<div class="bk-field"><label for="ad-name">Your name or project</label><input id="ad-name"></div>' +
     '<div class="bk-field"><label for="ad-contact">How do I reach you?</label>' +
@@ -5884,11 +5906,10 @@ function renderRateCard() {
   const d = bkData;
   const adCard = '<div class="bk-ad">' +
     '<div class="bk-top"><div class="bk-name">Advertising space</div>' +
-    '<div class="bk-price">$300<span style="font-size:0.7rem"> /week</span></div></div>' +
+    '<div class="bk-price">$500<span style="font-size:0.7rem"> /month</span></div></div>' +
     '<div class="bk-meta">Top of every tab · one advertiser at a time</div>' +
-    '<div class="bk-blurb">Your banner at the top of solquicks.com — by the week, by the month, ' +
-    'or the whole year. Nobody else shares the spot, and the longer the run the less it costs ' +
-    'per week, down to $215 on three months or more.</div>' +
+    '<div class="bk-blurb">Your banner at the top of solquicks.com, for a month. Nobody else ' +
+    'shares the spot. One price, one length — and 30% off it if you hold a Moon Ranger.</div>' +
     '<button class="bk-go" onclick="startAdBooking()">Book the space</button></div>';
 
   const lookup = '<div class="bk-lookup">' +

@@ -526,97 +526,102 @@ section('ad slot — holding a run');
 {
   const env = freshEnv();
   eq('with nothing booked, the next run starts in a day', (await adRates(env)).nextFree - clock, DAY);
-  // Derived, not picked: "3" was the example of an unoffered length until
-  // three weeks went on sale, at which point the test booked a run and the
-  // next assertion failed for a reason that had nothing to do with it.
+  // Derived, not picked: the only length on sale is a month, so whatever the
+  // shortest unoffered length happens to be is refused. Left derived so this
+  // keeps working if the length on sale ever changes again.
   const offered = new Set((await adRates(env)).rates.map((r) => r.weeks));
   let unoffered = 1;
   while (offered.has(unoffered)) unoffered++;
   eq('an unoffered length is refused', (await adHold(env, unoffered)).status, 400);
-  eq('a hold with no contact is refused', (await call(env, 'POST', '/api/banner/hold', { body: { weeks: 1, name: 'x' } })).status, 400);
+  eq('a hold with no contact is refused', (await call(env, 'POST', '/api/banner/hold', { body: { weeks: 4, name: 'x' } })).status, 400);
 
-  // The long runs are the point of the new pricing, so check the curve holds
-  // and that a year can actually be booked rather than merely listed.
+  // One length, one price. The ladder of weeks and the volume discount that
+  // fell to a floor are gone: the slot is sold by the month and by nothing
+  // else, so there is no curve left to check and nothing to compare against.
   const rates = (await adRates(env)).rates;
-  eq('seven lengths are offered', rates.length, 7);
-  eq('and they are labelled in weeks, months and a year',
-    rates.map((r) => r.label).join(', '),
-    '1 week, 2 weeks, 3 weeks, 1 month, 3 months, 6 months, 1 year');
-  const perWeek = rates.map((r) => Math.round(r.price / r.weeks));
-  ok('the per-week price never rises with length', perWeek.every((p, i) => i === 0 || p <= perWeek[i - 1]), perWeek.join(','));
-  // The floor exists because there is one slot on the site: a long booking is
-  // every other advertiser turned away for that period, at today's price.
-  const floor = perWeek[perWeek.length - 1];
-  eq('and flattens rather than falling forever', perWeek.slice(-3).join(','),
-    [floor, floor, floor].join(','));
-  ok('at a floor below the weekly rate but not far below it',
-    floor < perWeek[0] && floor > perWeek[0] * 0.6, perWeek.join(','));
+  eq('one length is offered', rates.length, 1);
+  eq('and it is a month', rates[0].label, '1 month');
+  eq('at $500', rates[0].price, 500);
+  eq('charged as four weeks', rates[0].weeks, 4);
 
-  const a = await adHold(env, 1);
-  eq('a one-week run is held', a.status, 200);
+  const a = await adHold(env, 4);
+  eq('a month is held', a.status, 200);
   ok('reference looks like AD- and ten characters', /^AD-[A-HJKMNP-Z2-9]{10}$/.test(a.body.ref), a.body.ref);
   eq('it starts in a day', a.body.startsAt - clock, DAY);
-  eq('and lasts a week', a.body.endsAt - a.body.startsAt, WEEK);
-  // An advertising hold reports totalUsd rather than a quote — it has no rush
-  // window and no holder discount, so there is nothing to quote around.
+  eq('and lasts four weeks', a.body.endsAt - a.body.startsAt, 4 * WEEK);
+  // An advertising hold reports totalUsd rather than a quote: there is no rush
+  // window on the slot, so the holder discount is the only thing that moves it.
+  eq('a non-holder pays the card price', a.body.totalUsd, 500);
   eq('for the quoted amount in USDC', a.body.usdc, a.body.totalUsd * 1e6);
   eq('held for 20 minutes by the server\'s clock', a.body.holdUntil - a.body.serverNow, 20 * MIN);
 
   eq('the next run now starts when that one ends', (await adRates(env)).nextFree, a.body.endsAt);
-  const b = await adHold(env, 2);
+  const b = await adHold(env, 4);
   eq('a second advertiser is queued straight after', b.body.startsAt, a.body.endsAt);
-  eq('for the two-week rate in USDC', b.body.usdc, b.body.totalUsd * 1e6);
-  ok('which is less per week than one week alone', b.body.totalUsd / 2 < a.body.totalUsd,
-    b.body.totalUsd + ' for two vs ' + a.body.totalUsd + ' for one');
+  eq('and pays the same month price as the first', b.body.totalUsd, a.body.totalUsd);
+}
+
+section('ad slot — a Moon Ranger holder gets their 30% off the slot too');
+{
+  // The site has always promised holders "30% off Book The Fox — every
+  // service, and the advertising space". The slot used to charge the card
+  // price flat, so a holder was quoted full price and paid it. Now the ladder
+  // is gone this is the only reduction left, so it has to actually apply.
+  const env = freshEnv();
+  const holderPrice = Math.round(500 * (1 - HOLDER_DISCOUNT_PCT / 100) * 100) / 100;
+
+  const h = await adHold(env, 4, { token: signIn(env, wallet(900), { holder: true }) });
+  eq('a holder is quoted the discounted month', h.body.totalUsd, holderPrice);
+  eq('the card price is still shown beside it', h.body.baseUsd, 500);
+  eq('and the discount is named rather than left to be worked out', h.body.discountPct, HOLDER_DISCOUNT_PCT);
+  eq('they are asked for the discounted amount in USDC', h.body.usdc, Math.round(holderPrice * 1e6));
+  eq('and that is what is owed on the booking, not the card price', adRow(env, h.body.ref).total_usd, holderPrice);
+
+  const p = await adHold(env, 4, { token: signIn(env, wallet(901)) });
+  eq('a non-holder still pays the card price', p.body.totalUsd, 500);
+  eq('with no discount claimed', p.body.discountPct, 0);
 }
 
 section('ad slot — an abandoned hold gives its run back');
 {
   const env = freshEnv();
   const a = await adHold(env, 4);
-  eq('a four-week hold pushes the next run out four weeks', (await adRates(env)).nextFree, a.body.endsAt);
+  eq('a month-long hold pushes the next run out four weeks', (await adRates(env)).nextFree, a.body.endsAt);
 
   advance(21 * MIN);
   await adRates(env); // any request sweeps
   eq('after 20 minutes unpaid it expires', adRow(env, a.body.ref).status, 'expired');
   eq('and the next run is back to starting in a day', (await adRates(env)).nextFree - clock, DAY);
-  const b = await adHold(env, 1);
+  const b = await adHold(env, 4);
   eq('so the next advertiser is not pushed back a month', b.body.startsAt - clock, DAY);
 }
 
-section('ad slot — new advertisers fill the gap an abandoned hold leaves');
+section('ad slot — the gap an abandoned hold leaves is just too short to refill');
 {
   const env = freshEnv();
   const a = await adHold(env, 4, { name: 'Abandons' });
-  const b = await adHold(env, 1, { name: 'Queued' });
-  eq('an advertiser queues behind a four-week hold', b.body.startsAt, a.body.endsAt);
+  const b = await adHold(env, 4, { name: 'Queued' });
+  eq('an advertiser queues behind a month-long hold', b.body.startsAt, a.body.endsAt);
   pay({ from: wallet(78), usdc: b.body.usdc, reference: b.body.reference });
   eq('and pays, so their run is theirs', (await call(env, 'GET', '/api/banner/watch?ref=' + b.body.ref)).body.status, 'paid');
 
   advance(21 * MIN);
   await adRates(env);
-  eq('the four-week hold is abandoned and expires', adRow(env, a.body.ref).status, 'expired');
+  eq('the abandoned hold expires', adRow(env, a.body.ref).status, 'expired');
 
-  const soon = clock + DAY;
+  // Every run is the same length now, so the hole an abandoned one leaves is
+  // always a little too short for the next: this gap is 21 minutes short of the
+  // four weeks a month needs, because the advertiser is booking that much later.
+  // Shorter runs used to slot into it; nothing does any more, and the slot
+  // simply stands empty for that stretch rather than selling a month that would
+  // run over the top of a booking somebody has already paid for.
   const rates = await adRates(env);
-  const startFor = (w) => rates.rates.find((r) => r.weeks === w).startsAt;
-  eq('a one-week run is now offered from tomorrow, inside the gap', startFor(1), soon);
-  eq('so is a two-week run', startFor(2), soon);
-  // the gap is 21 minutes short of four weeks, because this advertiser is booking 21 minutes later
-  eq('a four-week run does not fit the gap, so it goes after the queued one', startFor(4), b.body.endsAt);
-  eq('the headline date is the one-week date', rates.nextFree, soon);
-
-  const c = await adHold(env, 1, { name: 'Fills first' });
-  eq('the next one-week advertiser starts tomorrow, not after the queue', c.body.startsAt, soon);
-  const d = await adHold(env, 2, { name: 'Fills second' });
-  eq('a two-week advertiser takes the rest of the gap straight after', d.body.startsAt, c.body.endsAt);
-  const e = await adHold(env, 1, { name: 'Too late for the gap' });
-  eq('what is left is under a week, so the next one queues at the end', e.body.startsAt, b.body.endsAt);
+  eq('so the next month on offer is after the paid run, not inside the gap', rates.nextFree, b.body.endsAt);
+  const c = await adHold(env, 4, { name: 'Queues at the end' });
+  eq('and that is where the next advertiser lands', c.body.startsAt, b.body.endsAt);
 
   eq('the advertiser already queued keeps the dates they were given', adRow(env, b.body.ref).starts_at, b.body.startsAt);
   eq('no two runs overlap', runsOverlap(liveRuns(env)), false);
-  const empty = liveRuns(env).reduce((gapMs, r, i, all) => gapMs + (i ? Math.max(0, r.starts_at - all[i - 1].ends_at) : 0), 0);
-  ok('the banner is left empty for less than a week in total', empty < WEEK, (empty / DAY).toFixed(2) + ' days');
 }
 
 section('ad slot — paying by connected wallet');
@@ -624,7 +629,7 @@ section('ad slot — paying by connected wallet');
   const env = freshEnv();
   const buyer = wallet(70);
   const tok = signIn(env, buyer);
-  const a = await adHold(env, 1, { token: tok });
+  const a = await adHold(env, 4, { token: tok });
   const confirm = (signature, ref = a.body.ref) => call(env, 'POST', '/api/banner/confirm', { token: tok, body: { ref, signature } });
   const creative = (ref, t = tok) => call(env, 'POST', '/api/banner/creative', {
     token: t, body: { ref, sponsor: 'Sponsor', headline: 'Headline', url: 'https://example.com' } });
@@ -643,7 +648,7 @@ section('ad slot — paying by connected wallet');
   eq('confirming twice is harmless', (await confirm(good)).body.alreadyPaid, true);
   eq('payment recorded once', payments(env), 1);
 
-  const b = await adHold(env, 1, { token: tok });
+  const b = await adHold(env, 4, { token: tok });
   eq('the same payment cannot buy a second run', (await confirm(good, b.body.ref)).status, 402);
 
   const cr = await creative(a.body.ref);
@@ -660,7 +665,7 @@ section('ad slot — paying by connected wallet');
 section('ad slot — paying by QR');
 {
   const env = freshEnv();
-  const a = await adHold(env, 2);
+  const a = await adHold(env, 4);
   const watch = () => call(env, 'GET', '/api/banner/watch?ref=' + a.body.ref);
   eq('before paying it is waiting', (await watch()).body.status, 'waiting');
   // A dollar short, on purpose. Replacing the figure with "what the hold asks
@@ -682,7 +687,7 @@ section('ad slot — paying by QR');
 section('ad slot — money nobody was watching for');
 {
   const env = freshEnv();
-  const a = await adHold(env, 1);
+  const a = await adHold(env, 4);
   advance(1 * MIN);
   pay({ from: wallet(74), usdc: a.body.usdc, reference: a.body.reference });
   advance(20 * MIN); // tab closed
@@ -701,10 +706,10 @@ section('ad slot — money nobody was watching for');
 section('ad slot — late payment after the run was taken');
 {
   const env = freshEnv({ ADMIN_TOKEN: 'admin-test' });
-  const a = await adHold(env, 1);
+  const a = await adHold(env, 4);
   advance(21 * MIN);
   await adRates(env);
-  const b = await adHold(env, 1, { name: 'Second Sponsor' });
+  const b = await adHold(env, 4, { name: 'Second Sponsor' });
   ok('once expired, an overlapping run is offered to the next advertiser',
     b.body.startsAt < a.body.endsAt && a.body.startsAt < b.body.endsAt);
 
@@ -723,7 +728,7 @@ section('ad slot — late payment after the run was taken');
   // and by wallet, when the run is still free
   const buyer = wallet(76);
   const tok = signIn(env, buyer);
-  const c = await adHold(env, 1, { token: tok });
+  const c = await adHold(env, 4, { token: tok });
   advance(21 * MIN);
   await adRates(env);
   const cc = await call(env, 'POST', '/api/banner/confirm', { token: tok, body: { ref: c.body.ref, signature: pay({ from: buyer, usdc: c.body.usdc, reference: c.body.reference }) } });
@@ -734,13 +739,15 @@ section('ad slot — late payment after the run was taken');
 section('ad slot — advertisers arriving at the same moment');
 {
   const env = freshEnv();
-  const two = await Promise.all([adHold(env, 1, { name: 'A' }), adHold(env, 1, { name: 'B' })]);
+  const two = await Promise.all([adHold(env, 4, { name: 'A' }), adHold(env, 4, { name: 'B' })]);
   eq('two at once are both placed', two.map((r) => r.status).join(), '200,200');
   ok('on different runs', two[0].body.startsAt !== two[1].body.startsAt,
     two.map((r) => new Date(r.body.startsAt).toISOString()).join(' and '));
   eq('that do not overlap', runsOverlap(liveRuns(env)), false);
 
-  const five = await Promise.all([1, 2, 4, 1, 2].map((w, i) => adHold(env, w, { name: 'P' + i })));
+  // Five at once, all the same length now that a month is the only one sold:
+  // the point is still that concurrent holds never land on the same run.
+  const five = await Promise.all([0, 1, 2, 3, 4].map((_, i) => adHold(env, 4, { name: 'P' + i })));
   const placed = five.filter((r) => r.status === 200);
   ok('several at once: at least one is placed, and the rest are placed or told to retry',
     placed.length >= 1 && five.every((r) => r.status === 200 || r.status === 409), five.map((r) => r.status).join());
@@ -753,7 +760,7 @@ section('ad slot — the page and the wallet noticing one payment at once');
   const env = freshEnv();
   const buyer = wallet(77);
   const tok = signIn(env, buyer);
-  const a = await adHold(env, 1, { token: tok });
+  const a = await adHold(env, 4, { token: tok });
   const sig = pay({ from: buyer, usdc: a.body.usdc, reference: a.body.reference });
   const door = env.DB.pauseBefore(/^UPDATE banner_bookings SET status = 'paid'/);
   const confirming = call(env, 'POST', '/api/banner/confirm', { token: tok, body: { ref: a.body.ref, signature: sig } });
@@ -893,7 +900,7 @@ section('after paying — the details I actually need');
   eq('but not the brief', stranger.body.details, null);
   ok('nor the name or the signature', !('name' in stranger.body.booking) && !('signature' in stranger.body.booking));
 
-  const ad = await adHold(env, 1);
+  const ad = await adHold(env, 4);
   const adLook = await call(env, 'GET', '/api/booking/lookup?ref=' + ad.body.ref);
   eq('lookup finds an ad run too', adLook.body.kind, 'banner');
   eq('and says whether the artwork has arrived', adLook.body.banner.hasCreative, false);
@@ -947,7 +954,7 @@ section('the consulting hour');
 section('ad slot — approval is of the exact artwork reviewed (security fix 2026-10-29)');
 {
   const env = freshEnv({ ADMIN_TOKEN: 'admin-test' });
-  const a = await adHold(env, 1);
+  const a = await adHold(env, 4);
   await call(env, 'POST', '/api/banner/confirm', { token: a.token, body: { ref: a.body.ref, signature: pay({ from: a.who, usdc: a.body.usdc, reference: a.body.reference }) } });
   const send = (headline) => call(env, 'POST', '/api/banner/creative', {
     token: a.token, body: { ref: a.body.ref, sponsor: 'Sponsor', headline, url: 'https://example.com' } });
@@ -968,8 +975,8 @@ section('ad slot — approval is of the exact artwork reviewed (security fix 202
   eq('once approved, the artwork is locked', late.status, 409);
   eq('and the live headline is the approved one', adRow(env, a.body.ref).headline, 'Swapped');
   eq('approving without the admin token is refused', (await call(env, 'POST', '/api/admin/banner/approve', { body: { ref: a.body.ref, approved: true } })).status, 401);
-  eq('once paid, the same wallet can hold its next run', (await adHold(env, 1, { token: a.token })).status, 200);
-  eq('but not two unpaid at once', (await adHold(env, 1, { token: a.token })).status, 409);
+  eq('once paid, the same wallet can hold its next run', (await adHold(env, 4, { token: a.token })).status, 200);
+  eq('but not two unpaid at once', (await adHold(env, 4, { token: a.token })).status, 409);
 }
 
 section('the calendar self-test is admin only (security fix 2026-10-29)');

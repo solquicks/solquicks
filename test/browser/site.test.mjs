@@ -467,14 +467,15 @@ function workerAnswer(p, url, body) {
   }
   if (p === '/api/banner/rates') return {
     rates: [
-      { weeks: 1, price: 250, label: '1 week', startsAt: Date.now() + 86400000 },
-      { weeks: 52, price: 9360, label: '1 year', startsAt: Date.now() + 86400000 }
+      { weeks: 4, price: 500, label: '1 month', startsAt: Date.now() + 86400000 }
     ],
-    nextFree: Date.now() + 86400000, taken: false, payTo: TREASURY, rules: 'Reviewed before it runs.'
+    nextFree: Date.now() + 86400000, taken: false, payTo: TREASURY, rules: 'Reviewed before it runs.',
+    holderDiscountPct: 30, holder: false, discountPct: 0
   };
   if (p === '/api/banner/hold') return {
-    ref: 'AD-1', reference: 'REFAD', weeks: 1, startsAt: Date.now() + 86400000,
-    endsAt: Date.now() + 8 * 86400000, totalUsd: 250, usdc: 250000000, usdcMint: USDC,
+    ref: 'AD-1', reference: 'REFAD', weeks: 4, startsAt: Date.now() + 86400000,
+    endsAt: Date.now() + 29 * 86400000, totalUsd: 500, baseUsd: 500, discountPct: 0,
+    usdc: 500000000, usdcMint: USDC,
     payTo: TREASURY, holdUntil: Date.now() + 20 * 60000, serverNow: Date.now()
   };
   if (p === '/api/cart/checkout') {
@@ -1280,11 +1281,14 @@ try {
     await page.evaluate(() => switchTab('book'));
     await page.waitForSelector('.bk-ad', { timeout: 15000 });
     const ad = (await page.textContent('.bk-ad')).replace(/\s+/g, ' ');
-    ok('the advertising price is one you can actually pay today', /\$300/.test(ad), ad);
-    ok('and the cheaper rate is explained rather than advertised as the price',
-      /down to \$215 on three months or more/.test(ad), ad);
-    ok('with the headline being the dearer of the two, not the cheaper',
-      ad.indexOf('$300') < ad.indexOf('$215'), ad);
+    // One price now, which is the simplest way to keep that true: there is no
+    // better rate further down the card to be disappointed by.
+    ok('the advertising price is one you can actually pay today', /\$500/.test(ad), ad);
+    ok('and it is quoted by the month, the only length sold', /\$500 \/month/.test(ad), ad);
+    ok('with no weekly ladder or volume floor left to misread',
+      !/per week|\$215|\$300/.test(ad), ad);
+    ok('and the one reduction there is gets named rather than hidden',
+      /Moon Ranger/.test(ad), ad);
 
     await page.evaluate(() => switchTab('book'));
     await page.waitForSelector('.bk-card', { timeout: 15000 });
@@ -1646,7 +1650,8 @@ try {
     await page.click('#ad-add');
     await page.waitForFunction(() => document.querySelectorAll('#bk-cart .bk-cart-line').length === 2, null, { timeout: 10000 });
     ok('a service and an ad sit in the basket together', true);
-    ok('and it adds up', /\$450/.test(await page.textContent('#bk-cart')), await page.textContent('#bk-cart'));
+    // $200 for the session plus $500 for the month of advertising.
+    ok('and it adds up', /\$700/.test(await page.textContent('#bk-cart')), await page.textContent('#bk-cart'));
 
     // a reload must not lose reservations that are already held on the server
     await page.reload({ waitUntil: 'domcontentloaded' });

@@ -35,6 +35,15 @@
       "logo": "/img/referrals/sanctum.jpg"
     },
     {
+      "name": "Lulo",
+      "tag": "Yield",
+      "url": "https://app.lulo.fi/ref?code=MILO3U",
+      "what": "DeFi yield on Solana, in their words \u201cwithout the price risk\u201d: the deposit earns a return rather than riding a token\u2019s price.",
+      "youGet": "A return on stablecoins you already hold, without taking on the price swings of another token.",
+      "cta": "Start earning",
+      "logo": "/img/referrals/lulo.jpg"
+    },
+    {
       "name": "Titan",
       "tag": "Swap",
       "url": "https://titan.exchange/solquicks",

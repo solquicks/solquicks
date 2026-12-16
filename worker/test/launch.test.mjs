@@ -316,7 +316,7 @@ section('a creator site takes its own money');
     env._db.prepare('SELECT site_slug FROM bookings WHERE ref = ?').get(held.body.ref).site_slug, 'ripple');
 
   const ad = await call(env, 'POST', '/api/banner/hold',
-    { body: Object.assign({ weeks: 1, site: 'ripple' }, guest) });
+    { body: Object.assign({ weeks: 4, site: 'ripple' }, guest) });
   eq('so does an ad on their site', ad.body.payTo, CREATOR);
 
   // A site nobody has launched cannot take money at all, rather than
