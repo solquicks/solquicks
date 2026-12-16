@@ -53,6 +53,57 @@ const LEADERBOARD_PERIODS = { all: 0, weekly: 7 * DAY_MS, daily: DAY_MS };
 const LEADERBOARD_DEFAULT_LIMIT = 100;
 const LEADERBOARD_MAX_LIMIT = 100;
 
+// ── Shop ────────────────────────────────────────────────────────────────────
+// What each skin costs, decided here (the game's own list is
+// src/cosmetics/CosmeticsSystem.js in moon-rangers-fps). Free and holder-only
+// skins are not sold. Only the approved balance can be spent: points still in
+// review are not the player's yet.
+export const SHOP_ITEMS = {
+  rf_carbon: 500, rf_solarflare: 1200, rf_voidwalker: 2500,
+  sn_arctic: 500, sn_darkmatter: 1200, sn_sunshot: 2500,
+  cqb_inferno: 500, cqb_bloodmoon: 1200, cqb_acid: 2500,
+  tk_storm: 500, tk_volcano: 1200, tk_suneater: 2500,
+  hl_lifeglow: 500, hl_rosegold: 1200, hl_aurora: 2500
+};
+
+// ── Ranked ──────────────────────────────────────────────────────────────────
+// Elo. A team's strength is the average rating of its real players; a side
+// with none (bots only) counts as RANKED_START and moves ratings half as much.
+// Leaving a ranked match early is a loss.
+export const RANKED_START = 1000;
+const RANKED_K = 32;
+const RANKED_TIERS = [[1700, 'Moon'], [1500, 'Diamond'], [1300, 'Platinum'], [1100, 'Gold'], [900, 'Silver'], [0, 'Bronze']];
+export function rankedTier(rating) {
+  for (const [min, name] of RANKED_TIERS) if (rating >= min) return name;
+  return 'Bronze';
+}
+export function eloDelta(mine, theirs, score, k) {
+  const expected = 1 / (1 + Math.pow(10, (theirs - mine) / 400));
+  return Math.round(k * (score - expected));
+}
+
+// ── Game tickets ────────────────────────────────────────────────────────────
+// A signed-in player asks for a ticket and hands it to the game server, which
+// checks it with the secret it already shares with this worker. The ticket
+// names the wallet and expires; the player's site session never leaves the
+// browser, so the game server can identify a player but act for no one.
+const TICKET_TTL_MS = 10 * 60 * 1000;
+const TICKET_DOMAIN = 'moon-rangers-ticket.v1.';
+function b64url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function hmacSha256(secret, text) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
+}
+export async function makeTicket(secret, wallet, now) {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({ w: wallet, exp: now + TICKET_TTL_MS })));
+  return payload + '.' + b64url(await hmacSha256(secret, TICKET_DOMAIN + payload));
+}
+
 // ── Period keys ─────────────────────────────────────────────────────────────
 
 export function dayKey(ts) {
@@ -189,6 +240,62 @@ export async function handleGameRequest(path, request, env, h) {
     return json({ period, limit, rows });
   }
 
+  // GET /api/game/ranked/leaderboard — public, top 50 ranked players
+  if (path === '/api/game/ranked/leaderboard' && request.method === 'GET') {
+    const rows = ((await env.DB.prepare(
+      'SELECT wallet, rating, wins, losses, matches FROM game_ranked WHERE matches > 0 ORDER BY rating DESC, wallet ASC LIMIT 50'
+    ).all()).results) || [];
+    return json({ rows: rows.map(function (r) { return Object.assign({}, r, { tier: rankedTier(r.rating) }); }) });
+  }
+
+  // POST /api/game/ranked/result — game server only. Same idempotency as
+  // match/end: each (match, wallet) counts once, so a replay changes nothing.
+  if (path === '/api/game/ranked/result' && request.method === 'POST') {
+    if (!serverAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
+    const body = await request.json().catch(function () { return {}; });
+    const matchId = cleanId(body.match_id);
+    if (!matchId) return json({ error: 'match_id required' }, 400);
+    const winner = String(body.winning_team || '').trim().slice(0, 32);
+    const seen = {};
+    const players = (Array.isArray(body.players) ? body.players.slice(0, MAX_PLAYERS_PER_MATCH) : [])
+      .map(function (p) {
+        return { wallet: String((p && p.wallet) || '').trim(), team: String((p && p.team) || '').trim().slice(0, 32), forfeit: !!(p && p.forfeit) };
+      })
+      .filter(function (p) {
+        if (!h.isWallet(p.wallet) || !p.team || seen[p.wallet]) return false;
+        seen[p.wallet] = true;
+        return true;
+      });
+    const now = Date.now();
+    const rating = {};
+    for (const p of players) {
+      const row = await env.DB.prepare('SELECT rating FROM game_ranked WHERE wallet = ?').bind(p.wallet).first();
+      rating[p.wallet] = row ? row.rating : RANKED_START;
+    }
+    const avg = function (list) {
+      return list.length ? list.reduce(function (a, p) { return a + rating[p.wallet]; }, 0) / list.length : null;
+    };
+    const results = [];
+    for (const p of players) {
+      const mine = avg(players.filter(function (q) { return q.team === p.team; }));
+      const theirs = avg(players.filter(function (q) { return q.team !== p.team; }));
+      const score = p.forfeit ? 0 : winner === 'draw' ? 0.5 : (winner && p.team === winner ? 1 : 0);
+      const delta = eloDelta(mine, theirs === null ? RANKED_START : theirs, score, theirs === null ? RANKED_K / 2 : RANKED_K);
+      const after = Math.max(0, rating[p.wallet] + delta);
+      const ins = await env.DB.prepare(
+        'INSERT OR IGNORE INTO game_ranked_results (match_id, wallet, team, won, delta, rating_after, at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).bind(matchId, p.wallet, p.team, score === 1 ? 1 : 0, after - rating[p.wallet], after, now).run();
+      if (!ins.meta || ins.meta.changes !== 1) continue;
+      await env.DB.prepare(
+        'INSERT INTO game_ranked (wallet, rating, wins, losses, matches, updated_at) VALUES (?, ?, ?, ?, 1, ?) ' +
+        'ON CONFLICT(wallet) DO UPDATE SET rating = excluded.rating, wins = wins + excluded.wins, ' +
+        'losses = losses + excluded.losses, matches = matches + 1, updated_at = excluded.updated_at'
+      ).bind(p.wallet, after, score === 1 ? 1 : 0, score === 0 ? 1 : 0, now).run();
+      results.push({ wallet: p.wallet, team: p.team, delta: after - rating[p.wallet], rating: after, tier: rankedTier(after) });
+    }
+    return json({ match_id: matchId, results });
+  }
+
   // POST /api/game/match/start — game server only
   if (path === '/api/game/match/start' && request.method === 'POST') {
     if (!serverAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
@@ -261,7 +368,8 @@ export async function handleGameRequest(path, request, env, h) {
 
   // ── everything below is a player acting on their own account ──
   const PLAYER_ROUTES = ['/api/game/points', '/api/game/challenge-complete', '/api/game/share-reward',
-    '/api/game/pending', '/api/game/pending/claim'];
+    '/api/game/pending', '/api/game/pending/claim', '/api/game/ticket', '/api/game/ranked/me',
+    '/api/game/shop/owned', '/api/game/shop/purchase'];
   if (PLAYER_ROUTES.indexOf(path) < 0) return null;
 
   const wallet = await h.getSession(request, env);
@@ -341,6 +449,54 @@ export async function handleGameRequest(path, request, env, h) {
       ok: true, pending: true, challenge_id: challenge.id, period,
       points_awarded: challenge.fp, total: await pointsOf(env, wallet)
     });
+  }
+
+  // POST /api/game/ticket — a short-lived pass naming this wallet, for the game server
+  if (path === '/api/game/ticket' && request.method === 'POST') {
+    if (!env.SERVER_TO_WORKER_SECRET) return json({ error: 'online play is not set up' }, 503);
+    const now = Date.now();
+    return json({ ticket: await makeTicket(env.SERVER_TO_WORKER_SECRET, wallet, now), expires: now + TICKET_TTL_MS });
+  }
+
+  // GET /api/game/ranked/me — this wallet's rating and tier
+  if (path === '/api/game/ranked/me' && request.method === 'GET') {
+    const r = await env.DB.prepare('SELECT rating, wins, losses, matches FROM game_ranked WHERE wallet = ?').bind(wallet).first();
+    const row = r || { rating: RANKED_START, wins: 0, losses: 0, matches: 0 };
+    return json(Object.assign({ wallet }, row, { tier: rankedTier(row.rating) }));
+  }
+
+  // GET /api/game/shop/owned — the skins this wallet has bought, and its balance
+  if (path === '/api/game/shop/owned' && request.method === 'GET') {
+    const rows = ((await env.DB.prepare('SELECT item_id FROM game_shop_owned WHERE wallet = ? ORDER BY bought_at').bind(wallet).all()).results) || [];
+    return json({ items: rows.map(function (r) { return r.item_id; }), points: await pointsOf(env, wallet) });
+  }
+
+  // POST /api/game/shop/purchase { item_id } — price from SHOP_ITEMS, never the request
+  if (path === '/api/game/shop/purchase' && request.method === 'POST') {
+    const body = await request.json().catch(function () { return {}; });
+    const id = typeof body.item_id === 'string' ? body.item_id : '';
+    const price = Object.prototype.hasOwnProperty.call(SHOP_ITEMS, id) ? SHOP_ITEMS[id] : 0;
+    if (!price) return json({ error: 'unknown item' }, 400);
+    const owned = await env.DB.prepare('SELECT 1 AS o FROM game_shop_owned WHERE wallet = ? AND item_id = ?').bind(wallet, id).first();
+    if (owned) return json({ error: 'already_owned', item_id: id }, 409);
+    await h.ensurePlayer(env, wallet);
+    const now = Date.now();
+    // Take the points only if they are there, in one statement, so two
+    // purchases at once can't both spend the same balance.
+    const took = await env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ? AND points >= ?')
+      .bind(price, now, wallet, price).run();
+    if (!took.meta || took.meta.changes !== 1) {
+      return json({ error: 'not_enough_points', price, points: await pointsOf(env, wallet) }, 402);
+    }
+    const ins = await env.DB.prepare('INSERT OR IGNORE INTO game_shop_owned (wallet, item_id, price, bought_at) VALUES (?, ?, ?, ?)')
+      .bind(wallet, id, price, now).run();
+    if (!ins.meta || ins.meta.changes !== 1) {
+      // Bought in a parallel request a moment ago: give this charge back.
+      await env.DB.prepare('UPDATE players SET points = points + ?, updated_at = ? WHERE wallet = ?').bind(price, now, wallet).run();
+      return json({ error: 'already_owned', item_id: id }, 409);
+    }
+    await env.DB.prepare('INSERT INTO events (wallet, type, points, ts) VALUES (?, ?, ?, ?)').bind(wallet, 'game_shop', -price, now).run();
+    return json({ ok: true, item_id: id, price, points: await pointsOf(env, wallet) });
   }
 
   return null;

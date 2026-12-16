@@ -217,6 +217,12 @@ jobs:
         working-directory: worker
         run: node test/game.test.mjs
 
+      # Skin shop (server prices, approved balance only, no double spend),
+      # ranked ratings (server secret, once per match) and game tickets.
+      - name: Game shop and ranked
+        working-directory: worker
+        run: node test/game-shop-ranked.test.mjs
+
       # Runs the shipped verifyInvoice against nine payment shapes: exact,
       # overpaid and short USDC, SOL, wrong wallet, nothing received, not yet on
       # chain, and a replayed signature. No network, no dependencies.
