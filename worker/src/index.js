@@ -559,9 +559,9 @@ const RATE_RULES = [
   { match: ['/api/invite/bind', '/api/invite/claim'], name: 'invitewrite', by: 'wallet', limit: 10, windowMs: 60000 },
   { match: ['/api/banner/hold', '/api/banner/confirm', '/api/banner/creative'], name: 'adwrite', by: 'ip', limit: 12, windowMs: 60000 },
   { match: ['/api/leaderboard', '/api/banner/stats'], name: 'read', by: 'ip', limit: 60, windowMs: 60000 },
-  { match: ['/api/game/leaderboard'], name: 'gameboard', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/game/leaderboard', '/api/game/ranked/leaderboard'], name: 'gameboard', by: 'ip', limit: 60, windowMs: 60000 },
   // Each claim is once per period anyway; this only stops anyone hammering it.
-  { match: ['/api/game/points', '/api/game/challenge-complete', '/api/game/share-reward'], name: 'gameplayer', by: 'wallet', limit: 30, windowMs: 60000 },
+  { match: ['/api/game/points', '/api/game/challenge-complete', '/api/game/share-reward', '/api/game/ticket', '/api/game/ranked/me', '/api/game/shop/owned', '/api/game/shop/purchase'], name: 'gameplayer', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/banner/event'], name: 'event', by: 'ip', limit: 40, windowMs: 60000 },
   // One view and one click per address per slot per ten minutes count; the
   // rest are answered but not recorded, so a script cannot inflate the stats.
@@ -4795,7 +4795,7 @@ export default {
           path === '/api/collectible' || path === '/api/collectible/claim' ||
           path === '/api/nonce' || path === '/api/session' ||
           path === '/api/banner/event' || path === '/api/banner/stats' ||
-          path === '/api/game/leaderboard') {
+          path === '/api/game/leaderboard' || path === '/api/game/ranked/leaderboard') {
         if (await rateLimited(request, env, path, null)) return tooMany(request, env);
       }
 
