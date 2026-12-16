@@ -21,7 +21,7 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
 | Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
-| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; Seeker page built (`/stake-admin.html`), try it on the Seeker on devnet |
+| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; admin page built (`/stake-admin.html`), try it with the admin browser wallet on devnet |
 
 Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
 holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
@@ -37,7 +37,7 @@ holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
 | Config PDA | `52ukTqHvoPb6CBGgJSgGTpy8BBUrBBCNDsXaQR3K3nSM` (bump 254) |
 | Collection | `5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz` |
 | Treasury | `uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc` (solquicks.skr) |
-| Admin | the Seeker — set by whoever signs `initialize` |
+| Admin | a dedicated browser-wallet account on the laptop (decided 2026-12-16) — set by whoever signs `initialize` |
 | Stake fee | 0.01 SOL per Ranger (10,000,000 lamports) |
 
 Program keypair: `program/target/deploy/moon_stake-keypair.json`. **Back this up
@@ -132,13 +132,17 @@ authority and devnet config admin. Back it up with the program keypair.
       `unstake` still returned NFT 0; `emergency_return`, signed by the admin
       alone, sent NFT 1 back to its depositor; `set_paused false` reopened it.
       The copy was then closed and its SOL reclaimed.
-      The admin here was a CLI key. For the Seeker, `/stake-admin.html` (PR #73)
-      signs both from the wallet app's browser; it passed the same steps on
-      devnet with a test wallet. **Before launch, open it on the Seeker with
-      `?devnet=1`** and check the wallet connects and gets its signing prompt.
+      The admin here was a CLI key. `/stake-admin.html` (PR #73) signs both
+      from a browser wallet; it passed the same steps on devnet with a test
+      wallet. **Before launch, open it in the laptop browser with `?devnet=1`**
+      and check the admin wallet connects and gets its signing prompt.
 - [ ] Program keypair backed up somewhere that is not this laptop.
 - [ ] Deployer funded with ~1.8 SOL.
-- [ ] Seeker funded with ~0.05 SOL for the init transaction.
+- [ ] **Admin wallet created**: a new account in the laptop's browser wallet
+      (Solflare or Backpack), used for nothing else. Not the deployer key, not
+      your everyday wallet. Write its address here and back up its recovery
+      phrase offline.
+- [ ] Admin wallet funded with ~0.05 SOL for the init transaction.
 
 **Upgrade authority goes to the Squads multisig** once initialisation is
 verified (end of Phase 2). Whoever holds it can replace the whole program, so
@@ -152,10 +156,15 @@ one stolen key must not be enough:
 - *Discard it* — immutable, unpatchable. Do not do this before the program has
   held real Rangers for a while.
 
-The config **admin** stays on the Seeker. Its powers are limited: pause, fees,
-treasury, and `emergency_return`, which can only send an NFT back to the
-wallet that deposited it. The worst a stolen admin key can do is redirect
-future fees with `set_treasury`, which is visible on chain and reversible.
+The config **admin** is a dedicated browser-wallet account on the laptop
+(decided 2026-12-16: these steps are done from a laptop, not the phone). Its
+powers are limited: pause, fees, treasury, and `emergency_return`, which can
+only send an NFT back to the wallet that deposited it. It can never take a
+Ranger. **Accepted risk:** the key lives in the browser, so malware on the
+laptop could pause staking or redirect future fees with `set_treasury`. Both
+are visible on chain; watch for them, and if it happens, `set_admin` to a fresh
+account (the new one must sign too) and `set_treasury` back. A hardware wallet
+behind the same extension removes this risk if it is ever wanted.
 
 ---
 
@@ -188,26 +197,27 @@ it. Resume with the same command; don't start over.
 > initialise, anyone watching mainnet could call it first and install themselves
 > as admin. Nothing can be stolen during that window — no Ranger can be staked
 > until the config exists — but a front-run would mean redeploying under a new
-> ID or patching via the upgrade authority. Have the init page already open on
-> the Seeker before you run the deploy command, and don't take a break between
+> ID or patching via the upgrade authority. Have the init page already open in
+> the laptop browser, admin wallet connected, before you run the deploy command, and don't take a break between
 > the two phases.
 
 ---
 
-## Phase 2 — initialise, from the Seeker
+## Phase 2 — initialise, from the admin browser wallet
 
-`initialize` is what makes the signing wallet the permanent admin, so it must be
-signed by the Seeker, not by a laptop key. That rules out a CLI script — hence
-a browser page.
+`initialize` is what makes the signing wallet the admin, so it must be signed
+by the dedicated admin account, not the deployer's CLI key. That rules out a
+CLI script — hence a browser page.
 
 1. `stake-init.html` is kept off the public site by `.vercelignore` (security
    fix 2026-10-29, L10). Remove that line, deploy, and put it back (and deploy
    again) as soon as step 6 is done.
-2. Open **https://solquicks.com/stake-init.html** on the Seeker, inside the
-   wallet app's browser. It must be that domain — the RPC proxy's CORS
+2. Open **https://solquicks.com/stake-init.html** in the laptop browser that
+   has the admin wallet. It must be that domain — the RPC proxy's CORS
    allowlist contains only `https://solquicks.com`, so the page will fail to
    reach the chain from anywhere else, localhost included.
-3. Connect the Seeker. **The wallet you connect becomes admin.**
+3. Connect the admin account (check the extension shows it, not your everyday
+   account). **The wallet you connect becomes admin.**
 4. Run the pre-flight checks. They confirm the program is deployed, the config
    does not already exist, and the wallet has SOL.
 5. Confirm the three fields against the table at the top of this file.
@@ -336,9 +346,9 @@ Do this the same day, before announcing staking.
 | Simulation fails on init | Nothing was sent. Read the logs the page prints. |
 | Config initialised with a wrong treasury or fee | `set_treasury` / `set_fee`, signed by the admin. |
 | Config initialised with the wrong admin | Only that admin can call `set_admin`. If it's a key you hold, hand it over. If not, the config is stranded and the program needs a new one — which means an upgrade. |
-| Someone front-ran `initialize` | `solana account <config PDA>` will show an admin that isn't yours. Nothing is at risk; no NFT can be staked yet. Use the upgrade authority to patch, or redeploy under a fresh program ID. Do **not** announce staking until `config.admin` reads as the Seeker. |
+| Someone front-ran `initialize` | `solana account <config PDA>` will show an admin that isn't yours. Nothing is at risk; no NFT can be staked yet. Use the upgrade authority to patch, or redeploy under a fresh program ID. Do **not** announce staking until `config.admin` reads as the admin wallet's address. |
 | A Ranger is stuck in a vault | `emergency_return`, admin only, and it can only return the NFT to the recorded depositor. |
-| Staking needs to stop right now | `set_paused true`, signed by the admin (the Seeker). `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. Also pause money on the site (see `docs/incident-response.md`) so the staking fee route stops too. |
+| Staking needs to stop right now | `set_paused true`, signed by the admin (the browser wallet), from `/stake-admin.html`. `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. Also pause money on the site (see `docs/incident-response.md`) so the staking fee route stops too. |
 | A bug needs a program fix | Build verifiably, write a buffer, hand it to the vault, upgrade through Squads (Phase 2). Re-run Phase 5 afterwards, or the Explorer shows the program as unverified. |
 | A multisig signer's key is lost or stolen | Rotate them out with a Squads config proposal using the remaining signers. Do not upgrade anything until it is done. |
 
