@@ -44,6 +44,10 @@ const GAP_KEEP_MS = 14 * 86400000;
 const GAP_BASELINE_MS = 7 * 86400000;
 // Fewer samples than this and "is that normal?" has no honest answer.
 const GAP_MIN_SAMPLES = 20;
+// Working out the usual gaps reads the whole table, and D1 bills by rows read.
+// A week's average barely moves in six hours, so the answer is kept that long.
+const GAP_BASELINE_KEEP_MS = 6 * 3600000;
+const GAP_BASELINE_KEY = 'stock-baselines';
 // A stock price older than this is not compared with anything.
 const STOCK_STALE_MS = 10 * 60000;
 
@@ -103,6 +107,9 @@ export async function recordStockGaps(d, env) {
 /// What each stock's gap usually is, from readings taken while the market was
 /// open. A z-score needs a spread, so a stock whose gap never moves has none.
 async function gapBaselines(env, now) {
+  const kept = await env.DB.prepare('SELECT body, fetched_at FROM market_cache WHERE k = ?')
+    .bind(GAP_BASELINE_KEY).first();
+  if (kept && now - kept.fetched_at < GAP_BASELINE_KEEP_MS) return JSON.parse(kept.body);
   const res = await env.DB.prepare(
     'SELECT mint, COUNT(*) AS n, AVG(gap_bps) AS mean, AVG(gap_bps * gap_bps) AS sq ' +
     'FROM stock_gaps WHERE ts >= ? AND market_open = 1 GROUP BY mint'
@@ -112,6 +119,10 @@ async function gapBaselines(env, now) {
     const sd = Math.sqrt(Math.max(0, r.sq - r.mean * r.mean));
     out[r.mint] = { n: r.n, mean: r.mean, sd: sd };
   }
+  await env.DB.prepare(
+    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
+  ).bind(GAP_BASELINE_KEY, JSON.stringify(out), now).run();
   return out;
 }
 

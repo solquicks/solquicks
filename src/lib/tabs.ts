@@ -21,7 +21,13 @@ export interface TabDef {
   /** In the bar itself rather than the menu (Swap, Store, Book earn the money). */
   quick?: boolean;
   /** Bar label when it differs from the name ("Book The Fox" → "Book" + long part). */
-  quickLabel?: { short: string; long?: string };
+  /**
+   * The bar label when it differs from the name. `long` is dropped on a narrow
+   * screen, `pre` is dropped the same way but sits in front — which is what a
+   * name needs when the word worth keeping is the last one ("Token Swap" has
+   * to fall back to "Swap", never to "Token").
+   */
+  quickLabel?: { pre?: string; short: string; long?: string };
   /** Reachable by its #hash only, never listed in the menu (the admin pages). */
   hidden?: boolean;
   /** A "coming soon" page generated from lead/what/partners. */
@@ -30,16 +36,20 @@ export interface TabDef {
 
 export const TABS: TabDef[] = [
   { tab: 'links', name: 'Contact', note: 'Links, socials, and how to reach me', icon: '⌂' },
-  { tab: 'swap', name: 'Swap', quick: true, quickLabel: { short: 'Swap' } },
-  { tab: 'store', name: 'Store', quick: true, quickLabel: { short: 'Store' } },
+  { tab: 'swap', name: 'Token Swap', quick: true, quickLabel: { pre: 'Token ', short: 'Swap' } },
+  { tab: 'store', name: 'Merch', quick: true, quickLabel: { short: 'Merch' } },
   { tab: 'book', name: 'Book The Fox', quick: true, quickLabel: { short: 'Book', long: ' The Fox' } },
-  { tab: 'cleanup', name: 'Cleanup', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup' },
+  // The cleanup half of Wallet Manager. Hidden because the menu lists the pair
+  // once, under `portfolio`; #cleanup still opens it, on the cleanup side.
+  { tab: 'cleanup', name: 'Wallet Manager', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup', hidden: true },
   { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆' },
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
   { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
-  { tab: 'portfolio', name: 'Portfolio', note: 'Holdings, today’s move, and a tax CSV', icon: '◔' },
-  { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓' },
+  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔' },
+  // Runs by itself inside the swap now, against the token you are about to
+  // receive. Kept at #check for looking up a token you are not buying.
+  { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
   { tab: 'revenue', name: 'Revenue', hidden: true },
   {
     tab: 'mine', name: 'Mine Bitcoin', icon: '₿', note: 'Deposit USDC, earn Bitcoin',
@@ -95,9 +105,9 @@ export function tabDef(tab: string): TabDef | undefined {
 
 /** Bar labels on a creator's site (the old TAB_NAMES). */
 const TAB_NAMES: Partial<Record<TabId, string>> = {
-  swap: 'Swap', store: 'Store', book: 'Book', cleanup: 'Cleanup', gacha: 'Gacha',
+  swap: 'Token Swap', store: 'Merch', book: 'Book', cleanup: 'Wallet Manager', gacha: 'Gacha',
   wishlist: 'Wishlist', defi: 'Savings', referrals: 'Referrals', mine: 'Mine Bitcoin',
-  travel: 'Travel', games: 'Games', portfolio: 'Portfolio', check: 'Token Check',
+  travel: 'Travel', games: 'Games', portfolio: 'Wallet Manager', check: 'Token Check',
 };
 export function tabName(tab: string): string {
   return TAB_NAMES[tab as TabId] || tab;

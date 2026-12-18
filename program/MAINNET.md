@@ -16,12 +16,12 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 
 | Gate | STRIDE | Status |
 |---|---|---|
-| Independent review of the program (Tony at minimum, a paid audit if staked value grows) | P2.1 / P2.3 | open |
-| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done in code (2026-12-14); check the built `.so` before deploying |
-| Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
+| Independent review of the program (a paid audit if staked value grows) | P2.1 / P2.3 | **waived by the owner 2026-12-18, not done**; launch does not wait for it |
+| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done (2026-12-14); seen in the verifiable `.so` 2026-12-18 |
+| Verifiable build that matches the deployed bytes | S4.2 | build proven repeatable 2026-12-18; rebuild from the launch commit, then Phase 5 |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
 | Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
-| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; Seeker page built (`/stake-admin.html`), try it on the Seeker on devnet |
+| Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; admin page built (`/stake-admin.html`), try it with the admin browser wallet on devnet |
 
 Re-checked on chain 2026-12-13: the program is **not** on mainnet; the deployer
 holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
@@ -37,7 +37,7 @@ holds 0 SOL; the treasury holds 0.0196 SOL; both devnet programs
 | Config PDA | `52ukTqHvoPb6CBGgJSgGTpy8BBUrBBCNDsXaQR3K3nSM` (bump 254) |
 | Collection | `5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz` |
 | Treasury | `uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc` (solquicks.skr) |
-| Admin | the Seeker — set by whoever signs `initialize` |
+| Admin | a dedicated browser-wallet account on the laptop (decided 2026-12-16) — set by whoever signs `initialize` |
 | Stake fee | 0.01 SOL per Ranger (10,000,000 lamports) |
 
 Program keypair: `program/target/deploy/moon_stake-keypair.json`. **Back this up
@@ -48,13 +48,17 @@ lose it after and nothing breaks, because upgrade authority is a separate key.
 
 | | |
 |---|---|
-| Program rent, exact size | **1.6643 SOL** (262,632-byte binary) |
-| Program rent, 2× upgrade headroom | 3.3276 SOL |
-| Config account rent | 0.0016 SOL |
-| Deployer needs | **~1.8 SOL** (exact size) or ~3.5 SOL (headroom) |
+| Program rent, exact size | **0.6221 SOL** (241,424-byte binary) |
+| Program rent, 2× upgrade headroom | about 1.24 SOL |
+| Config account rent | under 0.002 SOL |
+| Deployer needs | **~0.8 SOL** (exact size, with room for fees) or ~1.4 SOL (headroom) |
+
+Mainnet rent has come down since the first version of this table. Read on chain
+2026-12-18; check again on the day with `solana rent 241469 -u mainnet-beta`
+(the binary plus 45 bytes of header).
 
 Recommend exact size. A future upgrade that grows the binary can extend the
-buffer then; paying 1.66 SOL now to avoid a maybe-later step isn't worth it.
+buffer then; paying double now to avoid a maybe-later step isn't worth it.
 
 Current balances (checked 2026-09-09): deployer
 `Fwj6BE9ea7cexku9vhAwDwhhMsHN4bzzhnT2baKRayDk` has **0 SOL**; Seeker has
@@ -68,8 +72,9 @@ authority and devnet config admin. Back it up with the program keypair.
 
 ## Phase 0 — before anything touches mainnet
 
-- [ ] **Tony has reviewed** `program/REVIEW.md`. This is the last point where a
-      finding is cheap.
+- [x] **Independent review waived** by the owner (2026-12-18). Nobody outside
+      this project has reviewed the program. `program/REVIEW.md` is still ready
+      for a reviewer, and a finding is cheapest before real Rangers are staked.
 - [x] **`security_txt!` added to `programs/moon-stake/src/lib.rs`** (2026-12-14,
       `solana-security-txt` 1.1.3, gated on `not(feature = "no-entrypoint")`).
       It points at pages, not inline addresses, so contacts can change without
@@ -85,21 +90,29 @@ authority and devnet config admin. Back it up with the program keypair.
           source_code: "https://github.com/solquicks/solquicks/tree/main/program"
       }
       ```
-      Still to do: check the exact `.so` you will deploy with
+      Present in the 2026-12-18 verifiable build. If you rebuild, check the
+      exact `.so` you will deploy with
       `query-security-txt target/deploy/moon_stake.so` (or
       `strings target/deploy/moon_stake.so | grep -A14 "BEGIN SECURITY.TXT"`).
-- [ ] **Docker and `solana-verify` installed** (neither is, as of 2026-12-13),
-      and a verifiable build succeeds from a clean checkout of the commit you
-      will deploy:
+- [x] **Docker and `solana-verify` installed, build repeatable** (2026-12-18).
+      `solana-verify` 0.6.1, with Colima as the Docker engine. Two separate
+      checkouts gave identical bytes (241,424), executable hash
+      `694fa61b6d3908cab10dacdf219d529861aadaed021a70e879540db18ab0fd50`, and
+      the moon-stake tests pass against that file. The toolchain image is
+      pinned by `[workspace.metadata.cli]` in `Cargo.toml`.
+- [ ] **Rebuild from a clean checkout of the commit you will deploy.** The hash
+      above only holds while the program, its dependencies and that pin are
+      unchanged:
       ```bash
-      cargo install solana-verify
+      colima start --vm-type vz --vz-rosetta --cpu 6 --memory 10   # Docker engine
       cd program
       solana-verify build --library-name moon_stake --arch v3
       solana-verify get-executable-hash target/deploy/moon_stake.so   # write this down
       ```
       Build it twice; the hashes must match. **Deploy this binary, not a plain
       `cargo-build-sbf` one**, or the verification in Phase 5 fails.
-- [ ] `cargo test --package moon-stake` — 28 passing (38 across the workspace).
+- [x] `cargo test --package moon-stake` — 27 passing (36 across the workspace),
+      2026-12-18.
 - [x] **Redeploy devnet first** (done 2026-12-15, slot 533422345; the deployed
       bytes match the local `--arch v3` build). Deploy with Solana CLI **4.x**:
       CLI 3.1.10 refuses v3 binaries ("sbpf_version … not enabled"). The public
@@ -132,13 +145,17 @@ authority and devnet config admin. Back it up with the program keypair.
       `unstake` still returned NFT 0; `emergency_return`, signed by the admin
       alone, sent NFT 1 back to its depositor; `set_paused false` reopened it.
       The copy was then closed and its SOL reclaimed.
-      The admin here was a CLI key. For the Seeker, `/stake-admin.html` (PR #73)
-      signs both from the wallet app's browser; it passed the same steps on
-      devnet with a test wallet. **Before launch, open it on the Seeker with
-      `?devnet=1`** and check the wallet connects and gets its signing prompt.
+      The admin here was a CLI key. `/stake-admin.html` (PR #73) signs both
+      from a browser wallet; it passed the same steps on devnet with a test
+      wallet. **Before launch, open it in the laptop browser with `?devnet=1`**
+      and check the admin wallet connects and gets its signing prompt.
 - [ ] Program keypair backed up somewhere that is not this laptop.
-- [ ] Deployer funded with ~1.8 SOL.
-- [ ] Seeker funded with ~0.05 SOL for the init transaction.
+- [ ] Deployer funded with ~0.8 SOL.
+- [ ] **Admin wallet created**: a new account in the laptop's browser wallet
+      (Solflare or Backpack), used for nothing else. Not the deployer key, not
+      your everyday wallet. Write its address here and back up its recovery
+      phrase offline.
+- [ ] Admin wallet funded with ~0.05 SOL for the init transaction.
 
 **Upgrade authority goes to the Squads multisig** once initialisation is
 verified (end of Phase 2). Whoever holds it can replace the whole program, so
@@ -152,19 +169,26 @@ one stolen key must not be enough:
 - *Discard it* — immutable, unpatchable. Do not do this before the program has
   held real Rangers for a while.
 
-The config **admin** stays on the Seeker. Its powers are limited: pause, fees,
-treasury, and `emergency_return`, which can only send an NFT back to the
-wallet that deposited it. The worst a stolen admin key can do is redirect
-future fees with `set_treasury`, which is visible on chain and reversible.
+The config **admin** is a dedicated browser-wallet account on the laptop
+(decided 2026-12-16: these steps are done from a laptop, not the phone). Its
+powers are limited: pause, fees, treasury, and `emergency_return`, which can
+only send an NFT back to the wallet that deposited it. It can never take a
+Ranger. **Accepted risk:** the key lives in the browser, so malware on the
+laptop could pause staking or redirect future fees with `set_treasury`. Both
+are visible on chain; watch for them, and if it happens, `set_admin` to a fresh
+account (the new one must sign too) and `set_treasury` back. A hardware wallet
+behind the same extension removes this risk if it is ever wanted.
 
 ---
 
 ## Phase 1 — deploy
 
+Use Solana CLI **4.x** (`solana --version`); 3.1.10 refuses v3 binaries.
+
 ```bash
 cd program
 solana config set --url mainnet-beta
-solana balance                       # expect ~1.8 SOL
+solana balance                       # expect ~0.8 SOL
 solana-verify build --library-name moon_stake --arch v3   # sBPFv3; see REVIEW.md
 # check it: llvm-readelf -h target/deploy/moon_stake.so must show Flags: 0x3
 solana-verify get-executable-hash target/deploy/moon_stake.so  # must match Phase 0
@@ -179,7 +203,7 @@ solana program show DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5
 ```
 
 Expect the program ID, an upgrade authority you recognise, and a data length of
-262,632. If the deploy dies partway it leaves a buffer account holding your SOL
+241,424 (the 2026-12-18 build). If the deploy dies partway it leaves a buffer account holding your SOL
 — `solana program show --buffers` and `solana program close <buffer>` reclaims
 it. Resume with the same command; don't start over.
 
@@ -188,26 +212,27 @@ it. Resume with the same command; don't start over.
 > initialise, anyone watching mainnet could call it first and install themselves
 > as admin. Nothing can be stolen during that window — no Ranger can be staked
 > until the config exists — but a front-run would mean redeploying under a new
-> ID or patching via the upgrade authority. Have the init page already open on
-> the Seeker before you run the deploy command, and don't take a break between
+> ID or patching via the upgrade authority. Have the init page already open in
+> the laptop browser, admin wallet connected, before you run the deploy command, and don't take a break between
 > the two phases.
 
 ---
 
-## Phase 2 — initialise, from the Seeker
+## Phase 2 — initialise, from the admin browser wallet
 
-`initialize` is what makes the signing wallet the permanent admin, so it must be
-signed by the Seeker, not by a laptop key. That rules out a CLI script — hence
-a browser page.
+`initialize` is what makes the signing wallet the admin, so it must be signed
+by the dedicated admin account, not the deployer's CLI key. That rules out a
+CLI script — hence a browser page.
 
 1. `stake-init.html` is kept off the public site by `.vercelignore` (security
    fix 2026-10-29, L10). Remove that line, deploy, and put it back (and deploy
    again) as soon as step 6 is done.
-2. Open **https://solquicks.com/stake-init.html** on the Seeker, inside the
-   wallet app's browser. It must be that domain — the RPC proxy's CORS
+2. Open **https://solquicks.com/stake-init.html** in the laptop browser that
+   has the admin wallet. It must be that domain — the RPC proxy's CORS
    allowlist contains only `https://solquicks.com`, so the page will fail to
    reach the chain from anywhere else, localhost included.
-3. Connect the Seeker. **The wallet you connect becomes admin.**
+3. Connect the admin account (check the extension shows it, not your everyday
+   account). **The wallet you connect becomes admin.**
 4. Run the pre-flight checks. They confirm the program is deployed, the config
    does not already exist, and the wallet has SOL.
 5. Confirm the three fields against the table at the top of this file.
@@ -304,11 +329,12 @@ Do this the same day, before announcing staking.
    ```bash
    solana-verify verify-from-repo -um \
      --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
-     --mount-path program --library-name moon_stake \
+     --mount-path program --library-name moon_stake --arch v3 \
      https://github.com/solquicks/solquicks --commit-hash <DEPLOYED_COMMIT>
    solana-verify export-pda-tx https://github.com/solquicks/solquicks \
      --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
      --uploader <SQUADS_VAULT> --mount-path program --library-name moon_stake \
+     --arch v3 --commit-hash <DEPLOYED_COMMIT> \
      --encoding base58 --compute-unit-price 0
    ```
    Import it in the Squads transaction builder. **Before approving, check the
@@ -336,9 +362,9 @@ Do this the same day, before announcing staking.
 | Simulation fails on init | Nothing was sent. Read the logs the page prints. |
 | Config initialised with a wrong treasury or fee | `set_treasury` / `set_fee`, signed by the admin. |
 | Config initialised with the wrong admin | Only that admin can call `set_admin`. If it's a key you hold, hand it over. If not, the config is stranded and the program needs a new one — which means an upgrade. |
-| Someone front-ran `initialize` | `solana account <config PDA>` will show an admin that isn't yours. Nothing is at risk; no NFT can be staked yet. Use the upgrade authority to patch, or redeploy under a fresh program ID. Do **not** announce staking until `config.admin` reads as the Seeker. |
+| Someone front-ran `initialize` | `solana account <config PDA>` will show an admin that isn't yours. Nothing is at risk; no NFT can be staked yet. Use the upgrade authority to patch, or redeploy under a fresh program ID. Do **not** announce staking until `config.admin` reads as the admin wallet's address. |
 | A Ranger is stuck in a vault | `emergency_return`, admin only, and it can only return the NFT to the recorded depositor. |
-| Staking needs to stop right now | `set_paused true`, signed by the admin (the Seeker). `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. Also pause money on the site (see `docs/incident-response.md`) so the staking fee route stops too. |
+| Staking needs to stop right now | `set_paused true`, signed by the admin (the browser wallet), from `/stake-admin.html`. `unstake` deliberately ignores the paused flag, so pausing can never trap anyone's NFT. Also pause money on the site (see `docs/incident-response.md`) so the staking fee route stops too. |
 | A bug needs a program fix | Build verifiably, write a buffer, hand it to the vault, upgrade through Squads (Phase 2). Re-run Phase 5 afterwards, or the Explorer shows the program as unverified. |
 | A multisig signer's key is lost or stolen | Rotate them out with a Squads config proposal using the remaining signers. Do not upgrade anything until it is done. |
 

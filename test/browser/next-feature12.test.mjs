@@ -15,7 +15,7 @@ const env = await start();
 const NOW = Date.now();
 const DAY = 86400000;
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-const USDC_PLUS = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
+const USDC_PLUS = 'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT';
 const BLOCKHASH = 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N';
 
 // Stands in for what Reflect builds: any v0 transaction the wallet pays for.

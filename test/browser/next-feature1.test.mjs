@@ -98,6 +98,11 @@ try {
     ok('not opened in a new tab', theirs[1].target === '' && theirs[1].rel === '', theirs[1]);
     ok('my name is nowhere on their contact page', !/solquicks/i.test(await page.textContent('#panel-links')));
     ok('my contact buttons are hidden', !(await page.locator('#site-contact').isVisible()));
+    eq('the cleanup they picked is in their menu', await page.locator('.nav-item[data-tab="cleanup"]').count(), 1);
+    await page.goto(base + '/c/ripple#cleanup');
+    await page.reload();
+    await page.waitForSelector('#panel-cleanup.active');
+    eq('with no switch to a portfolio they do not have', await page.locator('.wm-switch').count(), 0);
     eq('no page errors', errors.join(' | '), '');
     await page.close();
   }

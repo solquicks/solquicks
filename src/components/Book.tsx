@@ -568,7 +568,7 @@ export default function Book({
   onIncomingTaken?: () => void;
   onSwitch?: (tab: string) => void;
 }) {
-  useSiteState();
+  const { session } = useSiteState();
   const [types, setTypes] = useState<Any>(null);
   const [typesFailed, setTypesFailed] = useState(false);
   const [packs, setPacks] = useState<Any>(null);
@@ -927,7 +927,7 @@ export default function Book({
     let data: Any;
     try {
       await siteKnown();
-      const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'));
+      const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authInit());
       data = await res.json();
     } catch {
       setScreen({
@@ -939,6 +939,29 @@ export default function Book({
     setAd({ data, weeks: data.rates[0].weeks });
     setScreen({ k: 'ad' });
   };
+
+  // The holder price depends on who is asking, so signing in (or out) with the
+  // rates already on screen asks again rather than leaving the old price up.
+  const adOpen = screen?.k === 'ad';
+  const adToken = useRef(session.token);
+  useEffect(() => {
+    if (adToken.current === session.token) return;
+    adToken.current = session.token;
+    if (!adOpen) return;
+    let live = true;
+    void (async () => {
+      try {
+        const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authInit());
+        const data = await res.json();
+        if (live && res.ok && data.rates) setAd({ data, weeks: data.rates[0].weeks });
+      } catch {
+        /* the price on screen stays, and the hold quotes the real one */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [session.token, adOpen]);
 
   const submitAd = async (toBasket: boolean) => {
     setMsg(NO_MSG);
@@ -1028,13 +1051,13 @@ export default function Book({
           <div className="bk-top">
             <div className="bk-name">Advertising space</div>
             <div className="bk-price">
-              $300<span style={{ fontSize: '0.7rem' }}> /week</span>
+              $500<span style={{ fontSize: '0.7rem' }}> /month</span>
             </div>
           </div>
           <div className="bk-meta">Top of every tab · one advertiser at a time</div>
           <div className="bk-blurb">
-            Your banner at the top of solquicks.com — by the week, by the month, or the whole year. Nobody else shares the spot, and the longer the run the less
-            it costs per week, down to $215 on three months or more.
+            Your banner at the top of solquicks.com, for a month. Nobody else shares the spot. One price, one length — and 30% off it if you hold a Moon
+            Ranger.
           </div>
           <button className="bk-go" onClick={startAd}>
             Book the space
@@ -1672,8 +1695,12 @@ export default function Book({
 
       case 'ad': {
         const d = ad!.data;
-        const base = d.rates[0].price;
-        const picked = d.rates.find((r: Any) => r.weeks === ad!.weeks);
+        const picked = d.rates.find((r: Any) => r.weeks === ad!.weeks) || d.rates[0];
+        // One length, one price. The holder discount is the only thing that
+        // moves it, and the server has already decided whether this wallet gets
+        // it, so the page shows what it is told rather than working it out.
+        const off = Number(d.discountPct || 0);
+        const youPay = Math.round(picked.price * (1 - off / 100) * 100) / 100;
         const starts = day((picked && picked.startsAt) || d.nextFree, {
           day: 'numeric',
           month: 'long',
@@ -1684,21 +1711,21 @@ export default function Book({
             <div className="bk-step">Advertising space · top of every tab</div>
             {d.taken ? <p className="bk-hint">The slot is running someone else&apos;s campaign right now. Yours would start when theirs ends.</p> : null}
             <p className="bk-blurb">
-              A 3:1 banner above the fold, on every tab of the site. Yours alone for the whole run — no rotation, no one else sharing it. Book it by the week,
-              by the month, or take the year: the longer the run, the less it costs per week, down to a floor at three months.
+              A 3:1 banner above the fold, on every tab of the site. Yours alone for the month — no rotation, no one else sharing it.
+              One length, one price: it is sold by the month and by nothing else.
             </p>
             <div className="bk-weeks">
-              {d.rates.map((r: Any) => {
-                const saving = Math.round((1 - r.price / r.weeks / base) * 100);
-                return (
-                  <button key={r.weeks} className={'bk-week' + (r.weeks === ad!.weeks ? ' on' : '')} onClick={() => setAd({ data: d, weeks: r.weeks })}>
-                    <b>${r.price.toLocaleString()}</b>
-                    <span>{r.label || r.weeks + ' weeks'}</span>
-                    {saving > 0 ? <em>save {saving}%</em> : <em>{' '}</em>}
-                  </button>
-                );
-              })}
+              <div className="bk-week on">
+                <b>${youPay.toLocaleString()}</b>
+                <span>{picked.label || 'a month'}</span>
+                {off > 0 ? <em>{off}% off, was ${picked.price.toLocaleString()}</em> : <em>{'\u00a0'}</em>}
+              </div>
             </div>
+            {off === 0 && d.holderDiscountPct ? (
+              <p className="bk-hint">
+                Hold a Moon Ranger and {d.holderDiscountPct}% comes off this too{session.token ? '.' : ' — connect to see your price.'}
+              </p>
+            ) : null}
             <p className="bk-hint">
               Runs from <strong>{starts}</strong>.
             </p>

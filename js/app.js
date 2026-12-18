@@ -591,7 +591,7 @@ function siteKnown() {
 }
 
 const TAB_NAMES = {
-  swap: 'Swap', store: 'Store', book: 'Book', cleanup: 'Cleanup',
+  swap: 'Token Swap', store: 'Merch', book: 'Book', cleanup: 'Wallet Manager',
   gacha: 'Gacha', wishlist: 'Wishlist', defi: 'Savings', referrals: 'Referrals',
   mine: 'Mine Bitcoin', travel: 'Travel', games: 'Games'
 };
@@ -1859,7 +1859,15 @@ const usdcText = (units) => (units / Math.pow(10, USDC_DECIMALS))
 // transaction they built and confirmed on chain: an SPL mint, 6 decimals,
 // same as USDC. Held here rather than fetched because a mint address does
 // not change, and a wrong one would show somebody the wrong balance.
-const USDC_PLUS_MINT = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
+// Reflect has issued USDC+ under more than one mint. A deposit made today
+// mints USdC6kZ8…; earlier ones produced USDCSzr4…. Both are real positions in
+// the same protocol, so reading a single mint showed somebody half of what
+// they hold — a deposit appeared to do nothing, because the new tokens landed
+// under a mint this page was not looking at.
+const USDC_PLUS_MINTS = [
+  'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT',
+  'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'
+];
 // What a deposit and the signature cost in SOL, with room to spare. Below
 // this a transaction will not land, and finding that out after signing is
 // the worst place to find it out.
@@ -1874,33 +1882,81 @@ async function loadDefiBalances() {
   if (!bal) return;
   if (!Wallet.pubkey) {
     defi.usdc = null; defi.held = null; defi.sol = null;
+    defi.redeemable = null; defi.plus = null;
     bal.textContent = '';
     pos.hidden = true;
     paintDefiButton();
     return;
   }
-  try {
-    const [usdc, held, sol] = await Promise.all([
-      tokenBalance(Wallet.pubkey, USDC_MINT),
-      tokenBalance(Wallet.pubkey, USDC_PLUS_MINT),
-      tokenBalance(Wallet.pubkey, SOL_MINT)
-    ]);
-    defi.usdc = usdc; defi.held = held; defi.sol = sol;
-  } catch (e) {
-    // A balance that could not be read is not a balance of zero. Showing
-    // zero would tell somebody they have nothing when they may have plenty.
-    defi.usdc = null; defi.held = null; defi.sol = null;
-  }
+  // Read the three independently. Promise.all threw all three away when any
+  // one of them failed, so a single throttled RPC call emptied a position that
+  // was perfectly fine. A balance that could not be read is not a balance of
+  // zero either — showing zero would tell somebody they have nothing when they
+  // may have plenty — so each one keeps the figure it already had.
+  const settled = await Promise.allSettled([
+    tokenBalance(Wallet.pubkey, USDC_MINT),
+    tokenBalance(Wallet.pubkey, SOL_MINT)
+  ].concat(USDC_PLUS_MINTS.map(function (m) { return tokenBalance(Wallet.pubkey, m); })));
+  const at = function (i) { return settled[i].status === 'fulfilled' ? settled[i].value : null; };
+  // Each mint keeps its own last figure: counting a failed read as zero made
+  // the total fall, which the settle loop reads as a deposit landing.
+  defi.plus = USDC_PLUS_MINTS.map(function (_, i) {
+    const v = at(2 + i);
+    return v !== null ? v : (defi.plus ? defi.plus[i] : null);
+  });
+  defi.usdc = at(0) !== null ? at(0) : defi.usdc;
+  defi.sol = at(1) !== null ? at(1) : defi.sol;
+  const read = defi.plus.filter(function (v) { return v !== null; });
+  // What the position is worth, against what this page can take out: Reflect's
+  // burn is asked for a stablecoin index, not a mint, and redeems the current
+  // one, so an older-mint balance is real but not redeemable by this route.
+  defi.held = read.length ? read.reduce(function (a, v) { return a + v; }, 0) : null;
+  defi.redeemable = defi.plus[0];
   paintDefiBalance();
   paintDefiPosition();
+  paintDefiLegacyNote();
   paintDefiButton();
   loadDefiHistory();
+}
+
+// Sending a transaction returns as soon as the RPC accepts it, which is well
+// before it is confirmed and the new balance exists to be read. Reading once at
+// that moment always reads the old balance, so a deposit left the figure
+// unchanged until the tab was reopened. Keep asking until it moves, then stop.
+async function settleDefiBalances(before) {
+  for (let i = 0; i < 12; i++) {
+    await new Promise(function (r) { setTimeout(r, i === 0 ? 1200 : 2500); });
+    if (!Wallet.pubkey) return;
+    await loadDefiBalances();
+    // Only a figure we actually read counts as the deposit landing: a failed
+    // read leaves null, and null !== before, so any-difference-means-settled
+    // stopped the wait on the first hiccup and left the old total on screen.
+    if (defi.held !== null && defi.held !== before) return;
+  }
+}
+
+// Saying nothing here would cap the withdrawal silently and leave somebody
+// certain the rest had vanished.
+function paintDefiLegacyNote() {
+  const el = document.getElementById('df-legacy-note');
+  if (!el) return;
+  const stuck = defi.held !== null && defi.redeemable !== null ? defi.held - defi.redeemable : 0;
+  if (!(stuck > 0.000001)) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = defiTwo(stuck) + ' USDC+ of your ' + defiTwo(defi.held) +
+    ' sits under an earlier Reflect mint. It is still yours and still earning, but ' +
+    'withdrawing it has to be done at reflect.money — this page can only take out the ' +
+    defiTwo(defi.redeemable) + ' under the current one.';
+}
+
+function defiTwo(n) {
+  return Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function paintDefiBalance() {
   const bal = document.getElementById('df-bal');
   const chips = document.getElementById('df-chips');
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   const unit = defi.side === 'in' ? 'USDC' : 'USDC+';
   document.getElementById('df-unit').textContent = unit;
   chips.textContent = '';
@@ -2011,7 +2067,7 @@ function paintDefiButton() {
   if (units === null) { go.disabled = true; go.textContent = 'Enter an amount'; return; }
   if (!Wallet.pubkey) { go.disabled = false; go.textContent = 'Connect a wallet'; return; }
 
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) {
     go.disabled = true;
     go.textContent = defi.side === 'in' ? 'More than you have' : 'More than you deposited';
@@ -2099,7 +2155,7 @@ function defiAmountChanged() {
   if (units === null) return;
   // Nothing to quote if they cannot afford it anyway — and the button is
   // already saying so.
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) return;
   defi.timer = setTimeout(function () { quoteDefi(units); }, 350);
 }
@@ -2167,14 +2223,21 @@ async function doDefi() {
     // failed note about it is not a failed deposit.
     recordSaving(defi.side, units, signature).catch(function () { /* the chain is the record */ });
     loadDefiRate();
-    // The balances have just changed, and the position with them.
-    loadDefiBalances();
+    // The balances are about to change, but not yet: the transaction has only
+    // just been accepted, so this waits for it to land rather than reading the
+    // old figure straight back.
+    settleDefiBalances(defi.held);
     return signature;
   } catch (e) {
     note('df-msg', defiTrouble(e), 'bad');
   } finally {
     defi.busy = false;
     go.disabled = false;
+    // Re-enabling the button is not the same as deciding what it should say:
+    // the amount box has just been cleared, so it belongs back at "Enter an
+    // amount", disabled. Reading the balances used to do this on the way past;
+    // now that the read waits for the deposit to land, it has to be done here.
+    paintDefiButton();
   }
 }
 
@@ -3009,6 +3072,10 @@ function signatureOf(value) {
 // nothing that still holds anything is ever selected on the user's behalf.
 var clScan = null;
 var clSelected = {};
+// A Savings deposit is never offered for burning: USDC+ is a fungible token
+// with a balance and usually no listed price, so it looked exactly like a dead
+// airdrop here, and burning it would destroy a real deposit. Withdrawing is
+// what empties it, and that belongs in the Savings tab.
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const CLOSE_PER_TX = 18;
 const BURN_PER_TX = 8;
@@ -3055,7 +3122,7 @@ function clEmptyAccounts() {
 }
 function clHeldAccounts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -3070,12 +3137,12 @@ function clWrappedSol() {
 
 function clNfts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 function clTokens() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -5684,7 +5751,7 @@ async function startAdBooking() {
 
   try {
     await siteKnown();
-    const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'));
+    const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authHeaders());
     adData = await res.json();
   } catch (e) {
     flow.innerHTML = '<div class="bk-flow">Could not load advertising rates just now.</div>';
@@ -5697,9 +5764,11 @@ async function startAdBooking() {
 function renderAdForm() {
   const flow = document.getElementById('bk-flow');
   const d = adData;
-  const base = d.rates[0].price;
-  // a shorter run can fit a gap a longer one cannot, so the date follows the length picked
-  const picked = d.rates.find(function (r) { return r.weeks === adWeeks; });
+  // One length, one price. The holder discount is the only thing that moves it,
+  // and the server has already decided whether this wallet gets it.
+  const picked = d.rates.find(function (r) { return r.weeks === adWeeks; }) || d.rates[0];
+  const adOff = Number(d.discountPct || 0);
+  const adPay = Math.round(picked.price * (1 - adOff / 100) * 100) / 100;
   const starts = new Date((picked && picked.startsAt) || d.nextFree)
     .toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
 
@@ -5709,17 +5778,17 @@ function renderAdForm() {
     (d.taken ? '<p class="bk-hint">The slot is running someone else\'s campaign right now. ' +
       'Yours would start when theirs ends.</p>' : '') +
     '<p class="bk-blurb">A 3:1 banner above the fold, on every tab of the site. ' +
-      'Yours alone for the whole run — no rotation, no one else sharing it. ' +
-      'Book it by the week, by the month, or take the year: the longer the run, ' +
-      'the less it costs per week, down to a floor at three months.</p>' +
-    '<div class="bk-weeks">' + d.rates.map(function (r) {
-      const perWeek = r.price / r.weeks;
-      const saving = Math.round((1 - perWeek / base) * 100);
-      return '<button class="bk-week' + (r.weeks === adWeeks ? ' on' : '') +
-        '" onclick="pickWeeks(' + r.weeks + ')">' +
-        '<b>$' + r.price.toLocaleString() + '</b><span>' + escapeHtml(r.label || (r.weeks + ' weeks')) + '</span>' +
-        (saving > 0 ? '<em>save ' + saving + '%</em>' : '<em>&nbsp;</em>') + '</button>';
-    }).join('') + '</div>' +
+      'Yours alone for the month — no rotation, no one else sharing it. ' +
+      'One length, one price: it is sold by the month and by nothing else.</p>' +
+    '<div class="bk-weeks">' +
+      '<div class="bk-week on">' +
+      '<b>$' + adPay.toLocaleString() + '</b><span>' + escapeHtml(picked.label || 'a month') + '</span>' +
+      (adOff > 0 ? '<em>' + adOff + '% off, was $' + picked.price.toLocaleString() + '</em>' : '<em>&nbsp;</em>') +
+      '</div></div>' +
+    (adOff === 0 && d.holderDiscountPct
+      ? '<p class="bk-hint">Hold a Moon Ranger and ' + d.holderDiscountPct +
+        '% comes off this too' + (FoxPoints.token ? '.' : ' — connect to see your price.') + '</p>'
+      : '') +
     '<p class="bk-hint">Runs from <strong>' + escapeHtml(starts) + '</strong>.</p>' +
     '<div class="bk-field"><label for="ad-name">Your name or project</label><input id="ad-name"></div>' +
     '<div class="bk-field"><label for="ad-contact">How do I reach you?</label>' +
@@ -5884,11 +5953,10 @@ function renderRateCard() {
   const d = bkData;
   const adCard = '<div class="bk-ad">' +
     '<div class="bk-top"><div class="bk-name">Advertising space</div>' +
-    '<div class="bk-price">$300<span style="font-size:0.7rem"> /week</span></div></div>' +
+    '<div class="bk-price">$500<span style="font-size:0.7rem"> /month</span></div></div>' +
     '<div class="bk-meta">Top of every tab · one advertiser at a time</div>' +
-    '<div class="bk-blurb">Your banner at the top of solquicks.com — by the week, by the month, ' +
-    'or the whole year. Nobody else shares the spot, and the longer the run the less it costs ' +
-    'per week, down to $215 on three months or more.</div>' +
+    '<div class="bk-blurb">Your banner at the top of solquicks.com, for a month. Nobody else ' +
+    'shares the spot. One price, one length — and 30% off it if you hold a Moon Ranger.</div>' +
     '<button class="bk-go" onclick="startAdBooking()">Book the space</button></div>';
 
   const lookup = '<div class="bk-lookup">' +

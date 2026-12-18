@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { USDC_PLUS_MINTS } from '@/lib/config';
 import { POINTS_API } from '@/lib/config';
 import { sendBuiltTransaction, tokenBalance, USDC_DECIMALS, USDC_MINT } from '@/lib/send';
 import { getState, useSiteState } from '@/lib/store';
@@ -14,7 +15,6 @@ import YieldCompare from './YieldCompare';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
-const USDC_PLUS_MINT = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const DEFI_SOL_RESERVE = 0.003;
 const ONE = Math.pow(10, USDC_DECIMALS);
@@ -49,10 +49,35 @@ function trouble(e: unknown): string {
 
 interface Bal {
   usdc: number | null;
+  /** Every USDC+ mint added up: what the position is actually worth. */
   held: number | null;
+  /**
+   * What can be taken out through this site. Reflect's burn is asked for a
+   * stablecoin index rather than a mint, and it redeems the current one, so a
+   * balance under the older mint is real but not redeemable by this route.
+   * Offering the combined total as withdrawable would build a transaction
+   * that fails on chain.
+   */
+  redeemable: number | null;
   sol: number | null;
+  /** Per mint, aligned to USDC_PLUS_MINTS; null where the read failed. */
+  plus: (number | null)[];
 }
-const NO_BAL: Bal = { usdc: null, held: null, sol: null };
+const NO_PLUS = USDC_PLUS_MINTS.map(() => null);
+const NO_BAL: Bal = { usdc: null, held: null, redeemable: null, sol: null, plus: NO_PLUS };
+
+// held/redeemable are only ever derived from the per-mint figures, so the two
+// cannot drift apart.
+function withTotals(usdc: number | null, sol: number | null, plus: (number | null)[]): Bal {
+  const read = plus.filter((v): v is number => v !== null);
+  return {
+    usdc,
+    sol,
+    plus,
+    held: read.length ? read.reduce((a, v) => a + v, 0) : null,
+    redeemable: plus[0],
+  };
+}
 
 export default function Savings({ active, onConnect }: { active: boolean; onConnect: () => void }) {
   const { wallet } = useSiteState();
@@ -72,7 +97,10 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
   const amountRef = useRef('');
   const sideRef = useRef<'in' | 'out'>('in');
   const balRef = useRef<Bal>(NO_BAL);
+  const balOwner = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Lets the post-deposit settle loop stop when the tab is closed.
+  const watching = useRef<'on' | 'off'>('off');
 
   const note = (text: string, kind: string) => setMsg({ cls: 'plushie-note' + (kind ? ' ' + kind : ''), text });
 
@@ -172,29 +200,66 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
     }
   }, []);
 
-  const loadBalances = useCallback(async () => {
+  const loadBalances = useCallback(async (withHistory = true) => {
     const pk = getState().wallet.pubkey;
     if (!pk) {
+      balOwner.current = null;
       balRef.current = NO_BAL;
       setBal(NO_BAL);
       setPosition(null);
       return;
     }
-    let next: Bal;
-    try {
-      const [usdc, held, sol] = await Promise.all([tokenBalance(pk, USDC_MINT), tokenBalance(pk, USDC_PLUS_MINT), tokenBalance(pk, SOL_MINT)]);
-      next = { usdc, held, sol };
-    } catch {
-      // A balance that could not be read is not a balance of zero.
-      next = NO_BAL;
-    }
+    // Read the three independently. Promise.all used to throw all three away
+    // when any one of them failed, so a single throttled RPC call emptied a
+    // position that was perfectly fine — and a figure that could not be read
+    // is not a figure of zero, so each one falls back to what it already was.
+    // Figures belong to the wallet they were read for. Falling back to the
+    // last ones after switching wallets would show one person's balance under
+    // another's address.
+    const prev = balOwner.current === pk ? balRef.current : NO_BAL;
+    const got = await Promise.allSettled([
+      tokenBalance(pk, USDC_MINT),
+      tokenBalance(pk, SOL_MINT),
+      ...USDC_PLUS_MINTS.map((m) => tokenBalance(pk, m)),
+    ]);
+    // The wallet may have changed while those were in flight.
+    if (getState().wallet.pubkey !== pk) return;
+    const at = (i: number) => (got[i].status === 'fulfilled' ? (got[i] as PromiseFulfilledResult<number>).value : null);
+    // Each mint keeps its own last figure. Treating a failed read as zero made
+    // the total fall, which settleAfter reads as the deposit landing — the bug
+    // this loop exists to prevent, one level down.
+    const plus = USDC_PLUS_MINTS.map((_, i) => at(2 + i) ?? prev.plus[i]);
+    const next = withTotals(at(0) ?? prev.usdc, at(1) ?? prev.sol, plus);
+    balOwner.current = pk;
     balRef.current = next;
     setBal(next);
     void paintPosition(next.held);
-    void loadHistory();
+    if (withHistory) void loadHistory();
   }, [loadHistory, paintPosition]);
 
-  const haveFor = (s: 'in' | 'out', b: Bal) => (s === 'in' ? b.usdc : b.held);
+  // Sending a transaction returns as soon as the RPC accepts it, which is well
+  // before it is confirmed and the new balance exists to be read. Reading once
+  // at that moment always reads the old balance, so a deposit used to leave the
+  // figure unchanged until the tab was closed and opened again. Keep asking
+  // until it moves, then stop.
+  const settleAfter = useCallback(
+    async (before: number | null) => {
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 2500));
+        if (watching.current !== 'on') return;
+        await loadBalances(i === 0);
+        // Only a figure we actually read counts as the deposit landing. A read
+        // that failed leaves null here, and null !== before, so treating any
+        // difference as settled stopped the wait on the first hiccup and left
+        // the old total on screen — the very bug this loop exists to prevent.
+        const now = balRef.current.held;
+        if (now !== null && now !== before) return;
+      }
+    },
+    [loadBalances],
+  );
+
+  const haveFor = (s: 'in' | 'out', b: Bal) => (s === 'in' ? b.usdc : b.redeemable);
 
   const quoteFor = async (units: number) => {
     const asked = units;
@@ -243,10 +308,15 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
       void loadRate();
       void loadBalances();
     }, 0);
+    watching.current = 'on';
+    // Re-read the balances, not just repaint the last one: this tick used to
+    // paint the cached figure back over itself, so a balance that changed while
+    // the tab was open was never picked up. History is left out of the tick.
     const tick = setInterval(() => {
-      if ((balRef.current.held || 0) > 0) void paintPosition(balRef.current.held);
+      void loadBalances(false);
     }, 30000);
     return () => {
+      watching.current = 'off';
       clearTimeout(t);
       clearInterval(tick);
     };
@@ -300,7 +370,7 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
         .then(() => loadHistory())
         .catch(() => {});
       void loadRate();
-      void loadBalances();
+      void settleAfter(balRef.current.held);
     } catch (e) {
       note(trouble(e), 'bad');
     } finally {
@@ -436,6 +506,16 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
         <p className="sw-foot">
           Powered by <b>Reflect</b>. Non-custodial — your USDC moves straight from your wallet into the protocol, and we never hold it.
         </p>
+        {/* Saying nothing here would cap the withdrawal silently and leave
+            somebody certain the rest had vanished. */}
+        {bal.held !== null && bal.redeemable !== null && bal.held - bal.redeemable > 0.000001 ? (
+          <p className="sw-foot" id="df-legacy-note">
+            {two(bal.held - bal.redeemable)} USDC+ of your {two(bal.held)} sits under an earlier Reflect mint.
+            It is still yours and still earning, but withdrawing it has to be done at{' '}
+            <a href="https://reflect.money" target="_blank" rel="noopener noreferrer">reflect.money</a> — this page can only
+            take out the {two(bal.redeemable)} under the current one.
+          </p>
+        ) : null}
 
         <div className="df-history" id="df-history" hidden={!history}>
           <div className="df-history-title">Your savings</div>

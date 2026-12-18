@@ -152,7 +152,7 @@ const net = { worker: [], rpc: [], sender: [], built: null, lamports: 2e9, lastQ
   reflectMeasured: false, savings: [],
   // what the connected wallet holds, by mint
   tokens: { 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 500,
-            'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS': 0,
+            'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT': 0,
             // the fee-routing tests sell these, and the button now checks you
             // actually hold what you are selling
             'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263': 5000000,
@@ -467,14 +467,15 @@ function workerAnswer(p, url, body) {
   }
   if (p === '/api/banner/rates') return {
     rates: [
-      { weeks: 1, price: 250, label: '1 week', startsAt: Date.now() + 86400000 },
-      { weeks: 52, price: 9360, label: '1 year', startsAt: Date.now() + 86400000 }
+      { weeks: 4, price: 500, label: '1 month', startsAt: Date.now() + 86400000 }
     ],
-    nextFree: Date.now() + 86400000, taken: false, payTo: TREASURY, rules: 'Reviewed before it runs.'
+    nextFree: Date.now() + 86400000, taken: false, payTo: TREASURY, rules: 'Reviewed before it runs.',
+    holderDiscountPct: 30, holder: false, discountPct: 0
   };
   if (p === '/api/banner/hold') return {
-    ref: 'AD-1', reference: 'REFAD', weeks: 1, startsAt: Date.now() + 86400000,
-    endsAt: Date.now() + 8 * 86400000, totalUsd: 250, usdc: 250000000, usdcMint: USDC,
+    ref: 'AD-1', reference: 'REFAD', weeks: 4, startsAt: Date.now() + 86400000,
+    endsAt: Date.now() + 29 * 86400000, totalUsd: 500, baseUsd: 500, discountPct: 0,
+    usdc: 500000000, usdcMint: USDC,
     payTo: TREASURY, holdUntil: Date.now() + 20 * 60000, serverNow: Date.now()
   };
   if (p === '/api/cart/checkout') {
@@ -905,8 +906,9 @@ try {
     (els) => els.filter((e) => !e.hidden).map((e) => e.dataset.tab));
   eq('the menu holds what is left', menuTabs.join(','),
     // Sorted by the name on screen, so renaming DeFi to Savings moves it down
-    // past Referrals. That is the rule working, not the order being wrong.
-    'links,cleanup,leaderboard,gacha,games,mine,moon,referrals,defi,travel,wishlist');
+    // past Referrals, and renaming Cleanup to Wallet Manager moves it down past
+    // Travel. That is the rule working, not the order being wrong.
+    'links,leaderboard,gacha,games,mine,moon,referrals,defi,travel,cleanup,wishlist');
 
   // The Launchpad is reached from the badge in the corner, which is on every
   // page of every site built from this template. It was in this menu as well;
@@ -1280,11 +1282,14 @@ try {
     await page.evaluate(() => switchTab('book'));
     await page.waitForSelector('.bk-ad', { timeout: 15000 });
     const ad = (await page.textContent('.bk-ad')).replace(/\s+/g, ' ');
-    ok('the advertising price is one you can actually pay today', /\$300/.test(ad), ad);
-    ok('and the cheaper rate is explained rather than advertised as the price',
-      /down to \$215 on three months or more/.test(ad), ad);
-    ok('with the headline being the dearer of the two, not the cheaper',
-      ad.indexOf('$300') < ad.indexOf('$215'), ad);
+    // One price now, which is the simplest way to keep that true: there is no
+    // better rate further down the card to be disappointed by.
+    ok('the advertising price is one you can actually pay today', /\$500/.test(ad), ad);
+    ok('and it is quoted by the month, the only length sold', /\$500 \/month/.test(ad), ad);
+    ok('with no weekly ladder or volume floor left to misread',
+      !/per week|\$215|\$300/.test(ad), ad);
+    ok('and the one reduction there is gets named rather than hidden',
+      /Moon Ranger/.test(ad), ad);
 
     await page.evaluate(() => switchTab('book'));
     await page.waitForSelector('.bk-card', { timeout: 15000 });
@@ -1646,7 +1651,8 @@ try {
     await page.click('#ad-add');
     await page.waitForFunction(() => document.querySelectorAll('#bk-cart .bk-cart-line').length === 2, null, { timeout: 10000 });
     ok('a service and an ad sit in the basket together', true);
-    ok('and it adds up', /\$450/.test(await page.textContent('#bk-cart')), await page.textContent('#bk-cart'));
+    // $200 for the session plus $500 for the month of advertising.
+    ok('and it adds up', /\$700/.test(await page.textContent('#bk-cart')), await page.textContent('#bk-cart'));
 
     // a reload must not lose reservations that are already held on the server
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -2643,7 +2649,7 @@ try {
 
     // Withdrawing is bounded by what they are holding, so there has to be some
     // to withdraw before a quote is worth asking for at all.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 100;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 100;
     await page.evaluate(() => loadDefiBalances());
     await page.click('#df-side-out');
     await page.fill('#df-amount', '25');
@@ -2652,7 +2658,7 @@ try {
     eq('switching to withdraw asks the other way', net.reflectQuotes.at(-1).side, 'redeem');
     eq('and the label follows', (await page.textContent('#df-amount-label')).trim(), 'You withdraw');
     await page.click('#df-side-in');
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 0;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 0;
     await page.evaluate(() => loadDefiBalances());
   }
 
@@ -2725,7 +2731,7 @@ try {
     await page.evaluate(() => loadDefiBalances());
 
     // Withdraw is bounded by what they are holding, not by their USDC.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 30;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 30;
     await page.evaluate(() => loadDefiBalances());
     await page.click('#df-side-out');
     await page.waitForFunction(() => /USDC\+/.test(document.getElementById('df-bal').textContent),
@@ -2746,7 +2752,7 @@ try {
     // A tab that cannot tell somebody what they are holding is a form, not a
     // product — and the worth is asked for rather than assumed equal, because
     // growing apart from what was put in is the entire point of the token.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 100;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 100;
     await page.evaluate(() => loadDefiBalances());
     await page.waitForFunction(() => !document.getElementById('df-position').hidden,
       null, { timeout: 15000 });
@@ -2815,7 +2821,7 @@ try {
     }
 
     // Nothing to show is better than a position belonging to nobody.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 0;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 0;
     await page.evaluate(() => loadDefiBalances());
     await page.waitForFunction(() => document.getElementById('df-position').hidden,
       null, { timeout: 15000 });
@@ -4009,7 +4015,9 @@ try {
 
     eq('the three they picked are in the bar',
       (await page.$$eval('.nav-quick-btn', (els) => els.map((e) => e.textContent.trim()))).join(','),
-      'Swap,Store,Book');
+      // "Token Swap" reads in full here because the long half is only hidden by
+      // width, not removed from the button.
+      'Token Swap,Merch,Book');
     eq('and the fourth is in the menu',
       (await page.$$eval('.nav-item[data-tab]', (els) => els.map((e) => e.dataset.tab))).join(','),
       'links,cleanup');

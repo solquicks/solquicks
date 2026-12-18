@@ -53,12 +53,24 @@ const makeWorker = (opts) => (p, url) => {
   if (p === '/api/swap/failed' || p === '/api/swap/pending') return { ok: true };
 };
 
+// Cleanup is one half of Wallet Manager on the new page, so a Portfolio /
+// Cleanup switch sits above it there and on no account can sit above it on the
+// old one, which has no Portfolio to switch to. That is the only difference
+// between the two panels, and it is deliberate, so the switch is left out of
+// the snapshot rather than compared and excused: everything below it still has
+// to match the old page exactly, which is what these tests are for.
+const WM_SWITCH = '.wm-switch';
 const read = async (page, tag) => {
   await page.waitForTimeout(350);
   return tag + ' ' + JSON.stringify({
-    text: await page.$eval('#panel-cleanup', (e) => e.innerText.replace(/\s+/g, ' ').trim()),
+    text: await page.$eval('#panel-cleanup', (e, sel) => {
+      const sw = e.querySelector(sel);
+      const text = e.innerText.replace(/\s+/g, ' ').trim();
+      if (!sw) return text;
+      return text.replace(sw.innerText.replace(/\s+/g, ' ').trim(), '').replace(/\s+/g, ' ').trim();
+    }, WM_SWITCH),
     off: await page.$$eval('#panel-cleanup button[disabled]', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.textContent.trim()).join('|')),
-    on: await page.$$eval('#panel-cleanup .on, #panel-cleanup .empty', (b) => b.filter((x) => x.checkVisibility()).map((x) => x.className + ':' + (x.dataset.cat || x.dataset.acct || '')).join('|')),
+    on: await page.$$eval('#panel-cleanup .on, #panel-cleanup .empty', (b, sel) => b.filter((x) => x.checkVisibility() && !x.closest(sel)).map((x) => x.className + ':' + (x.dataset.cat || x.dataset.acct || '')).join('|'), WM_SWITCH),
     checked: await page.$$eval('#panel-cleanup input[type=checkbox]', (b) => b.filter((x) => x.checked).length),
     modal: !!(await page.$('#wm-backdrop')),
   });
@@ -208,6 +220,34 @@ try {
     await page.waitForFunction(() => document.querySelector('#cl-msg').className.includes('bad'), null, { timeout: 15000 });
     await s('failed');
   });
+  // Cleanup and Portfolio are one menu entry now, so the way between them is
+  // the switch rather than a trip back to the menu. Both halves keep their own
+  // #hash, which is what makes links shared before the change still land.
+  console.log('wallet manager: the two halves');
+  {
+    const b = await open(env, env.NEW, '/#cleanup', { worker: makeWorker({}) });
+    await b.page.waitForSelector('#panel-cleanup.active');
+    eq('wm: #cleanup opens on the cleanup side',
+      await b.page.$eval('#panel-cleanup .wm-cleanup', (e) => e.className.includes('on')), true);
+    await b.page.click('#panel-cleanup .wm-portfolio');
+    await b.page.waitForSelector('#panel-portfolio.active', { timeout: 10000 });
+    eq('wm: the switch moves to the portfolio half', await b.page.evaluate(() => location.hash), '#portfolio');
+    eq('wm: and that half says so',
+      await b.page.$eval('#panel-portfolio .bk-lead', (e) => e.textContent.trim()), 'Portfolio');
+    // The switch you click on the way back is the one in the half you are on.
+    await b.page.click('#panel-portfolio .wm-cleanup');
+    await b.page.waitForSelector('#panel-cleanup.active', { timeout: 10000 });
+    eq('wm: and back again', await b.page.evaluate(() => location.hash), '#cleanup');
+    await b.close();
+  }
+  {
+    const b = await open(env, env.NEW, '/#portfolio', { worker: makeWorker({}) });
+    await b.page.waitForSelector('#panel-portfolio.active');
+    eq('wm: #portfolio still opens its own half directly',
+      await b.page.$eval('#panel-portfolio .wm-portfolio', (e) => e.className.includes('on')), true);
+    await b.close();
+  }
+
   if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify(txOut));
 } finally {
   await env.stop();

@@ -21,8 +21,8 @@
        blob images. One policy, one place. -->
   <!-- Root-absolute on purpose, here and throughout: /c/<slug> serves this same
        file, and a relative path would resolve under /c/ and miss. -->
-  <link rel="icon" type="image/png" sizes="32x32" href="/avatar.png"/>
-  <link rel="icon" type="image/png" sizes="16x16" href="/avatar.png"/>
+  <link rel="icon" type="image/png" sizes="32x32" href="/avatar.png?v=2"/>
+  <link rel="icon" type="image/png" sizes="16x16" href="/avatar.png?v=2"/>
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png"/>
   <!-- Installable: on a Seeker or any phone this can be added to the home
        screen and opens without browser chrome, which is most of what the
@@ -106,8 +106,8 @@
         <svg class="nav-caret" width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
       </button>
       <div class="nav-quick" id="nav-quick">
-        <button class="nav-quick-btn" data-tab="swap" onclick="switchTab('swap',this)">Swap</button>
-        <button class="nav-quick-btn" data-tab="store" onclick="switchTab('store',this)">Store</button>
+        <button class="nav-quick-btn" data-tab="swap" onclick="switchTab('swap',this)"><span class="nav-long">Token </span>Swap</button>
+        <button class="nav-quick-btn" data-tab="store" onclick="switchTab('store',this)">Merch</button>
         <button class="nav-quick-btn" data-tab="book" onclick="switchTab('book',this)">Book<span class="nav-long"> The Fox</span></button>
       </div>
       <button class="wallet-chip" id="wallet-chip" onclick="walletChipClick()">
@@ -126,7 +126,7 @@
              in the bar itself where they cannot be missed. -->
         <button class="nav-item" role="menuitem" data-tab="cleanup" onclick="switchTab('cleanup',this)">
           <span class="nav-item-icon" aria-hidden="true"><svg class="nav-svg" viewBox="0 0 24 24"><path d="M7 19H4.815a1.83 1.83 0 0 1-1.57-.881 1.785 1.785 0 0 1-.004-1.784L7.196 9.5"/><path d="M11 19h8.203a1.83 1.83 0 0 0 1.556-.89 1.784 1.784 0 0 0 0-1.775l-1.226-2.12"/><path d="m14 16-3 3 3 3"/><path d="M8.293 13.596 7.196 9.5 3.1 10.598"/><path d="m9.344 5.811 1.093-1.892A1.83 1.83 0 0 1 11.985 3a1.784 1.784 0 0 1 1.546.888l3.943 6.843"/><path d="m13.378 9.633 4.096 1.098 1.097-4.096"/></svg></span>
-          <span><span class="nav-item-name">Cleanup</span>
+          <span><span class="nav-item-name">Wallet Manager</span>
           <span class="nav-item-note">Reclaim rent from dead token accounts</span></span>
         </button>
         <button class="nav-item" role="menuitem" data-tab="leaderboard" onclick="switchTab('leaderboard',this)">
@@ -566,6 +566,7 @@
         </div>
         <p class="sw-foot">Powered by <b>Reflect</b>. Non-custodial — your USDC moves straight from your
           wallet into the protocol, and we never hold it.</p>
+        <p class="sw-foot" id="df-legacy-note" hidden></p>
 
         <div class="df-history" id="df-history" hidden>
           <div class="df-history-title">Your savings</div>
@@ -683,7 +684,7 @@
     <!-- SWAP PANEL -->
     <div id="panel-swap" class="panel">
       <div class="bk-intro">
-        <div class="bk-lead">Swap</div>
+        <div class="bk-lead">Token Swap</div>
       </div>
       <div class="mk-strip" id="mk-strip" hidden aria-label="Popular token prices, tap one to buy it"></div>
       <div class="sw-card" style="position:relative">
