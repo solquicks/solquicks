@@ -55,3 +55,14 @@ export function mintConfigured(): boolean {
     return false;
   }
 }
+
+/**
+ * Reflect issues USDC+ under more than one mint: a deposit made today mints
+ * USdC6kZ8…, earlier ones produced USDCSzr4…. Savings adds them up, and
+ * Cleanup must never offer them for burning — they are somebody's deposit,
+ * and burning one destroys it for good.
+ */
+export const USDC_PLUS_MINTS = [
+  'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT',
+  'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS',
+];

@@ -1859,7 +1859,15 @@ const usdcText = (units) => (units / Math.pow(10, USDC_DECIMALS))
 // transaction they built and confirmed on chain: an SPL mint, 6 decimals,
 // same as USDC. Held here rather than fetched because a mint address does
 // not change, and a wrong one would show somebody the wrong balance.
-const USDC_PLUS_MINT = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
+// Reflect has issued USDC+ under more than one mint. A deposit made today
+// mints USdC6kZ8…; earlier ones produced USDCSzr4…. Both are real positions in
+// the same protocol, so reading a single mint showed somebody half of what
+// they hold — a deposit appeared to do nothing, because the new tokens landed
+// under a mint this page was not looking at.
+const USDC_PLUS_MINTS = [
+  'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT',
+  'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'
+];
 // What a deposit and the signature cost in SOL, with room to spare. Below
 // this a transaction will not land, and finding that out after signing is
 // the worst place to find it out.
@@ -1874,6 +1882,7 @@ async function loadDefiBalances() {
   if (!bal) return;
   if (!Wallet.pubkey) {
     defi.usdc = null; defi.held = null; defi.sol = null;
+    defi.redeemable = null; defi.plus = null;
     bal.textContent = '';
     pos.hidden = true;
     paintDefiButton();
@@ -1886,14 +1895,26 @@ async function loadDefiBalances() {
   // may have plenty — so each one keeps the figure it already had.
   const settled = await Promise.allSettled([
     tokenBalance(Wallet.pubkey, USDC_MINT),
-    tokenBalance(Wallet.pubkey, USDC_PLUS_MINT),
     tokenBalance(Wallet.pubkey, SOL_MINT)
-  ]);
-  const was = [defi.usdc, defi.held, defi.sol];
-  const got = settled.map(function (r, i) { return r.status === 'fulfilled' ? r.value : was[i]; });
-  defi.usdc = got[0]; defi.held = got[1]; defi.sol = got[2];
+  ].concat(USDC_PLUS_MINTS.map(function (m) { return tokenBalance(Wallet.pubkey, m); })));
+  const at = function (i) { return settled[i].status === 'fulfilled' ? settled[i].value : null; };
+  // Each mint keeps its own last figure: counting a failed read as zero made
+  // the total fall, which the settle loop reads as a deposit landing.
+  defi.plus = USDC_PLUS_MINTS.map(function (_, i) {
+    const v = at(2 + i);
+    return v !== null ? v : (defi.plus ? defi.plus[i] : null);
+  });
+  defi.usdc = at(0) !== null ? at(0) : defi.usdc;
+  defi.sol = at(1) !== null ? at(1) : defi.sol;
+  const read = defi.plus.filter(function (v) { return v !== null; });
+  // What the position is worth, against what this page can take out: Reflect's
+  // burn is asked for a stablecoin index, not a mint, and redeems the current
+  // one, so an older-mint balance is real but not redeemable by this route.
+  defi.held = read.length ? read.reduce(function (a, v) { return a + v; }, 0) : null;
+  defi.redeemable = defi.plus[0];
   paintDefiBalance();
   paintDefiPosition();
+  paintDefiLegacyNote();
   paintDefiButton();
   loadDefiHistory();
 }
@@ -1914,10 +1935,28 @@ async function settleDefiBalances(before) {
   }
 }
 
+// Saying nothing here would cap the withdrawal silently and leave somebody
+// certain the rest had vanished.
+function paintDefiLegacyNote() {
+  const el = document.getElementById('df-legacy-note');
+  if (!el) return;
+  const stuck = defi.held !== null && defi.redeemable !== null ? defi.held - defi.redeemable : 0;
+  if (!(stuck > 0.000001)) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = defiTwo(stuck) + ' USDC+ of your ' + defiTwo(defi.held) +
+    ' sits under an earlier Reflect mint. It is still yours and still earning, but ' +
+    'withdrawing it has to be done at reflect.money — this page can only take out the ' +
+    defiTwo(defi.redeemable) + ' under the current one.';
+}
+
+function defiTwo(n) {
+  return Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function paintDefiBalance() {
   const bal = document.getElementById('df-bal');
   const chips = document.getElementById('df-chips');
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   const unit = defi.side === 'in' ? 'USDC' : 'USDC+';
   document.getElementById('df-unit').textContent = unit;
   chips.textContent = '';
@@ -2028,7 +2067,7 @@ function paintDefiButton() {
   if (units === null) { go.disabled = true; go.textContent = 'Enter an amount'; return; }
   if (!Wallet.pubkey) { go.disabled = false; go.textContent = 'Connect a wallet'; return; }
 
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) {
     go.disabled = true;
     go.textContent = defi.side === 'in' ? 'More than you have' : 'More than you deposited';
@@ -2116,7 +2155,7 @@ function defiAmountChanged() {
   if (units === null) return;
   // Nothing to quote if they cannot afford it anyway — and the button is
   // already saying so.
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) return;
   defi.timer = setTimeout(function () { quoteDefi(units); }, 350);
 }
@@ -3033,6 +3072,10 @@ function signatureOf(value) {
 // nothing that still holds anything is ever selected on the user's behalf.
 var clScan = null;
 var clSelected = {};
+// A Savings deposit is never offered for burning: USDC+ is a fungible token
+// with a balance and usually no listed price, so it looked exactly like a dead
+// airdrop here, and burning it would destroy a real deposit. Withdrawing is
+// what empties it, and that belongs in the Savings tab.
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const CLOSE_PER_TX = 18;
 const BURN_PER_TX = 8;
@@ -3079,7 +3122,7 @@ function clEmptyAccounts() {
 }
 function clHeldAccounts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -3094,12 +3137,12 @@ function clWrappedSol() {
 
 function clNfts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 function clTokens() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
