@@ -17,8 +17,8 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 | Gate | STRIDE | Status |
 |---|---|---|
 | Independent review of the program (Tony at minimum, a paid audit if staked value grows) | P2.1 / P2.3 | open |
-| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done in code (2026-12-14); check the built `.so` before deploying |
-| Verifiable build that matches the deployed bytes | S4.2 | open: Docker and `solana-verify` not installed |
+| `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done (2026-12-14); seen in the verifiable `.so` 2026-12-18 |
+| Verifiable build that matches the deployed bytes | S4.2 | build proven repeatable 2026-12-18; rebuild from the launch commit, then Phase 5 |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
 | Orphaned devnet program closed | (hygiene) | done: `AbiL2m…` confirmed closed on chain 2026-12-15 |
 | Incident steps for the program rehearsed on devnet (`set_paused`, `emergency_return`) | M3.4 | done 2026-12-15; admin page built (`/stake-admin.html`), try it with the admin browser wallet on devnet |
@@ -85,21 +85,29 @@ authority and devnet config admin. Back it up with the program keypair.
           source_code: "https://github.com/solquicks/solquicks/tree/main/program"
       }
       ```
-      Still to do: check the exact `.so` you will deploy with
+      Present in the 2026-12-18 verifiable build. If you rebuild, check the
+      exact `.so` you will deploy with
       `query-security-txt target/deploy/moon_stake.so` (or
       `strings target/deploy/moon_stake.so | grep -A14 "BEGIN SECURITY.TXT"`).
-- [ ] **Docker and `solana-verify` installed** (neither is, as of 2026-12-13),
-      and a verifiable build succeeds from a clean checkout of the commit you
-      will deploy:
+- [x] **Docker and `solana-verify` installed, build repeatable** (2026-12-18).
+      `solana-verify` 0.6.1, with Colima as the Docker engine. Two separate
+      checkouts gave identical bytes (241,424), executable hash
+      `694fa61b6d3908cab10dacdf219d529861aadaed021a70e879540db18ab0fd50`, and
+      the moon-stake tests pass against that file. The toolchain image is
+      pinned by `[workspace.metadata.cli]` in `Cargo.toml`.
+- [ ] **Rebuild from a clean checkout of the commit you will deploy.** The hash
+      above only holds while the program, its dependencies and that pin are
+      unchanged:
       ```bash
-      cargo install solana-verify
+      colima start --vm-type vz --vz-rosetta --cpu 6 --memory 10   # Docker engine
       cd program
       solana-verify build --library-name moon_stake --arch v3
       solana-verify get-executable-hash target/deploy/moon_stake.so   # write this down
       ```
       Build it twice; the hashes must match. **Deploy this binary, not a plain
       `cargo-build-sbf` one**, or the verification in Phase 5 fails.
-- [ ] `cargo test --package moon-stake` — 28 passing (38 across the workspace).
+- [x] `cargo test --package moon-stake` — 27 passing (36 across the workspace),
+      2026-12-18.
 - [x] **Redeploy devnet first** (done 2026-12-15, slot 533422345; the deployed
       bytes match the local `--arch v3` build). Deploy with Solana CLI **4.x**:
       CLI 3.1.10 refuses v3 binaries ("sbpf_version … not enabled"). The public
@@ -188,7 +196,7 @@ solana program show DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5
 ```
 
 Expect the program ID, an upgrade authority you recognise, and a data length of
-262,632. If the deploy dies partway it leaves a buffer account holding your SOL
+241,424 (the 2026-12-18 build). If the deploy dies partway it leaves a buffer account holding your SOL
 — `solana program show --buffers` and `solana program close <buffer>` reclaims
 it. Resume with the same command; don't start over.
 
@@ -314,11 +322,12 @@ Do this the same day, before announcing staking.
    ```bash
    solana-verify verify-from-repo -um \
      --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
-     --mount-path program --library-name moon_stake \
+     --mount-path program --library-name moon_stake --arch v3 \
      https://github.com/solquicks/solquicks --commit-hash <DEPLOYED_COMMIT>
    solana-verify export-pda-tx https://github.com/solquicks/solquicks \
      --program-id DSWFRcF4Ky9Nw7RQUUa2M9nnXD4kRrbYGjegF7dyJ9B5 \
      --uploader <SQUADS_VAULT> --mount-path program --library-name moon_stake \
+     --arch v3 --commit-hash <DEPLOYED_COMMIT> \
      --encoding base58 --compute-unit-price 0
    ```
    Import it in the Squads transaction builder. **Before approving, check the
