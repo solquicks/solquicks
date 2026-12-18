@@ -929,10 +929,15 @@ export default function Book({
       await siteKnown();
       const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authInit());
       data = await res.json();
+      // A server that answers "server error" has still answered, so the fetch
+      // resolves and only reading data.rates[0] throws — outside this try,
+      // which left the panel on "Loading rates…" for good. The server being
+      // down has to be caught here, where there is something to say about it.
+      if (!res.ok || data?.error || !data?.rates?.length) throw new Error('no rates');
     } catch {
       setScreen({
         k: 'text',
-        text: 'Could not load advertising rates just now.',
+        text: 'Could not load advertising rates just now. The space is still for sale — try again in a few minutes, or message me and I will book it by hand.',
       });
       return;
     }

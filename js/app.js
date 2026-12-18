@@ -5753,8 +5753,13 @@ async function startAdBooking() {
     await siteKnown();
     const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authHeaders());
     adData = await res.json();
+    // A server that answers "server error" has still answered, so the fetch
+    // resolves and only reading adData.rates[0] throws — after this catch,
+    // which left the panel on "Loading rates…" for good.
+    if (!res.ok || !adData || adData.error || !adData.rates || !adData.rates.length) throw new Error('no rates');
   } catch (e) {
-    flow.innerHTML = '<div class="bk-flow">Could not load advertising rates just now.</div>';
+    flow.innerHTML = '<div class="bk-flow">Could not load advertising rates just now. ' +
+      'The space is still for sale — try again in a few minutes, or message me and I will book it by hand.</div>';
     return;
   }
   adWeeks = adData.rates[0].weeks;
