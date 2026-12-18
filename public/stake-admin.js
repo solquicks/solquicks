@@ -263,7 +263,7 @@
 
   $('connect').onclick = async function () {
     const list = discoverWallets();
-    if (!list.length) { log('No Solana wallet found in this browser. On the Seeker, open this page in the wallet app\'s browser.', 'bad'); return; }
+    if (!list.length) { log('No Solana wallet found in this browser. Open this page in the browser that has the admin wallet.', 'bad'); return; }
     let remembered = null;
     try { remembered = localStorage.getItem('stakeAdminWallet'); } catch (e) {}
     const chosen = remembered && list.filter(function (w) { return w.name === remembered; })[0];

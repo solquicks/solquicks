@@ -183,8 +183,9 @@ Devnet only today, so no real funds are at risk. The mainnet plan and its
 launch gates are in `program/MAINNET.md`. Once moon-stake is live:
 
 Both steps below are buttons on **https://solquicks.com/stake-admin.html**.
-Open it on the Seeker, inside the wallet app's browser (the RPC proxy only
-answers solquicks.com, so it will not work from anywhere else), and connect.
+Open it in the laptop browser that has the admin wallet (the RPC proxy only
+answers solquicks.com, so it will not work from a local copy), and connect the
+admin account.
 Buttons stay off unless the connected wallet is the vault admin. Every action
 is simulated first and nothing is sent if the simulation fails. Practise with
 `?devnet=1`.
