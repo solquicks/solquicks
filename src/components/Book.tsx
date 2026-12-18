@@ -568,7 +568,7 @@ export default function Book({
   onIncomingTaken?: () => void;
   onSwitch?: (tab: string) => void;
 }) {
-  useSiteState();
+  const { session } = useSiteState();
   const [types, setTypes] = useState<Any>(null);
   const [typesFailed, setTypesFailed] = useState(false);
   const [packs, setPacks] = useState<Any>(null);
@@ -927,7 +927,7 @@ export default function Book({
     let data: Any;
     try {
       await siteKnown();
-      const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'));
+      const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authInit());
       data = await res.json();
     } catch {
       setScreen({
@@ -939,6 +939,29 @@ export default function Book({
     setAd({ data, weeks: data.rates[0].weeks });
     setScreen({ k: 'ad' });
   };
+
+  // The holder price depends on who is asking, so signing in (or out) with the
+  // rates already on screen asks again rather than leaving the old price up.
+  const adOpen = screen?.k === 'ad';
+  const adToken = useRef(session.token);
+  useEffect(() => {
+    if (adToken.current === session.token) return;
+    adToken.current = session.token;
+    if (!adOpen) return;
+    let live = true;
+    void (async () => {
+      try {
+        const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authInit());
+        const data = await res.json();
+        if (live && res.ok && data.rates) setAd({ data, weeks: data.rates[0].weeks });
+      } catch {
+        /* the price on screen stays, and the hold quotes the real one */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [session.token, adOpen]);
 
   const submitAd = async (toBasket: boolean) => {
     setMsg(NO_MSG);
@@ -1700,7 +1723,7 @@ export default function Book({
             </div>
             {off === 0 && d.holderDiscountPct ? (
               <p className="bk-hint">
-                Hold a Moon Ranger and {d.holderDiscountPct}% comes off this too — connect to see your price.
+                Hold a Moon Ranger and {d.holderDiscountPct}% comes off this too{session.token ? '.' : ' — connect to see your price.'}
               </p>
             ) : null}
             <p className="bk-hint">
