@@ -1882,6 +1882,7 @@ async function loadDefiBalances() {
   if (!bal) return;
   if (!Wallet.pubkey) {
     defi.usdc = null; defi.held = null; defi.sol = null;
+    defi.redeemable = null; defi.plus = null;
     bal.textContent = '';
     pos.hidden = true;
     paintDefiButton();
@@ -1897,15 +1898,23 @@ async function loadDefiBalances() {
     tokenBalance(Wallet.pubkey, SOL_MINT)
   ].concat(USDC_PLUS_MINTS.map(function (m) { return tokenBalance(Wallet.pubkey, m); })));
   const at = function (i) { return settled[i].status === 'fulfilled' ? settled[i].value : null; };
-  const plus = USDC_PLUS_MINTS.map(function (_, i) { return at(2 + i); });
-  const anyPlus = plus.some(function (v) { return v !== null; });
+  // Each mint keeps its own last figure: counting a failed read as zero made
+  // the total fall, which the settle loop reads as a deposit landing.
+  defi.plus = USDC_PLUS_MINTS.map(function (_, i) {
+    const v = at(2 + i);
+    return v !== null ? v : (defi.plus ? defi.plus[i] : null);
+  });
   defi.usdc = at(0) !== null ? at(0) : defi.usdc;
   defi.sol = at(1) !== null ? at(1) : defi.sol;
-  // Every mint that answered, added up. If none answered we keep the last
-  // figure: a balance that could not be read is not a position of zero.
-  defi.held = anyPlus ? plus.reduce(function (a, v) { return a + (v || 0); }, 0) : defi.held;
+  const read = defi.plus.filter(function (v) { return v !== null; });
+  // What the position is worth, against what this page can take out: Reflect's
+  // burn is asked for a stablecoin index, not a mint, and redeems the current
+  // one, so an older-mint balance is real but not redeemable by this route.
+  defi.held = read.length ? read.reduce(function (a, v) { return a + v; }, 0) : null;
+  defi.redeemable = defi.plus[0];
   paintDefiBalance();
   paintDefiPosition();
+  paintDefiLegacyNote();
   paintDefiButton();
   loadDefiHistory();
 }
@@ -1926,10 +1935,28 @@ async function settleDefiBalances(before) {
   }
 }
 
+// Saying nothing here would cap the withdrawal silently and leave somebody
+// certain the rest had vanished.
+function paintDefiLegacyNote() {
+  const el = document.getElementById('df-legacy-note');
+  if (!el) return;
+  const stuck = defi.held !== null && defi.redeemable !== null ? defi.held - defi.redeemable : 0;
+  if (!(stuck > 0.000001)) { el.hidden = true; el.textContent = ''; return; }
+  el.hidden = false;
+  el.textContent = defiTwo(stuck) + ' USDC+ of your ' + defiTwo(defi.held) +
+    ' sits under an earlier Reflect mint. It is still yours and still earning, but ' +
+    'withdrawing it has to be done at reflect.money — this page can only take out the ' +
+    defiTwo(defi.redeemable) + ' under the current one.';
+}
+
+function defiTwo(n) {
+  return Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function paintDefiBalance() {
   const bal = document.getElementById('df-bal');
   const chips = document.getElementById('df-chips');
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   const unit = defi.side === 'in' ? 'USDC' : 'USDC+';
   document.getElementById('df-unit').textContent = unit;
   chips.textContent = '';
@@ -2040,7 +2067,7 @@ function paintDefiButton() {
   if (units === null) { go.disabled = true; go.textContent = 'Enter an amount'; return; }
   if (!Wallet.pubkey) { go.disabled = false; go.textContent = 'Connect a wallet'; return; }
 
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) {
     go.disabled = true;
     go.textContent = defi.side === 'in' ? 'More than you have' : 'More than you deposited';
@@ -2128,7 +2155,7 @@ function defiAmountChanged() {
   if (units === null) return;
   // Nothing to quote if they cannot afford it anyway — and the button is
   // already saying so.
-  const have = defi.side === 'in' ? defi.usdc : defi.held;
+  const have = defi.side === 'in' ? defi.usdc : defi.redeemable;
   if (have !== null && have !== undefined && units > Math.round(have * Math.pow(10, USDC_DECIMALS))) return;
   defi.timer = setTimeout(function () { quoteDefi(units); }, 350);
 }

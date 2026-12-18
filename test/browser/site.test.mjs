@@ -152,7 +152,7 @@ const net = { worker: [], rpc: [], sender: [], built: null, lamports: 2e9, lastQ
   reflectMeasured: false, savings: [],
   // what the connected wallet holds, by mint
   tokens: { 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v': 500,
-            'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS': 0,
+            'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT': 0,
             // the fee-routing tests sell these, and the button now checks you
             // actually hold what you are selling
             'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263': 5000000,
@@ -2649,7 +2649,7 @@ try {
 
     // Withdrawing is bounded by what they are holding, so there has to be some
     // to withdraw before a quote is worth asking for at all.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 100;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 100;
     await page.evaluate(() => loadDefiBalances());
     await page.click('#df-side-out');
     await page.fill('#df-amount', '25');
@@ -2658,7 +2658,7 @@ try {
     eq('switching to withdraw asks the other way', net.reflectQuotes.at(-1).side, 'redeem');
     eq('and the label follows', (await page.textContent('#df-amount-label')).trim(), 'You withdraw');
     await page.click('#df-side-in');
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 0;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 0;
     await page.evaluate(() => loadDefiBalances());
   }
 
@@ -2731,7 +2731,7 @@ try {
     await page.evaluate(() => loadDefiBalances());
 
     // Withdraw is bounded by what they are holding, not by their USDC.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 30;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 30;
     await page.evaluate(() => loadDefiBalances());
     await page.click('#df-side-out');
     await page.waitForFunction(() => /USDC\+/.test(document.getElementById('df-bal').textContent),
@@ -2752,7 +2752,7 @@ try {
     // A tab that cannot tell somebody what they are holding is a form, not a
     // product — and the worth is asked for rather than assumed equal, because
     // growing apart from what was put in is the entire point of the token.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 100;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 100;
     await page.evaluate(() => loadDefiBalances());
     await page.waitForFunction(() => !document.getElementById('df-position').hidden,
       null, { timeout: 15000 });
@@ -2821,7 +2821,7 @@ try {
     }
 
     // Nothing to show is better than a position belonging to nobody.
-    net.tokens['USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'] = 0;
+    net.tokens['USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT'] = 0;
     await page.evaluate(() => loadDefiBalances());
     await page.waitForFunction(() => document.getElementById('df-position').hidden,
       null, { timeout: 15000 });
