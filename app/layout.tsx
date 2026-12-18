@@ -59,8 +59,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <meta property="og:image:height" content="630" />
         <meta name="twitter:image" content="https://solquicks.com/avatar.png" />
         <meta name="referrer" content="strict-origin-when-cross-origin" />
-        <link rel="icon" type="image/png" sizes="32x32" href="/avatar.png" />
-        <link rel="icon" type="image/png" sizes="16x16" href="/avatar.png" />
+        <link rel="icon" type="image/png" sizes="32x32" href="/avatar.png?v=2" />
+        <link rel="icon" type="image/png" sizes="16x16" href="/avatar.png?v=2" />
         <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
         <link rel="manifest" href="/manifest.webmanifest" />
         <meta name="theme-color" content="#F0821E" />

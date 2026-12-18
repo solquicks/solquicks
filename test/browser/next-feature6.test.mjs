@@ -44,7 +44,7 @@ const PACKS = (discountPct = 0) => ({
   policy: { credits: 'One credit is one session.', expiry: 'Credits last 90 days.', cancellation: 'Credits are not refunded.', currency: 'Paid in USDC.' },
   discountPct,
 });
-const RATES = { rates: [{ weeks: 1, price: 300, label: '1 week', startsAt: NOW + 2 * 24 * HOUR }, { weeks: 4, price: 1100, label: '1 month' }, { weeks: 13, price: 2795 }], nextFree: NOW + 9 * 24 * HOUR, taken: true, rules: 'No scams, no gambling.' };
+const RATES = { rates: [{ weeks: 4, price: 500, label: '1 month', startsAt: NOW + 2 * 24 * HOUR }], nextFree: NOW + 9 * 24 * HOUR, taken: true, holderDiscountPct: 30, holder: false, discountPct: 0, rules: 'No scams, no gambling.' };
 
 let EXPIRED = false;
 const hold = (ref, usd, extra = {}) => ({ ref, totalUsd: usd, usdc: Math.round(usd * 1e6), payTo: PAY_TO, reference: REFERENCE, holdUntil: EXPIRED ? NOW - 1000 : NOW + 20 * MIN, serverNow: NOW, ...extra });
@@ -68,7 +68,7 @@ function makeWorker(opts = {}) {
         ...(body.type === 'consult' ? { calendly: 'https://calendly.com/x/hour' } : {}),
       });
     }
-    if (p === '/api/banner/hold') return hold('AD-' + body.weeks + 'W', body.weeks === 4 ? 1100 : 300, { weeks: body.weeks, startsAt: NOW + 2 * 24 * HOUR, endsAt: NOW + (2 + 7 * body.weeks) * 24 * HOUR });
+    if (p === '/api/banner/hold') return hold('AD-' + body.weeks + 'W', 500, { weeks: body.weeks, startsAt: NOW + 2 * 24 * HOUR, endsAt: NOW + (2 + 7 * body.weeks) * 24 * HOUR, baseUsd: 500, discountPct: 0 });
     if (p === '/api/bundle/hold') return hold('PACK-' + body.bundle.toUpperCase(), body.bundle === 'space-4' ? 800 : 300, { qty: body.bundle === 'space-4' ? 4 : 3, bookLater: !body.slots });
     if (p === '/api/cart/checkout') {
       if (state.gone && body.items.some((i) => i.ref === state.gone)) { const g = state.gone; state.gone = null; return { error: 'That time has gone', gone: true, ref: g }; }
@@ -271,7 +271,8 @@ try {
     await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
     await click(page, '#bk-add'); await s('one in basket');
     await click(page, '.bk-ad .bk-go'); await s('ad form');
-    await click(page, '.bk-week >> nth=1'); await s('a month');
+    // One length on sale now, already selected, so there is nothing to pick.
+    await s('a month');
     await click(page, '#ad-add'); await s('ad needs details');
     await fill(page, [['#ad-name', 'Acme'], ['#ad-contact', '@acme']]);
     await click(page, '#ad-add'); await s('two in basket');
@@ -285,7 +286,14 @@ try {
   const step = (who, tag) => basket[who].snaps.find((x) => x.startsWith(tag + ' {'));
   ok('basket: says which line went and why', step('new', 'a line went').includes('That time has gone. It has been taken out of your basket — the rest is still here.'), step('new', 'a line went'));
   ok('basket: the old page lost that message', !step('old', 'a line went').includes('That time has gone'));
-  ok('basket: review shows only what is left after dropping a line', step('new', 'dropped a line').includes('YOUR BASKET Advertising · ') && step('new', 'dropped a line').includes('Total $300'), step('new', 'dropped a line'));
+  // Once the expired session is taken out, the advertising line is what is left,
+  // and the review shows that and only that. The ad used to be two lines here
+  // because two run lengths were on sale; a month is the only one now.
+  ok('basket: review shows only what is left when a line goes',
+    step('new', 'a line went').includes('Advertising · ') && step('new', 'a line went').includes('Total $500'),
+    step('new', 'a line went'));
+  ok('basket: dropping the last line empties the basket',
+    !step('new', 'dropped a line').includes('YOUR BASKET'), step('new', 'dropped a line'));
   await both('basket paid', {}, async (page, s, state) => {
     await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
     await click(page, '#bk-slots .bk-slot >> nth=2');

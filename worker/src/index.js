@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'admin-wallet-2026-12-14';
+const BUILD = 'ad-slot-monthly-2026-12-17';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4445,23 +4445,19 @@ function publicBundle(row, credits) {
 // the fox's name and next to his wallet connect, so every booking waits on
 // approval — and is refundable until it runs.
 
-// Sold in the units people think in — weeks, then months, then a year — with
-// the per-week price falling to a floor of $215 and staying there. Past about
-// three months the discount stops: there is one slot on the site, so a long
-// booking is not just a bigger sale, it is every other advertiser turned away
-// for that whole period, at today's price however much the site grows.
+// One length, one price: $500 for a month. The old ladder of weeks, months and
+// a year — and the volume discount that fell to a $215 floor — is gone. The
+// slot is sold by the month and by nothing else, so there is no per-week curve
+// left to hold up, and no length to compare against another.
 //
-// The curve is the same one it always was, lifted with the base rate: a tenth
-// off at two weeks, a fifth at a month, and a little over a quarter once the
-// floor is reached.
+// The one reduction that still applies is the Moon Ranger holder discount,
+// which covers the ad slot exactly as it covers every other service.
+//
+// `weeks` stays the unit the booking rows and the run arithmetic are written
+// in, so a month is stored as the four weeks it is; it is simply the only
+// value on sale.
 const BANNER_RATES = [
-  { weeks: 1, price: 300, label: '1 week' },      // $300 a week
-  { weeks: 2, price: 540, label: '2 weeks' },     // $270
-  { weeks: 3, price: 750, label: '3 weeks' },     // $250
-  { weeks: 4, price: 960, label: '1 month' },     // $240
-  { weeks: 13, price: 2800, label: '3 months' },  // $215
-  { weeks: 26, price: 5600, label: '6 months' },  // $215
-  { weeks: 52, price: 11200, label: '1 year' }    // $215
+  { weeks: 4, price: 500, label: '1 month' }
 ];
 
 function bannerRate(weeks) {
@@ -6333,10 +6329,18 @@ export default {
         const rates = BANNER_RATES.map(function (r) {
           return { weeks: r.weeks, price: r.price, label: r.label, startsAt: earliestBannerStart(runs, soonest, r.weeks) };
         });
+        // Same shape as /api/booking/types: the page should not have to work out
+        // which perk applies, and a holder needs to see the holder price before
+        // they commit, not discover it at the hold.
+        const adWallet = await getSession(request, env).catch(function () { return null; });
+        const adTier = adWallet ? await perkTier(env, adWallet) : null;
         return json(request, env, {
           rates: rates,
           nextFree: rates[0].startsAt,
           taken: !!live,
+          holderDiscountPct: HOLDER_DISCOUNT_PCT,
+          holder: !!adTier,
+          discountPct: discountPctFor(adTier),
           payTo: await treasuryFor(env, siteOf(url, null)),
           rules: 'Your creative is reviewed before it runs — no adult content, ' +
             'no unaudited token launches, nothing that impersonates anyone. If I ' +
@@ -6363,6 +6367,15 @@ export default {
         if (await tooManyHolds(env, 'banner_bookings', wallet)) {
           return json(request, env, { error: 'you already have an ad run waiting for payment — pay for it or let it lapse first' }, 409);
         }
+        // Moon Rangers get their 30% here too. The site has always promised it
+        // ("30% off Book The Fox — every service, and the advertising space"),
+        // but the slot used to charge rate.price flat, so a holder was quoted
+        // full price and paid it. Now that the ladder is gone this is the only
+        // reduction there is, so it has to be the one that works.
+        const adTier = await perkTier(env, wallet);
+        const adDiscountPct = discountPctFor(adTier);
+        const adTotal = Math.round(rate.price * (1 - adDiscountPct / 100) * 100) / 100;
+
         const ref = refCode('AD-', REF_LENGTH);
         const reference = newReference();
         const now = Date.now();
@@ -6386,7 +6399,7 @@ export default {
             'lamports, status, hold_until, name, contact, created_at, reference, site_slug) ' +
             "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (" + OVERLAPS_LIVE_BANNER + ')'
           ).bind(
-            ref, wallet, rate.weeks, starts, ends, rate.price, null, null,
+            ref, wallet, rate.weeks, starts, ends, adTotal, null, null,
             now + HOLD_MINUTES * 60000, name, contact, now, reference, adSite, ends, starts
           ).run();
           placed = r.meta.changes === 1;
@@ -6395,8 +6408,10 @@ export default {
 
         return json(request, env, {
           ref: ref, reference: reference, weeks: rate.weeks, startsAt: starts, endsAt: ends,
-          totalUsd: rate.price,
-          usdc: usdcUnits(rate.price), usdcMint: USDC_MINT,
+          totalUsd: adTotal,
+          baseUsd: rate.price,
+          discountPct: adDiscountPct,
+          usdc: usdcUnits(adTotal), usdcMint: USDC_MINT,
           payTo: adPayTo,
           holdUntil: now + HOLD_MINUTES * 60000,
           serverNow: now
