@@ -5674,6 +5674,13 @@ function stopPayPolling() {
   if (payClock) { clearInterval(payClock); payClock = null; }
 }
 
+// One payment per reference. sessionStorage so a reload mid-payment cannot
+// lose the signature either.
+function sentKey(ref) { return 'fox.sent.' + ref; }
+function rememberSignature(ref, sig) { try { sessionStorage.setItem(sentKey(ref), sig); } catch (e) { /* private mode */ } }
+function sentSignature(ref) { try { return sessionStorage.getItem(sentKey(ref)); } catch (e) { return null; } }
+function forgetSignature(ref) { try { sessionStorage.removeItem(sentKey(ref)); } catch (e) { /* private mode */ } }
+
 async function payWithWallet() {
   const ctx = window._pay;
   if (!ctx) return;
@@ -5697,11 +5704,31 @@ async function payWithWallet() {
   btn.textContent = 'Check your wallet…';
   ctx.paying = true;
   try {
-    const sig = await sendUsdc(ctx.d.payTo, ctx.d.usdc, ctx.d.reference);
-    btn.textContent = 'Confirming…';
+    // One payment per reference, however many times "Try again" is pressed.
+    // sendUsdc used to run on every click and the first signature was thrown
+    // away, so any failure after the money left became a second identical
+    // payment, of which only one was ever recorded — while the page promised
+    // "you will not be charged twice".
+    let sig = sentSignature(ctx.d.ref);
+    if (sig) {
+      btn.textContent = 'Confirming the payment you already sent…';
+    } else {
+      try {
+        sig = await sendUsdc(ctx.d.payTo, ctx.d.usdc, ctx.d.reference);
+      } catch (e) {
+        // A send that throws after broadcasting still carries its signature.
+        if (e && e.sentSignature) rememberSignature(ctx.d.ref, e.sentSignature);
+        throw e;
+      }
+      rememberSignature(ctx.d.ref, sig);
+      btn.textContent = 'Confirming…';
+    }
     const endpoint = ctx.kind === 'ad' ? '/api/banner/confirm'
       : ctx.kind === 'bundle' ? '/api/bundle/confirm'
-      : ctx.kind === 'points' ? '/api/points/confirm' : '/api/booking/confirm';
+      : ctx.kind === 'points' ? '/api/points/confirm'
+      // A basket used to fall through to /api/booking/confirm, which 404s on
+      // a cart reference — after the money had gone.
+      : ctx.kind === 'cart' ? '/api/cart/confirm' : '/api/booking/confirm';
     const res = await fetch(POINTS_API + endpoint, {
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' },
@@ -5710,6 +5737,7 @@ async function payWithWallet() {
     });
     const r = await res.json();
     if (r.refund) {
+      forgetSignature(ctx.d.ref);
       stopPayPolling();
       endPayHold();
       setPayStatus('ended', r.error);
@@ -6403,9 +6431,10 @@ function friendlyTxError(e) {
   const m = errorText(e);
   if (/reject|denied|cancell?ed|User rejected/i.test(m)) return 'You cancelled that in your wallet — nothing was charged.';
   if (/insufficient|0x1\b/i.test(m)) return 'Not enough SOL in that wallet to cover the booking plus network fees.';
-  if (/blockhash|expired|timed out|timeout/i.test(m)) return 'That took too long and the transaction expired. Nothing was charged — try again.';
+  if (/blockhash|expired/i.test(m)) return 'That took too long and the transaction expired, so nothing was charged — try again.';
+  if (/timed out|timeout/i.test(m)) return 'That took too long to confirm. If the payment did land, pressing try again confirms that one rather than sending another.';
   if (/already used|already/i.test(m)) return m;
-  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — you will not be charged twice.';
+  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — that confirms the payment you already sent, it does not send another.';
   return m || 'The payment did not go through.';
 }
 

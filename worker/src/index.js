@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'stocks-restricted-notice-2026-12-18';
+const BUILD = 'pay-once-and-settle-baskets-2026-12-18';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3906,6 +3906,36 @@ async function markBundlePaid(env, ref, signature) {
   }
 }
 
+/// A settled payment has to reach what was bought. This used to be written out
+/// at each settling site, and watchPayment — the page's own poll, which settles
+/// most payments — was missing it. A basket then sat 'paid' with its lines
+/// 'held': the sweep skipped it (it only looks at unpaid groups), a later
+/// confirm answered alreadyPaid without repairing, and an hour later the lines
+/// expired and the hour went back on sale, bought and paid for.
+async function passPaymentOn(env, kind, ref, signature) {
+  if (kind === CHECKOUTS.cart) return markCartPaid(env, ref, signature);
+  if (kind === CHECKOUTS.bundle) return markBundlePaid(env, ref, signature);
+  if (kind === CHECKOUTS.booking) return calendarSync(env, 'booking', ref);
+}
+
+/// Baskets and bundles that are paid but whose lines are not. Repairing is for
+/// the sweep rather than the 2s poll: the check costs reads, and marking again
+/// re-sends the booked alerts.
+async function repairPaidGroups(env) {
+  const stuck = [
+    [CHECKOUTS.cart, "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' AND (" +
+      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired'))) LIMIT 25"],
+    [CHECKOUTS.bundle, "SELECT b.ref AS ref, b.signature AS signature FROM bundles b WHERE b.status = 'paid' AND " +
+      "EXISTS (SELECT 1 FROM bookings WHERE bundle_ref = b.ref AND status IN ('held','expired')) LIMIT 25"],
+  ];
+  for (const [kind, sql] of stuck) {
+    let rows;
+    try { rows = await env.DB.prepare(sql).all(); } catch (e) { continue; }
+    for (const r of rows.results || []) await passPaymentOn(env, kind, r.ref, r.signature);
+  }
+}
+
 /// The payment page only watches while it is open. This finds payments made
 /// after it closed — or after it stopped looking — so "the payment is still
 /// found" is true. Runs from the scheduled handler.
@@ -3927,11 +3957,11 @@ async function reconcilePayments(env) {
       if (!settled) continue;
       // A basket found this way has to pass the payment on to its lines, the
       // same as when the page confirms it.
-      if (kind === CHECKOUTS.cart && settled.status === 'paid') await markCartPaid(env, b.ref, sig);
-      if (kind === CHECKOUTS.bundle && settled.status === 'paid') await markBundlePaid(env, b.ref, sig);
-      if (kind === CHECKOUTS.booking && settled.status === 'paid') await calendarSync(env, 'booking', b.ref);
+      if (settled.status === 'paid') await passPaymentOn(env, kind, b.ref, sig);
     }
   }
+  // And anything an earlier settling left half-done.
+  await repairPaidGroups(env);
 }
 
 /// Answers the payment page's poll. The payer may never have touched this site,
@@ -3963,6 +3993,9 @@ async function watchPayment(request, env, kind, ref) {
   }
   if (s.status === 'unpaid') return json(request, env, { status: unpaid, note: s.error });
   if (s.status === 'settling') return json(request, env, { status: unpaid });
+  // The poll settles most payments, so this is where a basket's lines get
+  // paid. Leaving it out is what let a paid basket lose its booking.
+  if (s.status === 'paid') await passPaymentOn(env, kind, b.ref, sig);
   return json(request, env, { status: s.status, signature: sig });
 }
 
