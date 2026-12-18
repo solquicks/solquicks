@@ -117,9 +117,10 @@ function friendlyTxError(e: unknown): string {
   const m = errorText(e);
   if (/reject|denied|cancell?ed|User rejected/i.test(m)) return 'You cancelled that in your wallet — nothing was charged.';
   if (/insufficient|0x1\b/i.test(m)) return 'Not enough SOL in that wallet to cover the booking plus network fees.';
-  if (/blockhash|expired|timed out|timeout/i.test(m)) return 'That took too long and the transaction expired. Nothing was charged — try again.';
+  if (/blockhash|expired/i.test(m)) return 'That took too long and the transaction expired, so nothing was charged — try again.';
+  if (/timed out|timeout/i.test(m)) return 'That took too long to confirm. If the payment did land, pressing try again confirms that one rather than sending another.';
   if (/already used|already/i.test(m)) return m;
-  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — you will not be charged twice.';
+  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — that confirms the payment you already sent, it does not send another.';
   return m || 'The payment did not go through.';
 }
 
@@ -384,6 +385,24 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     return stop;
   }, [ctx, d.ref, endHold, kind, stop]);
 
+  // One payment per reference, however many times "Try again" is pressed.
+  // sendUsdc used to run on every click and the first signature was thrown
+  // away, so any failure AFTER the money left — a 500 from confirm, a network
+  // that had not caught up, the basket's missing confirm route — became a
+  // second identical payment, of which only one was ever recorded. The page
+  // even promised "you will not be charged twice" while doing exactly that.
+  // Kept in sessionStorage so a reload mid-payment cannot lose it either.
+  const sentKey = (ref: string) => 'fox.sent.' + ref;
+  const rememberSent = (ref: string, sig: string) => {
+    try { sessionStorage.setItem(sentKey(ref), sig); } catch { /* private mode */ }
+  };
+  const alreadySent = (ref: string): string | null => {
+    try { return sessionStorage.getItem(sentKey(ref)); } catch { return null; }
+  };
+  const forgetSent = (ref: string) => {
+    try { sessionStorage.removeItem(sentKey(ref)); } catch { /* private mode */ }
+  };
+
   const payWithWallet = async () => {
     setMsg(NO_MSG);
     if (Date.now() >= deadline.current) {
@@ -401,10 +420,33 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     setBtn({ text: 'Check your wallet…', disabled: true });
     paying.current = true;
     try {
-      const sig = await sendUsdc(d.payTo, d.usdc, d.reference);
-      setBtn({ text: 'Confirming…', disabled: true });
+      // A payment already sent for this reference is confirmed again, never
+      // repeated. A send that throws after broadcasting still carries its
+      // signature, and that counts as sent.
+      const kept = alreadySent(d.ref);
+      let sig: string;
+      if (kept) {
+        sig = kept;
+        setBtn({ text: 'Confirming the payment you already sent…', disabled: true });
+      } else {
+        try {
+          sig = await sendUsdc(d.payTo, d.usdc, d.reference);
+        } catch (e) {
+          const sent = (e as Any)?.sentSignature;
+          if (sent) rememberSent(d.ref, sent);
+          throw e;
+        }
+        rememberSent(d.ref, sig);
+        setBtn({ text: 'Confirming…', disabled: true });
+      }
       const endpoint =
-        kind === 'ad' ? '/api/banner/confirm' : kind === 'bundle' ? '/api/bundle/confirm' : kind === 'points' ? '/api/points/confirm' : '/api/booking/confirm';
+        kind === 'ad' ? '/api/banner/confirm'
+          : kind === 'bundle' ? '/api/bundle/confirm'
+          : kind === 'points' ? '/api/points/confirm'
+          // A basket used to fall through to /api/booking/confirm, which 404s
+          // on a cart reference — after the money had gone.
+          : kind === 'cart' ? '/api/cart/confirm'
+          : '/api/booking/confirm';
       const token = getState().session.token;
       const res = await fetch(POINTS_API + endpoint, {
         method: 'POST',
@@ -418,6 +460,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       });
       const r = await res.json();
       if (r.refund) {
+        forgetSent(d.ref);
         stop();
         endHold(false);
         setStatus({ cls: 'ended', text: r.error });
@@ -429,6 +472,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
         return;
       }
       stop();
+      forgetSent(d.ref);
       ctx.onPaid(sig);
     } catch (e) {
       setMsg(
