@@ -182,14 +182,15 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
       setPosition(null);
       return;
     }
-    let next: Bal;
-    try {
-      const [usdc, held, sol] = await Promise.all([tokenBalance(pk, USDC_MINT), tokenBalance(pk, USDC_PLUS_MINT), tokenBalance(pk, SOL_MINT)]);
-      next = { usdc, held, sol };
-    } catch {
-      // A balance that could not be read is not a balance of zero.
-      next = NO_BAL;
-    }
+    // Read the three independently. Promise.all used to throw all three away
+    // when any one of them failed, so a single throttled RPC call emptied a
+    // position that was perfectly fine — and a figure that could not be read
+    // is not a figure of zero, so each one falls back to what it already was.
+    const prev = balRef.current;
+    const [usdc, held, sol] = (
+      await Promise.allSettled([tokenBalance(pk, USDC_MINT), tokenBalance(pk, USDC_PLUS_MINT), tokenBalance(pk, SOL_MINT)])
+    ).map((r, i) => (r.status === 'fulfilled' ? r.value : [prev.usdc, prev.held, prev.sol][i]));
+    const next: Bal = { usdc, held, sol };
     balRef.current = next;
     setBal(next);
     void paintPosition(next.held);
@@ -207,7 +208,12 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
         await new Promise((r) => setTimeout(r, i === 0 ? 1200 : 2500));
         if (watching.current !== 'on') return;
         await loadBalances(i === 0);
-        if (balRef.current.held !== before) return;
+        // Only a figure we actually read counts as the deposit landing. A read
+        // that failed leaves null here, and null !== before, so treating any
+        // difference as settled stopped the wait on the first hiccup and left
+        // the old total on screen — the very bug this loop exists to prevent.
+        const now = balRef.current.held;
+        if (now !== null && now !== before) return;
       }
     },
     [loadBalances],
