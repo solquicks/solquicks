@@ -12,7 +12,6 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
-import Cleanup from './Cleanup';
 import Savings from './Savings';
 import Swap from './Swap';
 import type { PointsHold } from './Store';
@@ -23,7 +22,7 @@ import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
 import Particles from './Particles';
-import Portfolio from './Portfolio';
+import WalletManager from './WalletManager';
 import Profile from './Profile';
 import Revenue from './Revenue';
 import TokenCheck from './TokenCheck';
@@ -178,10 +177,8 @@ export default function SiteApp() {
               <Swap active={active === 'swap'} onConnect={connectAndWait} />
             ) : t.tab === 'defi' ? (
               <Savings active={active === 'defi'} onConnect={() => setModal(true)} />
-            ) : t.tab === 'cleanup' ? (
-              <Cleanup onConnect={connectAndWait} />
-            ) : t.tab === 'portfolio' ? (
-              <Portfolio active={active === 'portfolio'} onConnect={connectAndWait} />
+            ) : t.tab === 'cleanup' || t.tab === 'portfolio' ? (
+              <WalletManager side={t.tab} active={active === t.tab} onConnect={connectAndWait} onSwitch={switchTab} />
             ) : t.tab === 'check' ? (
               <TokenCheck />
             ) : t.tab === 'revenue' ? (

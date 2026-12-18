@@ -78,7 +78,7 @@ try {
     if (p === '/') {
       // React handled the click, so the page's own scripts ran.
       await page.click('#nav-trigger');
-      const swap = page.locator('button', { hasText: /^Swap$/ }).first();
+      const swap = page.locator('button', { hasText: /^Token Swap$/ }).first();
       await swap.click();
       await page.waitForFunction(() => location.hash === '#swap', null, { timeout: 5000 }).catch(() => {});
       eq('the app runs: a menu click opens the swap', await page.evaluate(() => location.hash), '#swap');

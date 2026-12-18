@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'ad-slot-monthly-2026-12-17';
+const BUILD = 'feature-names-2026-12-17';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2302,10 +2302,10 @@ const LAUNCH_SOCIALS = [
 ];
 
 const LAUNCH_FEATURES = [
-  { id: 'swap',      name: 'Swap',      earns: true,  live: false, blurb: 'Every Solana token, routed by Jupiter. You take a fee on every swap.' },
-  { id: 'store',     name: 'Store',     earns: true,  live: true,  blurb: 'Sell merch or anything physical, paid in crypto.' },
+  { id: 'swap',      name: 'Token Swap', earns: true, live: false, blurb: 'Every Solana token, routed by Jupiter. You take a fee on every swap.' },
+  { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Sell merch or anything physical, paid in crypto.' },
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
-  { id: 'cleanup',   name: 'Cleanup',   earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
+  { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
   { id: 'gacha',     name: 'Gacha',     earns: true,  live: false, blurb: 'Pulls for something from your collection.' },
   { id: 'wishlist',  name: 'Wishlist',  earns: true,  live: false, blurb: 'Your wishlist, paid straight from a wallet.' },
   { id: 'defi',      name: 'Savings',   earns: true,  live: true,  blurb: 'Deposit USDC and earn on it.' },

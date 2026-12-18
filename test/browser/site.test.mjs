@@ -906,8 +906,9 @@ try {
     (els) => els.filter((e) => !e.hidden).map((e) => e.dataset.tab));
   eq('the menu holds what is left', menuTabs.join(','),
     // Sorted by the name on screen, so renaming DeFi to Savings moves it down
-    // past Referrals. That is the rule working, not the order being wrong.
-    'links,cleanup,leaderboard,gacha,games,mine,moon,referrals,defi,travel,wishlist');
+    // past Referrals, and renaming Cleanup to Wallet Manager moves it down past
+    // Travel. That is the rule working, not the order being wrong.
+    'links,leaderboard,gacha,games,mine,moon,referrals,defi,travel,cleanup,wishlist');
 
   // The Launchpad is reached from the badge in the corner, which is on every
   // page of every site built from this template. It was in this menu as well;
@@ -4014,7 +4015,9 @@ try {
 
     eq('the three they picked are in the bar',
       (await page.$$eval('.nav-quick-btn', (els) => els.map((e) => e.textContent.trim()))).join(','),
-      'Swap,Store,Book');
+      // "Token Swap" reads in full here because the long half is only hidden by
+      // width, not removed from the button.
+      'Token Swap,Merch,Book');
     eq('and the fourth is in the menu',
       (await page.$$eval('.nav-item[data-tab]', (els) => els.map((e) => e.dataset.tab))).join(','),
       'links,cleanup');

@@ -7,6 +7,7 @@ import { BOARD_OPENS_AT, POINTS_API } from '@/lib/config';
 import { errorText, sendVersionedTx, tokenBalance } from '@/lib/send';
 import { getState, setState, useSiteState } from '@/lib/store';
 import { sendProtectedSwap, swapWithFee, systemTransferIx } from '@/lib/swaptx';
+import TokenSafety from './TokenSafety';
 import Stocks from './Stocks';
 
 // The Swap tab (Jupiter through the Worker): market strip, token picker, quote,
@@ -1281,7 +1282,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
   return (
     <>
       <div className="bk-intro">
-        <div className="bk-lead">Swap</div>
+        <div className="bk-lead">Token Swap</div>
       </div>
       <div className="mk-strip" id="mk-strip" hidden={!m.market} aria-label="Popular token prices, tap one to buy it">
         {(m.market || []).map((t) => (
@@ -1433,6 +1434,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           </div>
         </div>
 
+        <TokenSafety mint={m.pair.out?.mint} symbol={m.pair.out?.symbol} />
         <div className="sw-detail" id="sw-detail" hidden={!m.detailShown}>
           <div className="sw-line">
             <span>

@@ -2,24 +2,14 @@
 
 import { useState } from 'react';
 import { compactUsd, getJson, MINT_RE, shortAddr, usd, type SafetyAnswer } from '@/lib/finance';
+import { ICON, order, SUMMARY } from './TokenSafety';
 
 // Paste a token address, see what its owners can still do to holders: mint
 // more, freeze, take tokens back, charge on every transfer. Read from the mint
 // itself on chain, plus Jupiter's verified list and liquidity.
-
-const SUMMARY: Record<SafetyAnswer['summary'], { title: string; cls: string; text: string }> = {
-  standard: { title: 'Looks standard', cls: 'ok', text: 'Nothing on this list stands out. That says nothing about whether the price will hold.' },
-  minor: { title: 'One thing to know', cls: 'minor', text: 'One point below is worth understanding before you buy.' },
-  caution: { title: 'Be careful', cls: 'caution', text: 'Several of the team’s powers below are still switched on.' },
-  high: { title: 'High risk', cls: 'high', text: 'Someone other than you can take, block or tax these tokens.' },
-  issuer: {
-    title: 'Issuer-controlled',
-    cls: 'caution',
-    text: 'A tokenized stock. Backed Finance, the issuer, can freeze, pause, recover and mint these tokens to follow securities rules. That is normal for this kind of token, and it means you rely on the issuer.',
-  },
-};
-
-const ICON: Record<string, string> = { ok: '✓', low: '•', medium: '!', high: '✕' };
+//
+// The same verdict now also runs by itself inside the swap, against the token
+// you are about to receive; this tab is for looking up one you are not buying.
 
 export default function TokenCheck() {
   const [typed, setTyped] = useState('');
@@ -128,8 +118,4 @@ export default function TokenCheck() {
       </div>
     </>
   );
-}
-
-function order(level: string): number {
-  return level === 'high' ? 3 : level === 'medium' ? 2 : level === 'low' ? 1 : 0;
 }
