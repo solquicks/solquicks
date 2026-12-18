@@ -591,7 +591,7 @@ function siteKnown() {
 }
 
 const TAB_NAMES = {
-  swap: 'Swap', store: 'Store', book: 'Book', cleanup: 'Cleanup',
+  swap: 'Token Swap', store: 'Merch', book: 'Book', cleanup: 'Wallet Manager',
   gacha: 'Gacha', wishlist: 'Wishlist', defi: 'Savings', referrals: 'Referrals',
   mine: 'Mine Bitcoin', travel: 'Travel', games: 'Games'
 };

@@ -57,10 +57,10 @@ const section = (s) => console.log('\n── ' + s + ' ──');
 const net = { created: null, createdAuth: null, signed: [],  slugTaken: ['taken'], registered: ['google.io'], invites: ['FOX-ALPHA'] };
 
 const FEATURES = [
-  { id: 'swap', name: 'Swap', earns: true, live: false, blurb: 'Every Solana token, routed by Jupiter.' },
-  { id: 'store', name: 'Store', earns: true, live: true, blurb: 'Sell merch, paid in crypto.' },
+  { id: 'swap', name: 'Token Swap', earns: true, live: false, blurb: 'Every Solana token, routed by Jupiter.' },
+  { id: 'store', name: 'Merch', earns: true, live: true, blurb: 'Sell merch, paid in crypto.' },
   { id: 'book', name: 'Bookings', earns: true, live: true, blurb: 'Sell your time.' },
-  { id: 'cleanup', name: 'Cleanup', earns: false, live: true, blurb: 'Reclaim rent.' },
+  { id: 'cleanup', name: 'Wallet Manager', earns: false, live: true, blurb: 'Reclaim rent.' },
   { id: 'gacha', name: 'Gacha', earns: true, live: false, blurb: 'Pulls for something.' },
   { id: 'wishlist', name: 'Wishlist', earns: true, live: false, blurb: 'Your wishlist.' },
   { id: 'defi', name: 'DeFi', earns: true, live: false, blurb: 'Lending and earning.' },
@@ -306,7 +306,7 @@ try {
   // Every earner, not the first six. The cap quietly dropped whichever were
   // added last, which is always the newest thing worth showing off.
   const earns = await page.$$eval('#earns .earn b', (e) => e.map((x) => x.textContent.trim()));
-  ok('and lists what actually earns', earns.includes('Swap'), earns.join(','));
+  ok('and lists what actually earns', earns.includes('Token Swap'), earns.join(','));
   eq('all of them, not the first few', earns.length, FEATURES.filter((f) => f.earns).length);
 
   // The claim on this card is that a creator's domain becomes an asset they
@@ -475,7 +475,7 @@ try {
   eq('nothing is in the preview yet', (await pv.tabs())[0], 'your pages');
 
   await page.locator('.feat[data-id="swap"]').click();
-  eq('a pick fills the first slot', (await page.locator('.slot.filled .slot-name').first().textContent()).trim(), 'Swap');
+  eq('a pick fills the first slot', (await page.locator('.slot.filled .slot-name').first().textContent()).trim(), 'Token Swap');
   eq('and the card says where it went',
     (await page.locator('.feat[data-id="swap"] .feat-where').textContent()).trim(), '✓ In the top bar');
   ok('with two slots still asked for', /Pick 2 more/.test(await page.textContent('#feats-head')));
@@ -487,22 +487,22 @@ try {
     await page.textContent('#feats-msg'));
 
   await page.locator('.feat[data-id="book"]').click();
-  eq('three fills the bar', (await pv.tabs()).join(','), 'Swap,Store,Bookings');
+  eq('three fills the bar', (await pv.tabs()).join(','), 'Token Swap,Merch,Bookings');
   eq('every slot is taken', await page.locator('.slot.filled').count(), 3);
   ok('and it stops asking for more', /goes in the menu/.test(await page.textContent('#feats-head')),
     await page.textContent('#feats-head'));
 
   await page.locator('.feat[data-id="cleanup"]').click();
-  eq('a fourth goes to the menu, not the bar', (await pv.tabs()).join(','), 'Swap,Store,Bookings');
+  eq('a fourth goes to the menu, not the bar', (await pv.tabs()).join(','), 'Token Swap,Merch,Bookings');
   eq('and is labelled as such',
     (await page.locator('.feat[data-id="cleanup"] .feat-where').textContent()).trim(), '✓ In the menu');
-  ok('the summary says both', /Top bar: Swap, Store, Bookings/.test(await page.textContent('#picked')) &&
-    /In the menu: Cleanup/.test(await page.textContent('#picked')), await page.textContent('#picked'));
+  ok('the summary says both', /Top bar: Token Swap, Merch, Bookings/.test(await page.textContent('#picked')) &&
+    /In the menu: Wallet Manager/.test(await page.textContent('#picked')), await page.textContent('#picked'));
 
   // Taking one out of a slot: the menu page that was chosen first moves up.
   await page.locator('.slot.filled .slot-drop').nth(1).click();
   eq('dropping one out of a slot lets the next take its place',
-    (await pv.tabs()).join(','), 'Swap,Bookings,Cleanup');
+    (await pv.tabs()).join(','), 'Token Swap,Bookings,Wallet Manager');
   eq('and the one dropped is off the site entirely',
     (await page.locator('.feat[data-id="store"] .feat-where').textContent()).trim(), '');
   // Four picks minus one is still three, so the bar refills itself from the
@@ -512,9 +512,9 @@ try {
     await page.textContent('#feats-head'));
 
   await page.locator('.feat[data-id="store"]').click();
-  eq('picking it again leaves the bar alone', (await pv.tabs()).join(','), 'Swap,Bookings,Cleanup');
+  eq('picking it again leaves the bar alone', (await pv.tabs()).join(','), 'Token Swap,Bookings,Wallet Manager');
   ok('and puts it in the menu, where there is room',
-    /In the menu: Store/.test(await page.textContent('#picked')), await page.textContent('#picked'));
+    /In the menu: Merch/.test(await page.textContent('#picked')), await page.textContent('#picked'));
 
   // Back to what the rest of this expects, which also checks un-picking.
   for (const id of ['swap', 'store', 'book', 'cleanup']) {
@@ -696,7 +696,7 @@ try {
     eq('the name is back', await page.inputValue('#f-name'), 'Ripple');
     eq('the bio with it', await page.inputValue('#f-tagline'), 'Making waves since 2019');
     eq('and the links', await page.inputValue('#soc-x'), '@ripple');
-    eq('the pages they picked', await pv.tabs().then((t) => t.join(',')), 'Swap,Store,Bookings');
+    eq('the pages they picked', await pv.tabs().then((t) => t.join(',')), 'Token Swap,Merch,Bookings');
     ok('the picture too', /^data:image\/png;base64,/.test(
       await page.$eval('#pv-avatar', (e) => e.getAttribute('src') || '')));
     eq('and the wallet their money was going to', (await page.textContent('#wallet-addr')).trim(), ALREADY);
@@ -835,7 +835,7 @@ try {
   ok('the review names the site', /Ripple/.test(review));
   ok('its address', /ripple\.solquicks\.com/.test(review));
   ok('the domain being reserved', /ripple\.io/.test(review));
-  ok('what goes in the bar', /Swap, Store, Bookings/.test(review), review);
+  ok('what goes in the bar', /Token Swap, Merch, Bookings/.test(review), review);
   ok('and the split, one more time', /99% cash · 1% fee/.test(review) && !/token ·/.test(review), review);
 
   // Nothing touches Solana when this is pressed — the site is made and the

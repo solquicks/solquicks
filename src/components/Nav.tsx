@@ -68,7 +68,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
   const current = tabDef(active);
   const quickText = (tab: string) => {
     const l = tabDef(tab)?.quickLabel;
-    return l ? l.short + (l.long || '') : tabName(tab);
+    return l ? (l.pre || '') + l.short + (l.long || '') : tabName(tab);
   };
   const currentLabel = quickTabs.includes(active) ? quickText(active) : current ? current.name : '';
 
@@ -92,6 +92,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
           const label = def?.quickLabel;
           return (
             <button key={tab} className={'nav-quick-btn' + (active === tab ? ' active' : '')} data-tab={tab} onClick={() => pick(tab)}>
+              {label?.pre && <span className="nav-long">{label.pre}</span>}
               {label ? label.short : tabName(tab)}
               {label?.long && <span className="nav-long">{label.long}</span>}
             </button>
