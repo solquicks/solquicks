@@ -1879,18 +1879,19 @@ async function loadDefiBalances() {
     paintDefiButton();
     return;
   }
-  try {
-    const [usdc, held, sol] = await Promise.all([
-      tokenBalance(Wallet.pubkey, USDC_MINT),
-      tokenBalance(Wallet.pubkey, USDC_PLUS_MINT),
-      tokenBalance(Wallet.pubkey, SOL_MINT)
-    ]);
-    defi.usdc = usdc; defi.held = held; defi.sol = sol;
-  } catch (e) {
-    // A balance that could not be read is not a balance of zero. Showing
-    // zero would tell somebody they have nothing when they may have plenty.
-    defi.usdc = null; defi.held = null; defi.sol = null;
-  }
+  // Read the three independently. Promise.all threw all three away when any
+  // one of them failed, so a single throttled RPC call emptied a position that
+  // was perfectly fine. A balance that could not be read is not a balance of
+  // zero either — showing zero would tell somebody they have nothing when they
+  // may have plenty — so each one keeps the figure it already had.
+  const settled = await Promise.allSettled([
+    tokenBalance(Wallet.pubkey, USDC_MINT),
+    tokenBalance(Wallet.pubkey, USDC_PLUS_MINT),
+    tokenBalance(Wallet.pubkey, SOL_MINT)
+  ]);
+  const was = [defi.usdc, defi.held, defi.sol];
+  const got = settled.map(function (r, i) { return r.status === 'fulfilled' ? r.value : was[i]; });
+  defi.usdc = got[0]; defi.held = got[1]; defi.sol = got[2];
   paintDefiBalance();
   paintDefiPosition();
   paintDefiButton();
@@ -1906,7 +1907,10 @@ async function settleDefiBalances(before) {
     await new Promise(function (r) { setTimeout(r, i === 0 ? 1200 : 2500); });
     if (!Wallet.pubkey) return;
     await loadDefiBalances();
-    if (defi.held !== before) return;
+    // Only a figure we actually read counts as the deposit landing: a failed
+    // read leaves null, and null !== before, so any-difference-means-settled
+    // stopped the wait on the first hiccup and left the old total on screen.
+    if (defi.held !== null && defi.held !== before) return;
   }
 }
 
