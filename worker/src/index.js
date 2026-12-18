@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'feature-names-2026-12-17';
+const BUILD = 'stock-baselines-kept-2026-12-18';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([

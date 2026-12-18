@@ -111,6 +111,30 @@ section('stocks: the cron learns what is normal, then flags a jump');
   eq('history refuses a mint that is not an xStock', (await call(env, 'GET', '/api/finance/stocks/history?mint=' + wallet(5))).status, 400);
 }
 
+section('stocks: what is usual is worked out a few times a day, not on every visit');
+{
+  // That query reads every row of stock_gaps. Run on each request, it used up
+  // D1's daily read limit and took every database route down with it.
+  const env = freshEnv();
+  setClock(START);
+  env._cache = { async match() {}, async put() {} };
+  for (let i = 0; i < 30; i++) {
+    spyGap = (i % 2 ? 15 : 5) / 10000;
+    await runScheduled(env);
+    advance(10 * MIN);
+  }
+  let scans = 0;
+  const prepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = (sql) => { if (/AVG\(gap_bps\)/.test(sql)) scans++; return prepare(sql); };
+  for (let i = 0; i < 5; i++) await call(env, 'GET', '/api/finance/stocks');
+  eq('five visits, one scan', scans, 1);
+  const r = await call(env, 'GET', '/api/finance/stocks');
+  eq('the kept answer still has the usual gap', r.body.stocks[0].usualBps, 10);
+  advance(6 * HOUR + MIN);
+  await call(env, 'GET', '/api/finance/stocks');
+  eq('and it is worked out again after six hours', scans, 2);
+}
+
 section('stocks: a stale stock price is not recorded');
 {
   const env = freshEnv();
