@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { USDC_PLUS_MINTS } from '@/lib/config';
 import { PublicKey, TransactionInstruction } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { api } from '@/lib/api';
@@ -13,7 +14,11 @@ import { getState, setState, useSiteState } from '@/lib/store';
 // balance is permanent. The two are kept apart at every step, and nothing that
 // still holds anything is ever selected on the user's behalf. Rules kept:
 // no price does not mean worthless, wrapped SOL is never burned (closing it
-// unwraps), frozen accounts are left out of everything.
+// unwraps), frozen accounts are left out of everything — and a Savings
+// deposit is never offered for burning. USDC+ is a fungible token with a
+// balance and usually no listed price, so it looked exactly like a dead
+// airdrop here; burning it would destroy a real deposit for good. Withdrawing
+// is what empties it, and that belongs in Savings.
 
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const CLOSE_PER_TX = 18;
@@ -52,10 +57,10 @@ interface Msg {
 }
 
 const emptyAccounts = (s: Scan) => s.accounts.filter((a) => a.empty && !a.frozen);
-const heldAccounts = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.mint !== WSOL_MINT);
+const heldAccounts = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
 const wrappedSol = (s: Scan) => s.accounts.filter((a) => a.mint === WSOL_MINT && !a.empty && !a.frozen);
-const nftsOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT);
-const tokensOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT);
+const nftsOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
+const tokensOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
 const labelOf = (a: Account) => a.name || a.symbol || a.mint.slice(0, 6) + '…' + a.mint.slice(-4);
 const amt = (n: number, d = 6) => n.toLocaleString(undefined, { maximumFractionDigits: d });
 

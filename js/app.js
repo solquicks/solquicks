@@ -3045,6 +3045,10 @@ function signatureOf(value) {
 // nothing that still holds anything is ever selected on the user's behalf.
 var clScan = null;
 var clSelected = {};
+// A Savings deposit is never offered for burning: USDC+ is a fungible token
+// with a balance and usually no listed price, so it looked exactly like a dead
+// airdrop here, and burning it would destroy a real deposit. Withdrawing is
+// what empties it, and that belongs in the Savings tab.
 const WSOL_MINT = 'So11111111111111111111111111111111111111112';
 const CLOSE_PER_TX = 18;
 const BURN_PER_TX = 8;
@@ -3091,7 +3095,7 @@ function clEmptyAccounts() {
 }
 function clHeldAccounts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -3106,12 +3110,12 @@ function clWrappedSol() {
 
 function clNfts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 function clTokens() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT;
+    return !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
