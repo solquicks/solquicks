@@ -143,6 +143,19 @@ export default function Stocks({ active, onBuy }: { active: boolean; onBuy: (min
         Tokens that track US stocks and trade around the clock. <b>Gap</b> is how far the token’s price is from the real stock’s.
         {data && !data.marketOpen && ' While the market is closed, the comparison is with the last close.'}
       </p>
+      {/* Said plainly where xStocks are not sold, and said to that visitor
+          only — the figure comes per request, never from the shared cache.
+          The prices stay below it: they are information, and a notice that
+          hid them would tell somebody less than the warning does. Buying is
+          left alone, because eligibility is the visitor's to confirm and an
+          IP is a guess a VPN moves. */}
+      {data?.restricted && (
+        <p className="fi-restricted" id="fi-restricted">
+          <b>xStocks are not sold where you appear to be{data.country ? ' (' + data.country + ')' : ''}.</b>{' '}
+          The prices below are information only. If that is wrong — a VPN or a work network can place you in
+          another country — check Backed Finance&rsquo;s own terms, which decide who is eligible, not this page.
+        </p>
+      )}
       <p className="fi-eligibility">
         xStocks are issued by Backed Finance and are not available to US persons or residents of some other countries. Check that you are eligible before buying.
         Prices are information, not advice.

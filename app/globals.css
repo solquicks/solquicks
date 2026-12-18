@@ -2600,6 +2600,13 @@
   font-size: 0.76rem; line-height: 1.5; color: var(--ink-soft); background: var(--cream);
   border: 2px solid #E7DFD2; border-radius: 10px; padding: 8px 11px; margin: 0 0 12px;
 }
+/* Louder than the general eligibility note above, because it applies to the
+   person reading it rather than to someone. The prices stay visible below. */
+.fi-restricted {
+  font-size: 0.8rem; line-height: 1.55; color: var(--ink); background: var(--orange-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px;
+}
+.fi-restricted b { color: var(--orange-deep); }
 .fi-note { font-size: 0.82rem; color: var(--muted); font-weight: 700; padding: 10px 0; }
 .fi-foot { font-size: 0.72rem; color: var(--muted); line-height: 1.5; margin: 12px 0 0; }
 .fi-muted { color: var(--muted); }
