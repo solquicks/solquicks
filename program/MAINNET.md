@@ -16,7 +16,7 @@ control the [audit](../docs/audits/solana-stride-2026-12-13.md) found open.
 
 | Gate | STRIDE | Status |
 |---|---|---|
-| Independent review of the program (Tony at minimum, a paid audit if staked value grows) | P2.1 / P2.3 | open |
+| Independent review of the program (a paid audit if staked value grows) | P2.1 / P2.3 | **waived by the owner 2026-12-18, not done**; launch does not wait for it |
 | `security_txt!` embedded in the program, so the Explorer shows how to report a bug | P3.3 | done (2026-12-14); seen in the verifiable `.so` 2026-12-18 |
 | Verifiable build that matches the deployed bytes | S4.2 | build proven repeatable 2026-12-18; rebuild from the launch commit, then Phase 5 |
 | Upgrade authority held by a Squads multisig, not one key | G2.2 | open: no multisig yet |
@@ -48,13 +48,17 @@ lose it after and nothing breaks, because upgrade authority is a separate key.
 
 | | |
 |---|---|
-| Program rent, exact size | **1.6643 SOL** (262,632-byte binary) |
-| Program rent, 2× upgrade headroom | 3.3276 SOL |
-| Config account rent | 0.0016 SOL |
-| Deployer needs | **~1.8 SOL** (exact size) or ~3.5 SOL (headroom) |
+| Program rent, exact size | **0.6221 SOL** (241,424-byte binary) |
+| Program rent, 2× upgrade headroom | about 1.24 SOL |
+| Config account rent | under 0.002 SOL |
+| Deployer needs | **~0.8 SOL** (exact size, with room for fees) or ~1.4 SOL (headroom) |
+
+Mainnet rent has come down since the first version of this table. Read on chain
+2026-12-18; check again on the day with `solana rent 241469 -u mainnet-beta`
+(the binary plus 45 bytes of header).
 
 Recommend exact size. A future upgrade that grows the binary can extend the
-buffer then; paying 1.66 SOL now to avoid a maybe-later step isn't worth it.
+buffer then; paying double now to avoid a maybe-later step isn't worth it.
 
 Current balances (checked 2026-09-09): deployer
 `Fwj6BE9ea7cexku9vhAwDwhhMsHN4bzzhnT2baKRayDk` has **0 SOL**; Seeker has
@@ -68,8 +72,9 @@ authority and devnet config admin. Back it up with the program keypair.
 
 ## Phase 0 — before anything touches mainnet
 
-- [ ] **Tony has reviewed** `program/REVIEW.md`. This is the last point where a
-      finding is cheap.
+- [x] **Independent review waived** by the owner (2026-12-18). Nobody outside
+      this project has reviewed the program. `program/REVIEW.md` is still ready
+      for a reviewer, and a finding is cheapest before real Rangers are staked.
 - [x] **`security_txt!` added to `programs/moon-stake/src/lib.rs`** (2026-12-14,
       `solana-security-txt` 1.1.3, gated on `not(feature = "no-entrypoint")`).
       It points at pages, not inline addresses, so contacts can change without
@@ -145,7 +150,7 @@ authority and devnet config admin. Back it up with the program keypair.
       wallet. **Before launch, open it in the laptop browser with `?devnet=1`**
       and check the admin wallet connects and gets its signing prompt.
 - [ ] Program keypair backed up somewhere that is not this laptop.
-- [ ] Deployer funded with ~1.8 SOL.
+- [ ] Deployer funded with ~0.8 SOL.
 - [ ] **Admin wallet created**: a new account in the laptop's browser wallet
       (Solflare or Backpack), used for nothing else. Not the deployer key, not
       your everyday wallet. Write its address here and back up its recovery
@@ -178,10 +183,12 @@ behind the same extension removes this risk if it is ever wanted.
 
 ## Phase 1 — deploy
 
+Use Solana CLI **4.x** (`solana --version`); 3.1.10 refuses v3 binaries.
+
 ```bash
 cd program
 solana config set --url mainnet-beta
-solana balance                       # expect ~1.8 SOL
+solana balance                       # expect ~0.8 SOL
 solana-verify build --library-name moon_stake --arch v3   # sBPFv3; see REVIEW.md
 # check it: llvm-readelf -h target/deploy/moon_stake.so must show Flags: 0x3
 solana-verify get-executable-hash target/deploy/moon_stake.so  # must match Phase 0
