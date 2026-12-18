@@ -14,7 +14,16 @@ import YieldCompare from './YieldCompare';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
-const USDC_PLUS_MINT = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
+// Reflect has issued USDC+ under more than one mint. A deposit made today
+// mints USdC6kZ8…; earlier ones produced USDCSzr4…. Both are real positions in
+// the same protocol, so reading a single mint showed somebody half of what
+// they hold — a deposit appeared to do nothing, because the new tokens landed
+// under a mint this page was not looking at. Anyone who deposited either side
+// of the change holds both.
+const USDC_PLUS_MINTS = [
+  'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT',
+  'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS',
+];
 const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const DEFI_SOL_RESERVE = 0.003;
 const ONE = Math.pow(10, USDC_DECIMALS);
@@ -187,10 +196,20 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
     // position that was perfectly fine — and a figure that could not be read
     // is not a figure of zero, so each one falls back to what it already was.
     const prev = balRef.current;
-    const [usdc, held, sol] = (
-      await Promise.allSettled([tokenBalance(pk, USDC_MINT), tokenBalance(pk, USDC_PLUS_MINT), tokenBalance(pk, SOL_MINT)])
-    ).map((r, i) => (r.status === 'fulfilled' ? r.value : [prev.usdc, prev.held, prev.sol][i]));
-    const next: Bal = { usdc, held, sol };
+    const got = await Promise.allSettled([
+      tokenBalance(pk, USDC_MINT),
+      tokenBalance(pk, SOL_MINT),
+      ...USDC_PLUS_MINTS.map((m) => tokenBalance(pk, m)),
+    ]);
+    const at = (i: number) => (got[i].status === 'fulfilled' ? (got[i] as PromiseFulfilledResult<number>).value : null);
+    const plus = USDC_PLUS_MINTS.map((_, i) => at(2 + i));
+    const next: Bal = {
+      usdc: at(0) ?? prev.usdc,
+      sol: at(1) ?? prev.sol,
+      // Every mint that answered, added up. If none answered we keep the last
+      // figure: a balance that could not be read is not a position of zero.
+      held: plus.some((v) => v !== null) ? plus.reduce((a: number, v) => a + (v || 0), 0) : prev.held,
+    };
     balRef.current = next;
     setBal(next);
     void paintPosition(next.held);

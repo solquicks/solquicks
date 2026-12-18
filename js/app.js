@@ -1859,7 +1859,15 @@ const usdcText = (units) => (units / Math.pow(10, USDC_DECIMALS))
 // transaction they built and confirmed on chain: an SPL mint, 6 decimals,
 // same as USDC. Held here rather than fetched because a mint address does
 // not change, and a wrong one would show somebody the wrong balance.
-const USDC_PLUS_MINT = 'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS';
+// Reflect has issued USDC+ under more than one mint. A deposit made today
+// mints USdC6kZ8…; earlier ones produced USDCSzr4…. Both are real positions in
+// the same protocol, so reading a single mint showed somebody half of what
+// they hold — a deposit appeared to do nothing, because the new tokens landed
+// under a mint this page was not looking at.
+const USDC_PLUS_MINTS = [
+  'USdC6kZ8DaGgoiDYB12d1VtxvJeEXEvfSi8EFZMoVdT',
+  'USDCSzr4fZ2se8RRRiFN8VBcvt8dLzHxuBfw7RZEkyS'
+];
 // What a deposit and the signature cost in SOL, with room to spare. Below
 // this a transaction will not land, and finding that out after signing is
 // the worst place to find it out.
@@ -1886,12 +1894,16 @@ async function loadDefiBalances() {
   // may have plenty — so each one keeps the figure it already had.
   const settled = await Promise.allSettled([
     tokenBalance(Wallet.pubkey, USDC_MINT),
-    tokenBalance(Wallet.pubkey, USDC_PLUS_MINT),
     tokenBalance(Wallet.pubkey, SOL_MINT)
-  ]);
-  const was = [defi.usdc, defi.held, defi.sol];
-  const got = settled.map(function (r, i) { return r.status === 'fulfilled' ? r.value : was[i]; });
-  defi.usdc = got[0]; defi.held = got[1]; defi.sol = got[2];
+  ].concat(USDC_PLUS_MINTS.map(function (m) { return tokenBalance(Wallet.pubkey, m); })));
+  const at = function (i) { return settled[i].status === 'fulfilled' ? settled[i].value : null; };
+  const plus = USDC_PLUS_MINTS.map(function (_, i) { return at(2 + i); });
+  const anyPlus = plus.some(function (v) { return v !== null; });
+  defi.usdc = at(0) !== null ? at(0) : defi.usdc;
+  defi.sol = at(1) !== null ? at(1) : defi.sol;
+  // Every mint that answered, added up. If none answered we keep the last
+  // figure: a balance that could not be read is not a position of zero.
+  defi.held = anyPlus ? plus.reduce(function (a, v) { return a + (v || 0); }, 0) : defi.held;
   paintDefiBalance();
   paintDefiPosition();
   paintDefiButton();
