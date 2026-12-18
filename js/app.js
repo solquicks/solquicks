@@ -5751,7 +5751,7 @@ async function startAdBooking() {
 
   try {
     await siteKnown();
-    const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'));
+    const res = await fetch(POINTS_API + '/api/banner/rates' + siteParam('?'), authHeaders());
     adData = await res.json();
   } catch (e) {
     flow.innerHTML = '<div class="bk-flow">Could not load advertising rates just now.</div>';
@@ -5787,7 +5787,7 @@ function renderAdForm() {
       '</div></div>' +
     (adOff === 0 && d.holderDiscountPct
       ? '<p class="bk-hint">Hold a Moon Ranger and ' + d.holderDiscountPct +
-        '% comes off this too — connect to see your price.</p>'
+        '% comes off this too' + (FoxPoints.token ? '.' : ' — connect to see your price.') + '</p>'
       : '') +
     '<p class="bk-hint">Runs from <strong>' + escapeHtml(starts) + '</strong>.</p>' +
     '<div class="bk-field"><label for="ad-name">Your name or project</label><input id="ad-name"></div>' +

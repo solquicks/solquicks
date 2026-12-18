@@ -15,25 +15,30 @@ import Portfolio from './Portfolio';
  */
 export default function WalletManager({
   side,
+  both,
   active,
   onConnect,
   onSwitch,
 }: {
   side: 'portfolio' | 'cleanup';
+  /** Whether this site has both halves; a creator's site only has cleanup. */
+  both: boolean;
   active: boolean;
   onConnect: () => Promise<void>;
   onSwitch: (tab: string) => void;
 }) {
   return (
     <>
-      <div className="df-sides wm-switch">
-        <button type="button" className={'df-side wm-portfolio' + (side === 'portfolio' ? ' on' : '')} onClick={() => onSwitch('portfolio')}>
-          Portfolio
-        </button>
-        <button type="button" className={'df-side wm-cleanup' + (side === 'cleanup' ? ' on' : '')} onClick={() => onSwitch('cleanup')}>
-          Cleanup
-        </button>
-      </div>
+      {both ? (
+        <div className="df-sides wm-switch">
+          <button type="button" className={'df-side wm-portfolio' + (side === 'portfolio' ? ' on' : '')} onClick={() => onSwitch('portfolio')}>
+            Portfolio
+          </button>
+          <button type="button" className={'df-side wm-cleanup' + (side === 'cleanup' ? ' on' : '')} onClick={() => onSwitch('cleanup')}>
+            Cleanup
+          </button>
+        </div>
+      ) : null}
       {side === 'portfolio' ? <Portfolio active={active} onConnect={onConnect} /> : <Cleanup onConnect={onConnect} />}
     </>
   );

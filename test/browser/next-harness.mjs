@@ -136,7 +136,7 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
       if (url.pathname === '/api/site') out = { site: null };
       else if (url.pathname === '/api/banner/live') out = { slot: null };
       else if (url.pathname === '/api/me') out = signedIn ? { player: { points: 0, total: 0, log: [] } } : { error: 'no' };
-      const r = await worker(url.pathname, url, body, req.method());
+      const r = await worker(url.pathname, url, body, req.method(), req.headers()['authorization'] || '');
       if (r && r.status && 'body' in r) return json(route, r.body, r.status);
       return json(route, r === undefined ? out || {} : r);
     }

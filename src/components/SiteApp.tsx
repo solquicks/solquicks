@@ -77,7 +77,9 @@ export default function SiteApp() {
     const keep = [...creator.topTabs, ...creator.moreTabs];
     return {
       quickTabs: creator.topTabs,
-      menuTabs: TABS.filter((t) => !t.quick && !t.hidden && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
+      // Cleanup is listed under Wallet Manager here, but a creator can only
+      // pick cleanup, so on their site it has to list itself.
+      menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'cleanup') && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
       available: new Set<string>(['links', ...keep]),
     };
   }, [creator]);
@@ -178,7 +180,13 @@ export default function SiteApp() {
             ) : t.tab === 'defi' ? (
               <Savings active={active === 'defi'} onConnect={() => setModal(true)} />
             ) : t.tab === 'cleanup' || t.tab === 'portfolio' ? (
-              <WalletManager side={t.tab} active={active === t.tab} onConnect={connectAndWait} onSwitch={switchTab} />
+              <WalletManager
+                side={t.tab}
+                both={available.has('portfolio') && available.has('cleanup')}
+                active={active === t.tab}
+                onConnect={connectAndWait}
+                onSwitch={switchTab}
+              />
             ) : t.tab === 'check' ? (
               <TokenCheck />
             ) : t.tab === 'revenue' ? (

@@ -52,12 +52,12 @@ const hold = (ref, usd, extra = {}) => ({ ref, totalUsd: usd, usdc: Math.round(u
 /** A Worker with every booking endpoint. `state.paid` marks references the watch reports as paid. */
 function makeWorker(opts = {}) {
   const state = { paid: new Set(), refund: new Set(), gone: opts.gone || null, discount: opts.discount || 0 };
-  const worker = (p, url, body) => {
+  const worker = (p, url, body, method, auth) => {
     const q = url.searchParams;
     if (p === '/api/booking/types') return TYPES(state.discount);
     if (p === '/api/bundle/types') return PACKS(state.discount);
     if (p === '/api/booking/slots') return { slots: q.get('type') === 'custom' ? [] : SLOTS };
-    if (p === '/api/banner/rates') return RATES;
+    if (p === '/api/banner/rates') return opts.holder && auth ? { ...RATES, holder: true, discountPct: 30 } : RATES;
     if (opts.signIn && /hold$/.test(p)) return { status: 401, body: { error: 'Sign in first.', signIn: true } };
     if (p === '/api/booking/hold') {
       if (body.type === 'event') return { ref: 'FOX-EVT001', type: 'event' };
@@ -166,6 +166,15 @@ const click = (page, sel) => page.click('#panel-book ' + sel);
 const fill = async (page, pairs) => { for (const [k, v] of pairs) await page.fill(k, v); };
 
 try {
+  console.log('ad slot, holder price');
+  // The worker only knows a holder by their session. The rates used to be asked
+  // for without it, so a holder was shown the card price until the hold.
+  await both('ad holder', { holder: true, signedIn: true }, async (page, s) => {
+    await click(page, '.bk-ad .bk-go'); await page.waitForSelector('#ad-submit'); await s('ad form');
+  }).then((seen) => {
+    ok('ad holder: shown $350, not $500', /\$350.*30% off, was \$500/.test(seen.new.snaps[0]), seen.new.snaps[0]);
+  });
+
   console.log('rate card');
   await both('signed out', {}, async (page, s) => { await s('card'); });
   await both('holder discount', { discount: 30 }, async (page, s) => { await s('card'); });
