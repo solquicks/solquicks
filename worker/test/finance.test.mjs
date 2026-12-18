@@ -111,6 +111,35 @@ section('stocks: the cron learns what is normal, then flags a jump');
   eq('history refuses a mint that is not an xStock', (await call(env, 'GET', '/api/finance/stocks/history?mint=' + wallet(5))).status, 400);
 }
 
+section('stocks: where xStocks are not sold, the page says so to that visitor only');
+{
+  const env = freshEnv();
+  setClock(START);
+  env._cache = { async match() {}, async put() {} };
+  spyGap = 5 / 10000;
+  await runScheduled(env);
+
+  const us = await call(env, 'GET', '/api/finance/stocks', { country: 'US' });
+  eq('a US visitor is told', us.body.restricted, true);
+  eq('and which country it was read as', us.body.country, 'US');
+
+  const gb = await call(env, 'GET', '/api/finance/stocks', { country: 'GB' });
+  eq('somewhere xStocks are sold is not', gb.body.restricted, false);
+
+  // The stocks body is cached for a minute and shared by every visitor, so a
+  // country read inside that cache would be the first visitor's country shown
+  // to everyone after them. Hence per request, outside the cache.
+  eq('prices are shown either way', gb.body.stocks.length > 0, true);
+  eq('the same prices to both', us.body.stocks.length, gb.body.stocks.length);
+
+  const unknown = await call(env, 'GET', '/api/finance/stocks');
+  eq('an unreadable country is not called restricted', unknown.body.restricted, false);
+  eq('and is reported unknown, not guessed', unknown.body.country, null);
+
+  const lower = await call(env, 'GET', '/api/finance/stocks', { country: 'ir' });
+  eq('the list is not case-sensitive', lower.body.restricted, true);
+}
+
 section('stocks: what is usual is worked out a few times a day, not on every visit');
 {
   // That query reads every row of stock_gaps. Run on each request, it used up

@@ -1,0 +1,14 @@
+-- Added for the baseline query ("what is this stock's gap usually?"), but the
+-- planner does not use it there: that query groups by mint, so it prefers the
+-- PRIMARY KEY (mint, ts) index, which gives the grouping order for free.
+-- Measured with EXPLAIN QUERY PLAN against the live table, not assumed.
+--
+-- It earns its place on the cron's cleanup instead:
+--   DELETE FROM stock_gaps WHERE ts < ?
+-- filters on ts alone, which (mint, ts) cannot serve, so it scanned every row
+-- of the table every half hour — about 14.5k rows, 48 times a day, ~700k rows
+-- read to usually delete nothing. That is over a tenth of D1's daily read
+-- allowance on this plan, and D1 running out is what took the site down twice
+-- on 2026-12-18. With this index that DELETE is a range seek:
+--   SEARCH stock_gaps USING INDEX stock_gaps_ts (ts<?)
+CREATE INDEX IF NOT EXISTS stock_gaps_ts ON stock_gaps (ts);

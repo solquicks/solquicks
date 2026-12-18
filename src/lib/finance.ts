@@ -18,7 +18,13 @@ export interface StockRow {
   unusual: boolean;
   samples: number;
 }
-export interface StocksAnswer { stocks: StockRow[]; marketOpen: boolean; at: number; minSamples: number }
+export interface StocksAnswer {
+  stocks: StockRow[]; marketOpen: boolean; at: number; minSamples: number;
+  /** The visitor's country as Cloudflare read it, or null when it could not be read. */
+  country?: string | null;
+  /** True where xStocks are not sold. Read per request: never from the shared cache. */
+  restricted?: boolean;
+}
 export interface CostSize { usd: number; shares?: number; perShare?: number; premiumBps?: number; impactPct?: number; route?: string[]; error?: string }
 export interface CostAnswer { mint: string; symbol: string; stockPrice: number; sizes: CostSize[] }
 export interface GapPoint { ts: number; gap: number; open: number }

@@ -51,6 +51,24 @@ const GAP_BASELINE_KEY = 'stock-baselines';
 // A stock price older than this is not compared with anything.
 const STOCK_STALE_MS = 10 * 60000;
 
+// Where xStocks are not sold. Backed Finance's own terms are the authority on
+// who is eligible; this list only decides whether we say so more plainly, and
+// is not a legal determination. US is named in the notice on the page; the
+// rest are under comprehensive sanctions. Easy to edit as Backed's terms move.
+const XSTOCK_RESTRICTED = new Set(['US', 'CU', 'IR', 'KP', 'SY']);
+
+// Cloudflare sets CF-IPCountry on the way in; request.cf.country says the same
+// thing and is there for callers that bypass the header. Unknown reads as not
+// restricted: the page already warns everybody, and placing somebody in a
+// country we are only guessing at is worse than showing the general notice.
+// A VPN moves this, which is why the notice says so rather than stating it.
+function visitorCountry(request) {
+  const h = request.headers.get('CF-IPCountry');
+  if (h && h !== 'XX' && h !== 'T1') return h.toUpperCase();
+  const cf = request.cf && request.cf.country;
+  return cf ? String(cf).toUpperCase() : null;
+}
+
 /// Jupiter's price for every xStock, with the stock price it reports beside it.
 async function stockPrices(d, env) {
   const mints = XSTOCKS.map(function (x) { return x[0]; });
@@ -451,7 +469,14 @@ export async function handleFinanceRequest(path, request, env, ctx, d, build) {
       stocks.sort(function (a, b) { return b.liquidity - a.liquidity; });
       return { stocks: stocks, marketOpen: marketOpen(now), at: now, minSamples: GAP_MIN_SAMPLES };
     });
-    return json(body);
+    // Outside the cache on purpose. That body is shared by everyone for a
+    // minute, so a country put inside it would be the first visitor's country
+    // shown to every visitor after them.
+    const country = visitorCountry(request);
+    return json(Object.assign({}, body, {
+      country: country,
+      restricted: country ? XSTOCK_RESTRICTED.has(country) : false,
+    }));
   }
 
   if (path === '/api/finance/stocks/history') {

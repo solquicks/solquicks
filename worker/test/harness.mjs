@@ -233,12 +233,13 @@ const newIp = () => '10.0.' + Math.floor(++ipSeq / 250) + '.' + (ipSeq % 250);
 
 // Runs one request through the real handler. waitUntil work is collected and
 // finished after the response, which is what the Workers runtime does.
-export async function call(env, method, path, { body, ip, token, origin } = {}) {
+export async function call(env, method, path, { body, ip, token, origin, country } = {}) {
   globalThis.caches = { default: env._cache };
   const pending = [];
   // Every creator's site is a subdomain calling this worker, so which origin
   // asked is now part of the answer and tests have to be able to set it.
   const headers = { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip || newIp() };
+  if (country) headers['CF-IPCountry'] = country;
   if (origin !== null) headers.Origin = origin || 'https://solquicks.com';
   if (token) headers.Authorization = 'Bearer ' + token;
   const res = await worker.fetch(
