@@ -57,7 +57,13 @@ function makeWorker(opts = {}) {
     if (p === '/api/booking/types') return TYPES(state.discount);
     if (p === '/api/bundle/types') return PACKS(state.discount);
     if (p === '/api/booking/slots') return { slots: q.get('type') === 'custom' ? [] : SLOTS };
-    if (p === '/api/banner/rates') return opts.holder && auth ? { ...RATES, holder: true, discountPct: 30 } : RATES;
+    if (p === '/api/banner/rates') {
+      // A down server answers, so the fetch resolves and only reading the
+      // rates throws. That used to happen outside the try and left the
+      // panel on "Loading rates…" with nothing said.
+      if (opts.adDown) return { status: 500, body: { error: 'server error' } };
+      return opts.holder && auth ? { ...RATES, holder: true, discountPct: 30 } : RATES;
+    }
     if (opts.signIn && /hold$/.test(p)) return { status: 401, body: { error: 'Sign in first.', signIn: true } };
     if (p === '/api/booking/hold') {
       if (body.type === 'event') return { ref: 'FOX-EVT001', type: 'event' };
@@ -173,6 +179,17 @@ try {
     await click(page, '.bk-ad .bk-go'); await page.waitForSelector('#ad-submit'); await s('ad form');
   }).then((seen) => {
     ok('ad holder: shown $350, not $500', /\$350.*30% off, was \$500/.test(seen.new.snaps[0]), seen.new.snaps[0]);
+  });
+
+  console.log('ad slot, rates server down');
+  await both('ad down', { adDown: true }, async (page, s) => {
+    await click(page, '.bk-ad .bk-go');
+    await page.waitForFunction(() => !/Loading rates/.test(document.body.innerText), null, { timeout: 8000 });
+    await s('rates down');
+  }).then((seen) => {
+    ok('ad down: says so rather than spinning', /Could not load advertising rates/.test(seen.new.snaps[0]), seen.new.snaps[0]);
+    ok('ad down: and says the space is still for sale', /still for sale/.test(seen.new.snaps[0]), seen.new.snaps[0]);
+    ok('ad down: nothing left loading', !/Loading rates/.test(seen.new.snaps[0]), seen.new.snaps[0]);
   });
 
   console.log('rate card');
