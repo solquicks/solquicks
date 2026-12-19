@@ -51,7 +51,7 @@ const hold = (ref, usd, extra = {}) => ({ ref, totalUsd: usd, usdc: Math.round(u
 
 /** A Worker with every booking endpoint. `state.paid` marks references the watch reports as paid. */
 function makeWorker(opts = {}) {
-  const state = { paid: new Set(), refund: new Set(), gone: opts.gone || null, discount: opts.discount || 0 };
+  const state = { paid: new Set(), refund: new Set(), gone: opts.gone || null, discount: opts.discount || 0, confirms: 0 };
   const worker = (p, url, body, method, auth) => {
     const q = url.searchParams;
     if (p === '/api/booking/types') return TYPES(state.discount);
@@ -85,7 +85,13 @@ function makeWorker(opts = {}) {
       if (state.refund.has(ref)) return { status: 'refund' };
       return state.paid.has(ref) ? { status: 'paid', signature: '5igPaid' + ref } : { status: 'pending' };
     }
-    if (/\/confirm$/.test(p)) return { ok: true };
+    if (/\/confirm$/.test(p)) {
+      state.confirms++;
+      // The money has already left by the time confirm is called, so a failure
+      // here must never be answered by sending a second payment.
+      if (opts.confirmFailsOnce && state.confirms === 1) return { status: 500, body: { error: 'server error' } };
+      return { ok: true };
+    }
     if (p === '/api/booking/brief') return { ok: true };
     if (p === '/api/banner/creative') return body.url ? { ok: true } : { error: 'The link has to start with https://' };
     if (p === '/api/booking/lookup') {
@@ -111,10 +117,15 @@ function bundleLook(ref) {
   };
 }
 
-const rpc = (m) => {
+const rpc = (m, _params, opts = {}) => {
   if (m === 'getAccountInfo') return { context: { slot: 1 }, value: { data: ['', 'base64'], executable: false, lamports: 2039280, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 165 } };
   if (m === 'getLatestBlockhash') return { context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 1000 } };
-  if (m === 'getSignatureStatuses') return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+  if (m === 'getSignatureStatuses') {
+    // A payment that failed on chain is dead: re-confirming it could never
+    // succeed, so a retry has to send a new one.
+    if (opts.txFails) return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: { InstructionError: [0, 'Custom'] }, confirmationStatus: 'processed' }] };
+    return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+  }
   if (m === 'getBlockHeight') return 10;
   return null;
 };
@@ -142,7 +153,7 @@ async function both(label, opts, script) {
   const seen = {};
   for (const [who, baseUrl] of [['old', env.OLD], ['new', env.NEW]]) {
     const w = makeWorker(opts);
-    const b = await open(env, baseUrl, '/#book', { rpc, signedIn: opts.signedIn, wallet: opts.wallet, worker: w.worker });
+    const b = await open(env, baseUrl, '/#book', { rpc: (m, params) => rpc(m, params, opts), signedIn: opts.signedIn, wallet: opts.wallet, worker: w.worker });
     await b.page.waitForSelector('#panel-book.active');
     await b.page.waitForSelector('#bk-list .bk-card');
     const snaps = [];
@@ -265,6 +276,55 @@ try {
   ok('slot + wallet: it moves 262.50 USDC (262500000 units)', paid.new.signed[0] && Buffer.from(paid.new.signed[0]).includes(Buffer.from([12, ...new Uint8Array(new BigUint64Array([262500000n]).buffer), 6])), 'TransferChecked data not found');
   if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify({ usdcPayment: { old: paid.old.signed[0], new: paid.new.signed[0] } }));
   ok('slot + wallet: confirmed with the reference', paid.new.posts.some((p) => p.startsWith('/api/booking/confirm {"ref":"FOX-SPC00R"')), paid.new.posts);
+
+  // The money leaves the wallet before confirm is called. sendUsdc used to run
+  // again on every press of "Try again" and the first signature was thrown
+  // away, so a confirm that failed charged the customer a second time — while
+  // the page promised "you will not be charged twice".
+  console.log('try again after a failed confirm pays once, not twice');
+  const reconfirm = await both('retry after a failed confirm', { signedIn: true, wallet: true, confirmFailsOnce: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 15000 });
+    await s('confirm failed');
+    await click(page, '#pay-wallet');
+    await page.waitForSelector('.bk-done', { timeout: 15000 });
+    await s('booked on the second confirm');
+  });
+  eq('failed confirm: the wallet was asked to sign once, not twice', reconfirm.new.signed.length + '/' + reconfirm.old.signed.length, '1/1');
+  eq('failed confirm: both pages behave the same', JSON.stringify(reconfirm.new.snaps), JSON.stringify(reconfirm.old.snaps));
+  ok('failed confirm: the second attempt re-confirms the same signature',
+    (() => {
+      const c = reconfirm.new.posts.filter((x) => /\/confirm /.test(x));
+      return c.length === 2 && c[0] === c[1];
+    })(), reconfirm.new.posts);
+  ok('failed confirm: it ends up booked', /booked on the second confirm/.test(reconfirm.new.snaps.join(' ')), reconfirm.new.snaps);
+
+  // The other half of the same rule: a payment that is genuinely dead must not
+  // be re-confirmed for ever. Remembering one of those would leave the
+  // customer unable to pay for this booking at all.
+  console.log('try again after an on-chain failure does send a new payment');
+  const dead = await both('retry after an on-chain failure', { signedIn: true, wallet: true, txFails: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
+    await s('failed on chain');
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
+    await s('and again');
+  });
+  eq('dead payment: a second transaction is sent, not a re-confirm', dead.new.signed.length + '/' + dead.old.signed.length, '2/2');
+  ok('dead payment: nothing was confirmed', !dead.new.posts.some((x) => /\/confirm /.test(x)), dead.new.posts);
 
   console.log('consult: no rush, calendly link, brief');
   await both('consult', {}, async (page, s, state) => {

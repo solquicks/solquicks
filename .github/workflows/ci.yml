@@ -224,6 +224,14 @@ jobs:
         working-directory: worker
         run: node test/verify-invoice.test.mjs
 
+      # A payment that settles must reach what was bought. The page's own poll
+      # settles most of them and used to leave a basket 'paid' with its lines
+      # 'held', so an hour someone had paid for went back on sale. Also covers
+      # the guard that stops a late payment confirming over a resold hour.
+      - name: Paid baskets and bundles reach their bookings
+        working-directory: worker
+        run: node test/payment-settle.test.mjs
+
       - name: Draw assertions
         working-directory: worker
         run: node test/draw.test.mjs

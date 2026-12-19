@@ -3012,6 +3012,9 @@ async function confirmSignature(connection, signature, lastValidBlockHeight) {
       if (status.err) {
         const e = new Error('The transaction failed on chain.');
         e.sentSignature = signature;
+        // Dead: re-confirming it could never succeed, so a caller that keeps a
+        // signature to avoid paying twice must not keep this one.
+        e.sentFailed = true;
         throw e;
       }
       if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') {
@@ -3025,6 +3028,9 @@ async function confirmSignature(connection, signature, lastValidBlockHeight) {
       if (height && height > lastValidBlockHeight) {
         const e = new Error('That expired before it landed. Nothing was swapped — try again.');
         e.sentSignature = signature;
+        // past lastValidBlockHeight the network will not accept it, so this one
+        // is certain, unlike the timeout below
+        e.sentFailed = true;
         throw e;
       }
     }
@@ -5716,8 +5722,13 @@ async function payWithWallet() {
       try {
         sig = await sendUsdc(ctx.d.payTo, ctx.d.usdc, ctx.d.reference);
       } catch (e) {
-        // A send that throws after broadcasting still carries its signature.
-        if (e && e.sentSignature) rememberSignature(ctx.d.ref, e.sentSignature);
+        // A send that throws after broadcasting still carries its signature —
+        // but only one whose fate is UNKNOWN is worth keeping. A payment that
+        // failed on chain or expired before it landed is dead, and
+        // re-confirming it could never succeed, stranding the customer on this
+        // order for ever.
+        if (e && e.sentSignature && !e.sentFailed) rememberSignature(ctx.d.ref, e.sentSignature);
+        else forgetSignature(ctx.d.ref);
         throw e;
       }
       rememberSignature(ctx.d.ref, sig);

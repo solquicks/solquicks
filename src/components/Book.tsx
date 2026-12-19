@@ -432,8 +432,13 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
         try {
           sig = await sendUsdc(d.payTo, d.usdc, d.reference);
         } catch (e) {
+          // Only a payment whose fate is UNKNOWN is worth keeping. One that
+          // failed on chain or expired before it landed is dead, and
+          // re-confirming it could never succeed — keeping that would strand
+          // the customer on this order for ever, unable to pay at all.
           const sent = (e as Any)?.sentSignature;
-          if (sent) rememberSent(d.ref, sent);
+          if (sent && !(e as Any)?.sentFailed) rememberSent(d.ref, sent);
+          else forgetSent(d.ref);
           throw e;
         }
         rememberSent(d.ref, sig);

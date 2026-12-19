@@ -24,6 +24,15 @@ export function rpc(commitment: Commitment = 'confirmed'): Connection {
 
 export class SentError extends Error {
   sentSignature?: string;
+  /**
+   * True when the payment is known to have gone nowhere — it failed on chain,
+   * or expired before it landed. A caller that remembers a signature so a
+   * retry can re-confirm it rather than pay again MUST NOT remember one of
+   * these: re-confirming a dead signature can never succeed, which would strand
+   * the customer on that order for ever. Absent means the outcome is unknown
+   * (still confirming), and the signature is worth keeping.
+   */
+  sentFailed?: boolean;
 }
 
 /**
@@ -41,6 +50,7 @@ export async function confirmSignature(connection: Connection, signature: string
       if (status.err) {
         const e = new SentError('The transaction failed on chain.');
         e.sentSignature = signature;
+        e.sentFailed = true;
         throw e;
       }
       if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') return signature;
@@ -51,6 +61,9 @@ export async function confirmSignature(connection: Connection, signature: string
       if (height && height > lastValidBlockHeight) {
         const e = new SentError('That expired before it landed. Nothing was swapped — try again.');
         e.sentSignature = signature;
+        // past lastValidBlockHeight the network will not accept it, so this one
+        // is certain, unlike the timeout below
+        e.sentFailed = true;
         throw e;
       }
     }
