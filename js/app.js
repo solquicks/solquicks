@@ -3161,8 +3161,10 @@ async function scanCleanup(fresh) {
   btn.textContent = 'Reading your wallet…';
   try {
     // fresh after closing or burning, or the result from before the action comes back
+    // The site goes with it: on a creator's storefront the fee is theirs, and
+    // the treasury the answer carries is the one this page pays.
     const res = await fetch(POINTS_API + '/api/cleanup/scan?wallet=' + encodeURIComponent(Wallet.pubkey) +
-      (fresh === true ? '&fresh=1' : ''));
+      (fresh === true ? '&fresh=1' : '') + siteParam('&'));
     const d = await res.json();
     if (d.error) throw new Error(d.error);
     clScan = d;

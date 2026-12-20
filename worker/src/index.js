@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'pay-once-settle-baskets-quote-survives-2026-12-19';
+const BUILD = 'cleanup-fee-follows-the-storefront-2026-12-19';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2911,7 +2911,12 @@ async function awardWeeklySwapPrizes(env) {
   }
 }
 
-async function scanWallet(env, wallet) {
+/// `siteSlug` decides who the cleanup fee belongs to. On a creator's storefront
+/// the rent they help their own audience reclaim earns them, not us — the same
+/// rule every other paid thing on a site follows (treasuryFor). A site that is
+/// not live resolves to no treasury, and no treasury means no fee is added at
+/// all, so the holder simply keeps the whole of their rent.
+async function scanWallet(env, wallet, siteSlug) {
   const rows = [];
   for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
     // "confirmed", not the RPC default "finalized": a close the page has just
@@ -2996,7 +3001,7 @@ async function scanWallet(env, wallet) {
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
     feePct: CLEANUP_FEE_PCT,
-    treasury: env.TREASURY_WALLET || null,
+    treasury: await treasuryFor(env, siteSlug),
     pointsPerBurn: BURN_POINTS_PER_ACCOUNT,
     // so the page can show what the reclaimed rent is actually worth
     solUsd: await solUsd(env)
@@ -5797,9 +5802,13 @@ export default {
         if (!isWallet(who)) return json(request, env, { error: 'not a wallet address' }, 400);
         if (!env.HELIUS_API_KEY) return json(request, env, { error: 'unavailable' }, 503);
 
+        // The site is part of the key, not just the wallet. The body carries that
+        // site's treasury, so sharing one entry between sites would hand one
+        // creator's storefront another's payout address.
+        const site = siteOf(url, null);
         const cache = caches.default;
         const cacheKey = new Request(
-          new URL('/api/cleanup/scan?v=' + BUILD + '&wallet=' + who, url.origin).toString(),
+          new URL('/api/cleanup/scan?v=' + BUILD + '&wallet=' + who + '&site=' + (site || ''), url.origin).toString(),
           request
         );
         // Rebuild the response from the cached body so the CORS header is always
@@ -5820,7 +5829,7 @@ export default {
         }
 
         try {
-          const result = await scanWallet(env, who);
+          const result = await scanWallet(env, who, site);
           const res = json(request, env, result);
           const cached = new Response(res.body, res);
           cached.headers.set('Cache-Control', 'public, max-age=60');

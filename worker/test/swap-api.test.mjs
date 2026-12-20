@@ -883,6 +883,52 @@ section('cleanup scan after closing accounts');
 
 // ═════════════════════════════════════════════════════════════════════════════
 
+section('the cleanup fee belongs to whoever\'s storefront reclaimed it');
+{
+  // One build serves every creator. A creator helping their own audience
+  // reclaim rent earns that fee; the main site earns it on the main site; and
+  // a site that is not live charges nothing rather than quietly paying us.
+  chain.rpc.getTokenAccountsByOwner = ([who, filter]) => {
+    if (filter.programId === TOKEN22) return { value: [] };
+    return { value: [{
+      pubkey: 'empty0',
+      account: { lamports: 2039280, data: { parsed: { info: { mint: USDC, owner: who, state: 'initialized', tokenAmount: { amount: '0', decimals: 6, uiAmount: 0 } } } } }
+    }] };
+  };
+  chain.rpc.getAssetBatch = () => [];
+  const env = freshEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+  const theirs = wallet(64);
+  const makeSite = (slug, w, status) => env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
+    'usdc_pct, token_pct, platform_pct, status, created_at) ' +
+    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, ?, ?)"
+  ).run(slug, w, slug, 'inv-' + slug, status, Date.now());
+  makeSite('nova', theirs, 'live');
+  makeSite('draft', wallet(65), 'pending');
+
+  const at = (site, w) => call(env, 'GET', '/api/cleanup/scan?fresh=1&wallet=' + w + (site ? '&site=' + site : ''));
+  const main = await at(null, wallet(60));
+  const nova = await at('nova', wallet(61));
+  const draft = await at('draft', wallet(62));
+
+  eq('on the main site the fee goes to the main treasury', main.body.treasury, TREASURY);
+  eq("on a creator's storefront it goes to the creator", nova.body.treasury, theirs);
+  eq('a storefront that is not live charges nothing at all', draft.body.treasury, null);
+  eq('and the rate is the same wherever it is reclaimed', nova.body.feePct, main.body.feePct);
+
+  // The body carries a payout address, so one cache entry must never be shared
+  // between sites: the wallet alone as a key would hand nova's visitor the
+  // main treasury, or worse, hand the main site nova's.
+  const again = await call(env, 'GET', '/api/cleanup/scan?wallet=' + wallet(63));
+  const sameWalletElsewhere = await call(env, 'GET', '/api/cleanup/scan?wallet=' + wallet(63) + '&site=nova');
+  eq('the same wallet on the main site keeps the main treasury', again.body.treasury, TREASURY);
+  eq('and on the storefront still gets the creator, not a cached stranger',
+    sameWalletElsewhere.body.treasury, theirs);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+
 section('ranking the tokens worth a fee account');
 {
   const env = freshEnv();

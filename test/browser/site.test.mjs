@@ -3007,11 +3007,18 @@ try {
   section('wallet cleanup: the reclaim button comes back');
   await page.click('#nav-trigger');
   await page.click('.nav-item[data-tab="cleanup"]');
+  const beforeScan = net.worker.length;
   await page.click('#cl-scan');
   await page.waitForFunction(() => {
     const b = document.getElementById('cl-close-btn');
     return b && !b.hidden && /Close 3/.test(b.textContent);
   }, null, { timeout: 15000 });
+  // On the main site the scan carries no slug, which is how the worker knows to
+  // name the main treasury. The creator's side of this is checked on /c/ripple.
+  ok('the scan from the main site names no storefront',
+    net.worker.slice(beforeScan).some((u) => /cleanup\/scan/.test(u)) &&
+    !net.worker.slice(beforeScan).some((u) => /cleanup\/scan/.test(u) && /[?&]site=/.test(u)),
+    net.worker.slice(beforeScan).filter((u) => /cleanup/.test(u)).join(' '));
   eq('three dead accounts offer their rent back', await page.evaluate(() => document.getElementById('cl-close-btn').disabled), false);
 
   // closing them: the wallet signs, then the page scans again and finds one more
@@ -3957,6 +3964,15 @@ try {
     });
     await page.waitForTimeout(300);
     page.off('request', onRequest);
+    // The cleanup fee belongs to whoever's storefront reclaimed the rent, and the
+    // worker can only know which treasury to name if the page says whose site is
+    // asking. Checked here because this is the one page that is somebody else's.
+    const beforeCleanScan = net.worker.length;
+    await page.evaluate(() => { Wallet.pubkey = '6N1NhZc8CAk3eZYyRWMkKXAqZrV8LSycURz2aMhmUhAd'; return scanCleanup(true); });
+    ok('a scan from the creator\'s storefront says it is theirs',
+      net.worker.slice(beforeCleanScan).some((u) => /cleanup\/scan/.test(u) && /[?&]site=ripple(&|$)/.test(u)),
+      net.worker.slice(beforeCleanScan).filter((u) => /cleanup/.test(u)).join(' ') || '(no scan was made)');
+
     const underC = ownPaths.filter((p) => p.startsWith('/c/') && p !== '/c/ripple');
     eq('nothing the creator page loads resolves under /c/', underC.join(', '), '');
     ok('and it did load the site\'s own files', ['/css/site.css', '/js/main.js', '/avatar.png', '/referrals.json']

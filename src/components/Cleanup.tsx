@@ -7,6 +7,7 @@ import { Buffer } from 'buffer';
 import { api } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendInstructions } from '@/lib/send';
+import { siteParam } from '@/lib/site';
 import { getState, setState, useSiteState } from '@/lib/store';
 
 // Wallet cleanup, ported from the old page with the same ids and classes.
