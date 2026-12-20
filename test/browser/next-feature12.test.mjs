@@ -27,6 +27,14 @@ const builtTx = (tag) => {
 
 const rpc = (b) => (m, params) => {
   if (m === 'getBalance') return { context: { slot: 1 }, value: Math.round(b.sol * 1e9) };
+  // A deposit is only reported once it has landed — "Deposited 500 USDC" used
+  // to appear the moment the wallet handed back a signature, for a
+  // transaction that might still fail.
+  if (m === 'getSignatureStatuses') {
+    if (b.txFails) return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: { InstructionError: [0, 'Custom'] }, confirmationStatus: 'processed' }] };
+    return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+  }
+  if (m === 'getBlockHeight') return 10;
   if (m === 'getTokenAccountsByOwner') {
     if (b.fail) throw new Error('rpc down');
     const mint = params[1].mint;

@@ -769,7 +769,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'stocks-restricted-notice-2026-12-18';
+const BUILD = 'pay-once-settle-baskets-quote-survives-2026-12-19';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3872,19 +3872,114 @@ async function cartItems(env, ref) {
 /// One payment settled the basket, so every line in it is paid. Done after
 /// the group row is marked, never before: if this fails halfway the money is
 /// already recorded against the basket and the sweep can finish the job.
+/// "This expired line's time is still free", as SQL, correlated on the row
+/// being updated. Used by both passes below: testing it only in the first left
+/// a window in which a hold taken between the two statements was overwritten.
+/// Takes one bind, the current time.
+const STILL_FREE_BOOKING =
+  "(status = 'expired' AND (starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (" +
+  "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
+  'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
+  'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
+  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))))';
+const STILL_FREE_BANNER =
+  "(status = 'expired' AND (starts_at > ? AND NOT EXISTS (" +
+  "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
+  'AND o.ref <> banner_bookings.ref ' +
+  'AND o.starts_at < banner_bookings.ends_at AND o.ends_at > banner_bookings.starts_at)))';
+
+/// An expired line can only be honoured if its time is still free — the same
+/// test settlePayment applies to a single late payment. Marking a basket paid
+/// used to flip every 'expired' line straight to 'paid' with no such test, so
+/// a slot resold while the basket sat unpaid ended up owned by two customers.
+/// A line that cannot be honoured becomes a refund, as it would on its own.
+async function refundUnhonourableLines(env, column, ref, signature) {
+  const now = Date.now();
+  const stuck = [];
+
+  // The subquery is correlated on the row being updated, so each line is
+  // tested against its own window. `o.ref <> ...` keeps a line from colliding
+  // with itself.
+  // A bundle session is different from a basket line. The bundle was paid for
+  // as a whole, so there is no separate payment to send back: the right remedy
+  // is the credit returning, so 'refund' is wrong twice over — it promises
+  // money nobody owes, and bundleCredits counts it as spent.
+  //
+  // 'returned' is its own final state rather than a leftover 'expired'. An
+  // expired line is unfinished business: repairPaidGroups selects paid bundles
+  // that still have one, so every half-hourly sweep re-sent this alert, and if
+  // the clash later cleared the line could be confirmed after its credit had
+  // already been spent again — more sessions than the customer bought. It is
+  // not 'refund' either, because bundleSessions shows this status to the
+  // customer and nothing here is being refunded.
+  if (column === 'bundle_ref') {
+    const back = await env.DB.prepare(
+      "UPDATE bookings SET status = 'returned' WHERE bundle_ref = ? AND status = 'expired' " +
+      'AND starts_at IS NOT NULL AND NOT ' + STILL_FREE_BOOKING
+    ).bind(ref, now).run();
+    // Only when this pass is the one that closed them, so the alert is sent
+    // once however many times the sweep comes round.
+    const n = (back && back.meta && back.meta.changes) || 0;
+    if (n) {
+      await alert(env, '↩️ Credit returned — ' + ref + ' — ' + n + ' session(s) could not be ' +
+        'confirmed: that time had been taken or had passed.\nThe credit is back on the bundle, ' +
+        'so it can be booked again. No money is owed.\nsignature ' + signature);
+    }
+    return;
+  }
+
+  const bookings = await env.DB.prepare(
+    "UPDATE bookings SET status = 'refund', signature = ?, paid_at = ? " +
+    'WHERE ' + column + " = ? AND status = 'expired' AND starts_at IS NOT NULL " +
+    'AND NOT ' + STILL_FREE_BOOKING
+  ).bind(signature, now, ref, now).run();
+  if (bookings.meta.changes) stuck.push(bookings.meta.changes + ' booking(s)');
+
+  // Ad slots sit in a basket too, and have their own window.
+  if (column === 'group_ref') {
+    const banner = await env.DB.prepare(
+      "UPDATE banner_bookings SET status = 'refund', signature = ?, paid_at = ? " +
+      "WHERE group_ref = ? AND status = 'expired' " +
+      'AND NOT ' + STILL_FREE_BANNER
+    ).bind(signature, now, ref, now).run();
+    if (banner.meta.changes) stuck.push(banner.meta.changes + ' ad slot(s)');
+  }
+
+  if (stuck.length) {
+    await alert(env, '💸 Refund needed — ' + ref + ' — ' + stuck.join(' and ') +
+      ' paid for but no longer available.\nPaid after the hold ended, and that time had been ' +
+      'taken or had passed.\nsignature ' + signature);
+  }
+}
+
 async function markCartPaid(env, ref, signature) {
   const now = Date.now();
+  // Before anything is marked paid: a line whose time has gone is refunded, so
+  // the update below cannot hand out an hour somebody else already owns.
+  await refundUnhonourableLines(env, 'group_ref', ref, signature);
   for (const table of ['bookings', 'banner_bookings']) {
+    const stillFree = table === 'bookings' ? STILL_FREE_BOOKING : STILL_FREE_BANNER;
+    // The same test again, not just in the refund pass above: a hold taken
+    // between the two statements would otherwise be overwritten here.
     await env.DB.prepare(
       'UPDATE ' + table + " SET status = 'paid', signature = ?, paid_at = ? " +
-      "WHERE group_ref = ? AND status IN ('held','expired')"
-    ).bind(signature, now, ref).run();
+      'WHERE group_ref = ? AND ' + "(status = 'held' OR " + stillFree + ')'
+    ).bind(signature, now, ref, now).run();
   }
   for (const it of await cartItems(env, ref)) {
     const kind = it.kind === 'banner' ? CHECKOUTS.banner : CHECKOUTS.booking;
     const row = await env.DB.prepare('SELECT * FROM ' + kind.table + ' WHERE ref = ?')
       .bind(it.kind === 'banner' ? it.ref : it.booking.ref).first();
-    if (row) await alert(env, kind.bookedAlert(row));
+    // Only a line that is actually paid is a new booking. Testing for 'not
+    // refund' also announced a line left 'expired' because a hold landed
+    // between the two passes above — the next sweep refunds that one. It used
+    // to send "📅 New booking" straight after "💸 Refund needed" for the same slot.
+    if (row && row.status === 'paid') {
+      await alert(env, kind.bookedAlert(row));
+      // A booking bought in a basket never reached the calendar, unlike the
+      // same booking bought on its own or through a bundle.
+      if (it.kind !== 'banner' && row.starts_at) await calendarSync(env, 'booking', row.ref);
+    }
   }
 }
 
@@ -3894,15 +3989,48 @@ async function markCartPaid(env, ref, signature) {
 /// sweep finishes the job.
 async function markBundlePaid(env, ref, signature) {
   const now = Date.now();
+  // Same guard as a basket: a credit redeemed into a session whose hour was
+  // taken while the bundle sat unpaid must not confirm over the top of it.
+  await refundUnhonourableLines(env, 'bundle_ref', ref, signature);
   await env.DB.prepare(
     "UPDATE bookings SET status = 'confirmed', paid_at = ?, hold_until = NULL " +
-    "WHERE bundle_ref = ? AND status IN ('held','expired')"
-  ).bind(now, ref).run();
+    'WHERE bundle_ref = ? AND ' + "(status = 'held' OR " + STILL_FREE_BOOKING + ')'
+  ).bind(now, ref, now).run();
   await env.DB.prepare(
     'UPDATE bundles SET expires_at = ? WHERE ref = ? AND expires_at IS NULL'
   ).bind(now + BUNDLE_VALID_DAYS * 86400000, ref).run();
   for (const b of await bundleSessions(env, ref)) {
     if (b.startsAt) await calendarSync(env, 'booking', b.ref);
+  }
+}
+
+/// A settled payment has to reach what was bought. This used to be written out
+/// at each settling site, and watchPayment — the page's own poll, which settles
+/// most payments — was missing it. A basket then sat 'paid' with its lines
+/// 'held': the sweep skipped it (it only looks at unpaid groups), a later
+/// confirm answered alreadyPaid without repairing, and an hour later the lines
+/// expired and the hour went back on sale, bought and paid for.
+async function passPaymentOn(env, kind, ref, signature) {
+  if (kind === CHECKOUTS.cart) return markCartPaid(env, ref, signature);
+  if (kind === CHECKOUTS.bundle) return markBundlePaid(env, ref, signature);
+  if (kind === CHECKOUTS.booking) return calendarSync(env, 'booking', ref);
+}
+
+/// Baskets and bundles that are paid but whose lines are not. Repairing is for
+/// the sweep rather than the 2s poll: the check costs reads, and marking again
+/// re-sends the booked alerts.
+async function repairPaidGroups(env) {
+  const stuck = [
+    [CHECKOUTS.cart, "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' AND (" +
+      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired'))) LIMIT 25"],
+    [CHECKOUTS.bundle, "SELECT b.ref AS ref, b.signature AS signature FROM bundles b WHERE b.status = 'paid' AND " +
+      "EXISTS (SELECT 1 FROM bookings WHERE bundle_ref = b.ref AND status IN ('held','expired')) LIMIT 25"],
+  ];
+  for (const [kind, sql] of stuck) {
+    let rows;
+    try { rows = await env.DB.prepare(sql).all(); } catch (e) { continue; }
+    for (const r of rows.results || []) await passPaymentOn(env, kind, r.ref, r.signature);
   }
 }
 
@@ -3927,9 +4055,51 @@ async function reconcilePayments(env) {
       if (!settled) continue;
       // A basket found this way has to pass the payment on to its lines, the
       // same as when the page confirms it.
-      if (kind === CHECKOUTS.cart && settled.status === 'paid') await markCartPaid(env, b.ref, sig);
-      if (kind === CHECKOUTS.bundle && settled.status === 'paid') await markBundlePaid(env, b.ref, sig);
-      if (kind === CHECKOUTS.booking && settled.status === 'paid') await calendarSync(env, 'booking', b.ref);
+      if (settled.status === 'paid') await passPaymentOn(env, kind, b.ref, sig);
+    }
+  }
+  // And anything an earlier settling left half-done.
+  await repairPaidGroups(env);
+  await reconcilePointPurchases(env);
+}
+
+/// Crediting a paid purchase. The UPDATE is the lock: only the caller that
+/// flips it off 'held' credits anything, so the page's confirm and the sweep
+/// arriving together cannot credit twice.
+async function creditPointPurchase(env, row, signature) {
+  const paid = await env.DB.prepare(
+    "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
+    "WHERE ref = ? AND status IN ('held','expired')"
+  ).bind(signature, Date.now(), row.ref).run();
+  if (paid.meta.changes !== 1) return false;
+  await ensurePlayer(env, row.wallet);
+  await addPoints(env, row.wallet, 'purchase', row.points);
+  await alert(env, '🪙 Points bought — ' + row.ref + ' — $' + row.usd + ' for ' +
+    row.points + ' points\n' + row.wallet);
+  return true;
+}
+
+/// A points purchase had no safety net: the page confirms it and that was all.
+/// If the browser died between the payment landing and the confirm, or the
+/// confirm itself failed, the buyer had paid and held nothing — the hold just
+/// expired. Bookings and baskets have had this sweep all along; points never
+/// did, because CHECKOUTS has no points kind for reconcilePayments to walk.
+async function reconcilePointPurchases(env) {
+  let rows;
+  try {
+    rows = await env.DB.prepare(
+      "SELECT * FROM point_purchases WHERE status IN ('held','expired') AND reference IS NOT NULL " +
+      'AND created_at > ? ORDER BY created_at DESC LIMIT 50'
+    ).bind(Date.now() - RECONCILE_HOURS * 3600000).all();
+  } catch (e) { return; }
+  for (const row of rows.results || []) {
+    for (const sig of await findPaymentsByReference(env, row.reference)) {
+      // Checked against the chain exactly as the page's confirm checks it: the
+      // right payer, the exact amount, tagged with this purchase. Nothing here
+      // trusts the fact that a payment merely mentions the reference.
+      const v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+        'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+      if (v.ok) { await creditPointPurchase(env, row, sig); break; }
     }
   }
 }
@@ -3963,6 +4133,9 @@ async function watchPayment(request, env, kind, ref) {
   }
   if (s.status === 'unpaid') return json(request, env, { status: unpaid, note: s.error });
   if (s.status === 'settling') return json(request, env, { status: unpaid });
+  // The poll settles most payments, so this is where a basket's lines get
+  // paid. Leaving it out is what let a paid basket lose its booking.
+  if (s.status === 'paid') await passPaymentOn(env, kind, b.ref, sig);
   return json(request, env, { status: s.status, signature: sig });
 }
 
@@ -4358,8 +4531,11 @@ function bundleQuote(bundle, tier) {
 /// from the sessions booked against it rather than a stored tally, so a
 /// counter cannot drift away from the bookings it is supposed to describe.
 async function bundleCredits(env, row) {
+  // 'returned' is a session that could not be honoured, so its credit comes
+  // back. 'refund' is listed too: nothing sets it on a bundle session, but a
+  // credit must never be eaten by a status this did not expect.
   const used = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status != 'expired'"
+    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status NOT IN ('expired','refund','returned')"
   ).bind(row.ref).first();
   const spent = (used && used.n) || 0;
   return {
@@ -6161,12 +6337,25 @@ export default {
         // services nothing to do with each other. Waiting for each in turn added
         // a third of a second to every keystroke.
         const auto = slippageParam === 'auto';
-        const [slippageBps, fee, holder] = await Promise.all([
+        // The fee account and the holder discount are decorations on a price.
+        // Neither used to be caught, so when D1 was out of read quota on
+        // 18-12-2026 perkTier rejected, Promise.all rejected with it, and a
+        // connected wallet got no price at all — while a signed-out visitor,
+        // who skips that lookup, still got one. A quote is the one thing this
+        // page exists to show: these may degrade it, never deny it.
+        // autoSlippageBps already catches its own.
+        const UNKNOWN = Symbol('holder unknown');
+        const [slippageBps, feeAccount, holderOrUnknown] = await Promise.all([
           auto ? autoSlippageBps(env, inputMint, outputMint)
                : Promise.resolve(Math.max(1, Math.min(5000, Number(slippageParam) || 50))),
-          swapFeeFor(env, inputMint, outputMint),
-          isWallet(who) ? perkTier(env, who) : Promise.resolve(null)
+          swapFeeFor(env, inputMint, outputMint).catch(function () { return null; }),
+          isWallet(who) ? perkTier(env, who).catch(function () { return UNKNOWN; }) : Promise.resolve(null)
         ]);
+        // A holder pays less, so charging the standard rate because the lookup
+        // failed would overcharge the very people owed the discount. Take no
+        // platform fee at all rather than the wrong one.
+        const holder = holderOrUnknown === UNKNOWN ? null : holderOrUnknown;
+        const fee = holderOrUnknown === UNKNOWN ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
           inputMint: inputMint, outputMint: outputMint,
@@ -6195,7 +6384,13 @@ export default {
         }
         const quote = await res.json();
         if (quote.error) return swapError(request, env, 400, 'NO_ROUTE', String(quote.error));
-        const feeLamports = fee ? 0 : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
+        // Where the pair has no fee account the fee is taken in SOL instead,
+        // and that rate depends on holder status too — so an unknown holder
+        // waives this just as it waives the token fee, rather than quietly
+        // charging a Moon Ranger the full rate.
+        const feeLamports = fee || holderOrUnknown === UNKNOWN
+          ? 0
+          : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
         const charged = fee || feeLamports > 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
@@ -6223,20 +6418,40 @@ export default {
         }
         if (!isWallet(user)) return swapError(request, env, 400, 'BAD_WALLET', 'missing quote or wallet');
         // Rebuild the fee account here rather than trusting the client with it.
-        const fee = await swapFeeFor(env, quote.inputMint, quote.outputMint);
+        // Neither lookup used to be caught, so with D1 out of read quota the
+        // quote now succeeds (see above) and this returned a 500: a price on
+        // screen and a failure on Swap.
+        const UNKNOWN_TIER = Symbol('holder unknown');
+        const [feeAccount, tierOrUnknown] = await Promise.all([
+          swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
+          perkTier(env, user).catch(function () { return UNKNOWN_TIER; })
+        ]);
+        const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
         // The quote arrives from the browser, so its fee rate is checked against
         // what this wallet is actually entitled to. The wallet is the one that
         // signs, so quoting as a holder's address and swapping from another
         // wallet does not carry the discount across.
-        const entitled = swapFeeBpsFor(await perkTier(env, user));
-        if (fee) {
-          const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
+        const entitled = tierUnknown ? 0 : swapFeeBpsFor(tierOrUnknown);
+        const fee = tierUnknown ? null : feeAccount;
+        const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
+        if (tierUnknown) {
+          // Our own lookup failed, so which rate is owed is unknown and must
+          // not be guessed at the customer's expense: no platform fee at all
+          // on this build. A quote still carrying one was priced before the
+          // fault, so ask for a fresh one — that one will carry none, and the
+          // second attempt cannot land here again and loop.
+          if (quoted) {
+            return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
+          }
+        } else if (fee) {
+          // A quote claiming no fee is never taken at its word here; only the
+          // branch above, where this worker's own lookup failed, waives it.
           if (quoted !== entitled) {
             return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
           }
         }
-        const feeLamports = fee ? 0 : await solFeeLamports(env, quote, entitled);
+        const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
 
         const payload = {
           quoteResponse: quote,
@@ -6884,20 +7099,12 @@ export default {
 
         // The update is the lock: only the request that flips it off 'held'
         // credits anything, so two confirms cannot pay twice.
-        const paid = await env.DB.prepare(
-          "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
-          "WHERE ref = ? AND status IN ('held','expired')"
-        ).bind(signature, Date.now(), ref).run();
-        if (paid.meta.changes !== 1) {
+        const credited = await creditPointPurchase(env, row, signature);
+        if (!credited) {
           const cur = await env.DB.prepare('SELECT status, points FROM point_purchases WHERE ref = ?').bind(ref).first();
           return json(request, env, { ok: cur && cur.status === 'paid', alreadyPaid: true,
             points: cur && cur.points, player: await playerState(env, row.wallet) });
         }
-
-        await ensurePlayer(env, row.wallet);
-        await addPoints(env, row.wallet, 'purchase', row.points);
-        await alert(env, '🪙 Points bought — ' + row.ref + ' — $' + row.usd + ' for ' +
-          row.points + ' points\n' + row.wallet);
 
         return json(request, env, { ok: true, points: row.points, usd: row.usd,
           player: await playerState(env, row.wallet) });

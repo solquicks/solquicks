@@ -6,6 +6,7 @@ import { clearSession, refreshPlayer } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendUsdc, USDC_MINT } from '@/lib/send';
 import { siteKnown, siteParam, withSite } from '@/lib/site';
+import { rpc, signatureOutcome } from '@/lib/solana';
 import { getState, useSiteState } from '@/lib/store';
 
 // Book The Fox, ported from the old page with the same ids and classes: the
@@ -16,6 +17,10 @@ import { getState, useSiteState } from '@/lib/store';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
+
+// Signatures this page has sent, outside the component so a re-render cannot
+// drop one. Backs up sessionStorage, which throws when storage is off.
+const sentHere: Record<string, { sig: string; validUntil?: number }> = {};
 
 const CART_KEY = 'sq.book.cart';
 const PAY_GRACE_MS = 5 * 60000;
@@ -117,9 +122,10 @@ function friendlyTxError(e: unknown): string {
   const m = errorText(e);
   if (/reject|denied|cancell?ed|User rejected/i.test(m)) return 'You cancelled that in your wallet — nothing was charged.';
   if (/insufficient|0x1\b/i.test(m)) return 'Not enough SOL in that wallet to cover the booking plus network fees.';
-  if (/blockhash|expired|timed out|timeout/i.test(m)) return 'That took too long and the transaction expired. Nothing was charged — try again.';
+  if (/blockhash|expired/i.test(m)) return 'That took too long and the transaction expired, so nothing was charged — try again.';
+  if (/timed out|timeout/i.test(m)) return 'That took too long to confirm. If the payment did land, pressing try again confirms that one rather than sending another.';
   if (/already used|already/i.test(m)) return m;
-  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — you will not be charged twice.';
+  if (/not found yet/i.test(m)) return 'Payment sent, but the network has not caught up. Give it a moment and press try again — that confirms the payment you already sent, it does not send another.';
   return m || 'The payment did not go through.';
 }
 
@@ -384,6 +390,38 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     return stop;
   }, [ctx, d.ref, endHold, kind, stop]);
 
+  // One payment per reference, however many times "Try again" is pressed.
+  // sendUsdc used to run on every click and the first signature was thrown
+  // away, so any failure AFTER the money left — a 500 from confirm, a network
+  // that had not caught up, the basket's missing confirm route — became a
+  // second identical payment, of which only one was ever recorded. The page
+  // even promised "you will not be charged twice" while doing exactly that.
+  // Kept in sessionStorage so a reload mid-payment cannot lose it either.
+  // What was sent, so a retry never pays twice. sessionStorage survives a
+  // reload; `sentHere` is the fallback for when it throws, which it does in
+  // some private modes and whenever storage is switched off. Losing the
+  // signature is not a small failure — the retry would send a second payment
+  // — so the in-page copy is written first and read as the authority.
+  const sentKey = (ref: string) => 'fox.sent.' + ref;
+  const rememberSent = (ref: string, sig: string, validUntil?: number) => {
+    sentHere[sentKey(ref)] = { sig, validUntil };
+    try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig, validUntil })); } catch { /* storage off */ }
+  };
+  const alreadySent = (ref: string): { sig: string; validUntil?: number } | null => {
+    const here = sentHere[sentKey(ref)];
+    if (here) return here;
+    try {
+      const raw = sessionStorage.getItem(sentKey(ref));
+      if (!raw) return null;
+      const v = JSON.parse(raw);
+      return v && typeof v.sig === 'string' ? v : null;
+    } catch { return null; }
+  };
+  const forgetSent = (ref: string) => {
+    delete sentHere[sentKey(ref)];
+    try { sessionStorage.removeItem(sentKey(ref)); } catch { /* storage off */ }
+  };
+
   const payWithWallet = async () => {
     setMsg(NO_MSG);
     if (Date.now() >= deadline.current) {
@@ -401,10 +439,54 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     setBtn({ text: 'Check your wallet…', disabled: true });
     paying.current = true;
     try {
-      const sig = await sendUsdc(d.payTo, d.usdc, d.reference);
-      setBtn({ text: 'Confirming…', disabled: true });
+      // A payment already sent for this reference is never simply repeated.
+      // What became of it decides what happens: guessing is what charges
+      // somebody twice, or strands them unable to pay at all.
+      const send = async (): Promise<string> => {
+        try {
+          const fresh = await sendUsdc(d.payTo, d.usdc, d.reference);
+          rememberSent(d.ref, fresh);
+          setBtn({ text: 'Confirming…', disabled: true });
+          return fresh;
+        } catch (e) {
+          // A send that throws after broadcasting still carries its signature,
+          // and the height past which it can no longer be accepted.
+          const sent = (e as Any)?.sentSignature;
+          if (sent) rememberSent(d.ref, sent, (e as Any)?.sentValidUntil);
+          else forgetSent(d.ref);
+          throw e;
+        }
+      };
+
+      const kept = alreadySent(d.ref);
+      let sig: string;
+      if (kept) {
+        setBtn({ text: 'Checking the payment you already sent…', disabled: true });
+        const outcome = await signatureOutcome(rpc(), kept.sig, kept.validUntil);
+        if (outcome === 'landed') {
+          sig = kept.sig;
+          setBtn({ text: 'Confirming the payment you already sent…', disabled: true });
+        } else if (outcome === 'unknown') {
+          // Neither on chain nor provably gone. Sending now is how a customer
+          // gets charged twice, so nothing is sent.
+          throw new Error('Still checking whether your payment went through. Nothing further has been sent — give it a moment and press try again.');
+        } else {
+          // 'failed' or 'missing': that payment went nowhere and never will,
+          // so a new one is safe — and is the only way off this order.
+          forgetSent(d.ref);
+          sig = await send();
+        }
+      } else {
+        sig = await send();
+      }
       const endpoint =
-        kind === 'ad' ? '/api/banner/confirm' : kind === 'bundle' ? '/api/bundle/confirm' : kind === 'points' ? '/api/points/confirm' : '/api/booking/confirm';
+        kind === 'ad' ? '/api/banner/confirm'
+          : kind === 'bundle' ? '/api/bundle/confirm'
+          : kind === 'points' ? '/api/points/confirm'
+          // A basket used to fall through to /api/booking/confirm, which 404s
+          // on a cart reference — after the money had gone.
+          : kind === 'cart' ? '/api/cart/confirm'
+          : '/api/booking/confirm';
       const token = getState().session.token;
       const res = await fetch(POINTS_API + endpoint, {
         method: 'POST',
@@ -418,6 +500,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       });
       const r = await res.json();
       if (r.refund) {
+        forgetSent(d.ref);
         stop();
         endHold(false);
         setStatus({ cls: 'ended', text: r.error });
@@ -429,6 +512,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
         return;
       }
       stop();
+      forgetSent(d.ref);
       ctx.onPaid(sig);
     } catch (e) {
       setMsg(

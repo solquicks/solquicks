@@ -452,6 +452,70 @@ section('the sweep finds a bundle paid after the page closed');
   ok('and tells the fox', chain.alerts.some((a) => a.includes(r.body.ref)));
 }
 
+section('a session that cannot be honoured returns its credit, once and for good');
+{
+  // The bundle is paid for after its hold ran out, and by then somebody else
+  // genuinely owns one of the four hours. That session cannot be given, so its
+  // credit comes back — but it must also stop being an open question, or every
+  // half-hourly sweep re-reports it and the hour can still be handed over.
+  const env = freshEnv();
+  const open = await slots(env, 'space');
+  const picked = spread(open, 4);
+  const r = await call(env, 'POST', '/api/bundle/hold', { body: { bundle: 'space-4', ...guest, slots: picked } });
+  const taken = picked[0];
+  const mine = sessionsOf(env, r.body.ref).find((b) => b.starts_at === taken);
+
+  // The hold ran out, and the hour was sold to someone else through the front
+  // door, so the atomic guard that hands out an hour is the one that gave it.
+  env._db.prepare("UPDATE bundles SET status = 'expired' WHERE ref = ?").run(r.body.ref);
+  env._db.prepare("UPDATE bookings SET status = 'expired' WHERE bundle_ref = ?").run(r.body.ref);
+  const other = wallet(31);
+  const theirs = await call(env, 'POST', '/api/booking/hold', {
+    token: signIn(env, other),
+    body: { type: 'space', startsAt: taken, name: 'Someone Else', contact: 'e@x.com' }
+  });
+  eq('the hour was resold', theirs.status, 200);
+  env._db.prepare("UPDATE bookings SET status = 'paid' WHERE ref = ?").run(theirs.body.ref);
+
+  // Now the bundle's payment turns up.
+  pay({ from: BUYER, usdc: r.body.usdc, reference: r.body.reference });
+  const alertsAbout = () => chain.alerts.filter((a) => a.includes(r.body.ref)).length;
+  await runScheduled(env);
+
+  const line = () => env._db.prepare('SELECT * FROM bookings WHERE ref = ?').get(mine.ref);
+  const confirmed = () => sessionsOf(env, r.body.ref).filter((b) => b.status === 'confirmed').length;
+
+  eq('the bundle itself is paid', bRow(env, r.body.ref).status, 'paid');
+  eq('the three free hours are confirmed', confirmed(), 3);
+  eq('the taken hour is returned, not refunded', line().status, 'returned');
+  eq('and its new owner keeps it', env._db.prepare('SELECT status FROM bookings WHERE ref = ?').get(theirs.body.ref).status, 'paid');
+  eq('only one booking owns that hour',
+    env._db.prepare("SELECT COUNT(*) AS n FROM bookings WHERE starts_at = ? AND status IN ('paid','confirmed')").get(taken).n, 1);
+  ok('the fox is told the credit came back',
+    chain.alerts.some((a) => a.includes(r.body.ref) && a.includes('Credit returned')));
+
+  // The customer is owed a session, not money: the credit is spendable again.
+  const look = await call(env, 'GET', '/api/bundle/lookup?ref=' + r.body.ref, { token: signIn(env, BUYER) });
+  eq('one credit is back on the bundle', look.body.bundle.credits.left, 1);
+  eq('and three are spent', look.body.bundle.credits.used, 3);
+
+  // Said once, however often the sweep comes round. Leaving the session
+  // 'expired' kept it in repairPaidGroups' set, which re-sent this every time.
+  const after = alertsAbout();
+  await runScheduled(env);
+  await runScheduled(env);
+  await runScheduled(env);
+  eq('three more sweeps say nothing further', alertsAbout(), after);
+
+  // And the hour can never be quietly handed over afterwards. The credit has
+  // already gone back, so confirming this line too would be a fifth session
+  // against a four-pack.
+  env._db.prepare("UPDATE bookings SET status = 'cancelled' WHERE ref = ?").run(theirs.body.ref);
+  await runScheduled(env);
+  eq('the returned session stays returned once the clash clears', line().status, 'returned');
+  eq('still three confirmed of four bought, never five', confirmed(), 3);
+}
+
 section('a bundle belongs to the wallet that bought it (security fix 2026-10-29)');
 {
   const env = freshEnv();

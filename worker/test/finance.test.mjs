@@ -111,6 +111,44 @@ section('stocks: the cron learns what is normal, then flags a jump');
   eq('history refuses a mint that is not an xStock', (await call(env, 'GET', '/api/finance/stocks/history?mint=' + wallet(5))).status, 400);
 }
 
+section('stocks: the history is cached, and a placeholder country is not a country');
+{
+  const env = freshEnv();
+  setClock(START);
+  spyGap = 5 / 10000;
+  // A real cache this time: the no-op one above would hide the whole point.
+  for (let i = 0; i < 5; i++) { await runScheduled(env); setClock(START + (i + 1) * 1800000); }
+
+  const first = await call(env, 'GET', '/api/finance/stocks/history?mint=' + SPY);
+  const n = first.body.points.length;
+  ok('the history comes back', n > 0, first.body);
+
+  // A week of readings for one mint, read in full on every call at 60 calls a
+  // minute per IP, is what emptied the day's D1 allowance on 18-12. Written
+  // straight into the database so only the cache can explain the answer.
+  env._db.prepare('INSERT INTO stock_gaps (mint, ts, gap_bps, token_price, stock_price, market_open) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)').run(SPY, Date.now() + 1000, 99, 1, 1, 1);
+  const again = await call(env, 'GET', '/api/finance/stocks/history?mint=' + SPY);
+  eq('a second call inside the window reads the cache, not the table', again.body.points.length, n);
+
+  // Each mint is cached on its own, so one does not serve another's readings.
+  const SPY2 = XSTOCKS[1][0];
+  const other = await call(env, 'GET', '/api/finance/stocks/history?mint=' + SPY2);
+  eq('a different mint is its own answer', other.body.mint, SPY2);
+
+  // T1 is Tor and XX is unknown: placeholders, not countries. Telling a
+  // visitor their country restricts them, on the strength of one of those,
+  // would be wrong in both directions.
+  const tor = await call(env, 'GET', '/api/finance/stocks', { cf: { country: 'T1' } });
+  eq('Tor is not a country', tor.body.country, null);
+  eq('and nothing is restricted on the strength of it', tor.body.restricted, false);
+  const unknown = await call(env, 'GET', '/api/finance/stocks', { cf: { country: 'xx' } });
+  eq('nor is an unknown country', unknown.body.country, null);
+  const real = await call(env, 'GET', '/api/finance/stocks', { cf: { country: 'us' } });
+  eq('a real one from cf still counts', real.body.country, 'US');
+  eq('and restricts', real.body.restricted, true);
+}
+
 section('stocks: where xStocks are not sold, the page says so to that visitor only');
 {
   const env = freshEnv();

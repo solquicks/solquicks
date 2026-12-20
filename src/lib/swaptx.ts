@@ -157,11 +157,16 @@ export async function sendProtectedSwap(base64: string, lastValidBlockHeight: nu
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: '1', method: 'sendTransaction', params: [wire, { encoding: 'base64', skipPreflight: true, maxRetries: 0 }] }),
-    }).then((r) => r.json());
+    }).then(async (r) => ({ ok: r.ok, body: await r.json() }));
 
   let accepted: boolean;
   try {
-    accepted = !(await toSender()).error;
+    // Accepted means Sender answered with a signature. `!body.error` counted
+    // any other shape as sent — a proxy's 503 page, a rate-limit body, an
+    // empty object — so the fallback below was skipped and the page then
+    // waited to confirm a transaction nobody had broadcast.
+    const { ok, body } = await toSender();
+    accepted = ok && typeof body?.result === 'string' && body.result.length > 0;
   } catch {
     accepted = false;
   }
