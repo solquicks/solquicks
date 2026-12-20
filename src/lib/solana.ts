@@ -33,6 +33,46 @@ export class SentError extends Error {
    * (still confirming), and the signature is worth keeping.
    */
   sentFailed?: boolean;
+  /** The block height past which this payment can no longer be accepted. */
+  sentValidUntil?: number;
+}
+
+/**
+ * What became of a payment we have a signature for.
+ *
+ * 'landed'  — on chain and fine. Confirm it; never send another.
+ * 'failed'  — on chain and failed. Safe to send a new one.
+ * 'missing' — not on chain, and the blockhash it was built on can no longer be
+ *             accepted, read at 'finalized' so a node that is merely behind
+ *             cannot make a live payment look dead. Safe to send a new one.
+ * 'unknown' — we could not tell. Send NOTHING: this is the case that charges
+ *             somebody twice if it is guessed at.
+ *
+ * searchTransactionHistory, because by the time this is asked the payment may
+ * have dropped out of the recent-status window.
+ */
+export type SentOutcome = 'landed' | 'failed' | 'missing' | 'unknown';
+
+export async function signatureOutcome(
+  connection: Connection,
+  signature: string,
+  validUntilHeight?: number,
+): Promise<SentOutcome> {
+  let status: { err?: unknown } | null = null;
+  try {
+    const res = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+    status = (res && res.value && res.value[0]) || null;
+  } catch {
+    return 'unknown';
+  }
+  if (status) return status.err ? 'failed' : 'landed';
+  if (!validUntilHeight) return 'unknown';
+  try {
+    const height = await connection.getBlockHeight('finalized');
+    return height > validUntilHeight ? 'missing' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 /**
@@ -51,6 +91,7 @@ export async function confirmSignature(connection: Connection, signature: string
         const e = new SentError('The transaction failed on chain.');
         e.sentSignature = signature;
         e.sentFailed = true;
+        e.sentValidUntil = lastValidBlockHeight;
         throw e;
       }
       if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') return signature;
@@ -59,18 +100,36 @@ export async function confirmSignature(connection: Connection, signature: string
     if (lastValidBlockHeight && ++checks % 4 === 0) {
       const height = await connection.getBlockHeight('confirmed').catch(() => 0);
       if (height && height > lastValidBlockHeight) {
-        const e = new SentError('That expired before it landed. Nothing was swapped — try again.');
-        e.sentSignature = signature;
-        // past lastValidBlockHeight the network will not accept it, so this one
-        // is certain, unlike the timeout below
-        e.sentFailed = true;
-        throw e;
+        // The height alone is not proof. The status was read before it, so a
+        // payment that landed in the last valid block becomes visible only
+        // now; nodes behind the proxy sit at different heights; and a wallet
+        // that replaces the blockhash makes this height the wrong one
+        // entirely. Declaring it dead on the height alone sent a second
+        // payment for one that had actually gone through.
+        const outcome = await signatureOutcome(connection, signature, lastValidBlockHeight);
+        if (outcome === 'landed') return signature;
+        if (outcome === 'failed') {
+          const e = new SentError('The transaction failed on chain.');
+          e.sentSignature = signature;
+          e.sentFailed = true;
+          e.sentValidUntil = lastValidBlockHeight;
+          throw e;
+        }
+        if (outcome === 'missing') {
+          const e = new SentError('That expired before it landed. Nothing was charged — try again.');
+          e.sentSignature = signature;
+          e.sentFailed = true;
+          e.sentValidUntil = lastValidBlockHeight;
+          throw e;
+        }
+        // 'unknown': keep polling rather than guess.
       }
     }
     await new Promise((r) => setTimeout(r, 1500));
   }
   const e = new SentError('Still confirming — it may well have gone through.');
   e.sentSignature = signature;
+  e.sentValidUntil = lastValidBlockHeight;
   throw e;
 }
 

@@ -144,7 +144,11 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
       const calls2 = Array.isArray(body) ? body : [body];
       const outs = await Promise.all(calls2.map(async (c) => {
         rpcCalls.push(c);
-        return { jsonrpc: '2.0', id: c.id, result: await rpc(c.method, c.params) };
+        const r = await rpc(c.method, c.params);
+        // A test can make one RPC call fail — what the client does when it
+        // cannot find out is often the whole point.
+        if (r && r.__rpcError) return { jsonrpc: '2.0', id: c.id, error: { code: -32603, message: String(r.__rpcError) } };
+        return { jsonrpc: '2.0', id: c.id, result: r };
       }));
       return json(route, Array.isArray(body) ? outs : outs[0]);
     }

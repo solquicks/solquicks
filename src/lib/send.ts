@@ -160,29 +160,45 @@ export async function sendUsdc(to: string, units: number | bigint, reference?: s
  * whatever wallet is connected. Unlike sendVersionedTx it does not wait for
  * confirmation, as on the old page.
  */
+/**
+ * Sends a transaction somebody else built, and WAITS for it to land. It used
+ * to return as soon as the wallet handed back a signature, so the savings
+ * page said "Deposited 500 USDC" for a transaction that might still fail —
+ * and the balance underneath it would not budge. A signature is a receipt for
+ * having broadcast, not for having succeeded.
+ */
 export async function sendBuiltTransaction(base64: string): Promise<string> {
   const provider = getState().wallet.active;
   if (!provider) throw new Error('Connect a wallet first.');
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const tx = VersionedTransaction.deserialize(bytes);
   const connection = rpc();
+  const landed = async (signature: string): Promise<string> => {
+    try {
+      await confirmSignature(connection, signature);
+    } catch (e) {
+      (e as Any).sentSignature = signature;
+      throw e;
+    }
+    return signature;
+  };
   if (provider.kind === 'privy') {
     const out = await privyProvider.request({ method: 'signAndSendTransaction', params: { transaction: tx, connection } });
-    return signatureOf(out.signature);
+    return landed(signatureOf(out.signature));
   }
   if (provider.kind === 'injected' && provider.w.signAndSendTransaction) {
     const res = await provider.w.signAndSendTransaction(tx);
-    return signatureOf(res.signature || res);
+    return landed(signatureOf(res.signature || res));
   }
   if (provider.kind === 'injected' && provider.w.signTransaction) {
     const signed = await provider.w.signTransaction(tx);
-    return await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
+    return landed(await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 }));
   }
   if (provider.kind === 'standard') {
     const feat = provider.w.features['solana:signAndSendTransaction'];
     if (!feat) throw new Error('This wallet cannot send transactions.');
     const out = await feat.signAndSendTransaction({ account: walletAccount(provider), chain: 'solana:mainnet', transaction: tx.serialize() });
-    return signatureOf(out[0].signature);
+    return landed(signatureOf(out[0].signature));
   }
   throw new Error('This wallet cannot send transactions.');
 }

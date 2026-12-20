@@ -65,8 +65,13 @@ const XSTOCK_RESTRICTED = new Set(['US', 'CU', 'IR', 'KP', 'SY']);
 function visitorCountry(request) {
   const h = request.headers.get('CF-IPCountry');
   if (h && h !== 'XX' && h !== 'T1') return h.toUpperCase();
+  // T1 (Tor) and XX (unknown) are placeholders, not countries, in cf.country
+  // exactly as in the header above — treating one as a country would tell a
+  // visitor their own country restricts them.
   const cf = request.cf && request.cf.country;
-  return cf ? String(cf).toUpperCase() : null;
+  if (!cf) return null;
+  const up = String(cf).toUpperCase();
+  return up === 'XX' || up === 'T1' ? null : up;
 }
 
 /// Jupiter's price for every xStock, with the stock price it reports beside it.
@@ -482,10 +487,19 @@ export async function handleFinanceRequest(path, request, env, ctx, d, build) {
   if (path === '/api/finance/stocks/history') {
     const mint = url.searchParams.get('mint');
     if (!isXStock(mint)) return json({ error: 'not an xStock' }, 400);
-    const rows = await env.DB.prepare(
-      'SELECT ts, gap_bps AS gap, market_open AS open FROM stock_gaps WHERE mint = ? AND ts >= ? ORDER BY ts'
-    ).bind(mint, Date.now() - GAP_KEEP_MS).all();
-    return json({ mint: mint, symbol: STOCK_SYMBOL.get(mint), points: rows.results || [] });
+    // Every other endpoint here is cached; this one was not, and it is the
+    // most expensive of them — a week of gap readings for one mint, a few
+    // hundred rows, read in full on every call, at 60 calls a minute per IP.
+    // That alone could burn the day's D1 read allowance in a couple of hours,
+    // which is how the site went down on 18-12. The cron only writes every 30
+    // minutes, so there is nothing newer to show in between.
+    const body = await cached(ctx, build + '/stocks/history/' + mint, 300, async function () {
+      const rows = await env.DB.prepare(
+        'SELECT ts, gap_bps AS gap, market_open AS open FROM stock_gaps WHERE mint = ? AND ts >= ? ORDER BY ts'
+      ).bind(mint, Date.now() - GAP_KEEP_MS).all();
+      return { mint: mint, symbol: STOCK_SYMBOL.get(mint), points: rows.results || [] };
+    });
+    return json(body);
   }
 
   if (path === '/api/finance/stocks/cost') {

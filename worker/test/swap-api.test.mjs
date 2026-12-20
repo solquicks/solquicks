@@ -172,6 +172,38 @@ section('a fee account created later is found on its own');
   chain.rpc.getAccountInfo = () => ({ value: null });
 }
 
+section('swap: a holder lookup that fails still gives a price, and charges nothing it cannot justify');
+{
+  const env = withSolPrice(freshEnv());
+  const who = wallet(77);
+  // The read that tells a Moon Ranger from anyone else. When D1 ran out of
+  // read quota on 18-12 this threw, and because it was awaited alongside the
+  // slippage and fee lookups a CONNECTED wallet got no price at all, while a
+  // signed-out visitor — who skips it — still got one. Moved aside here so
+  // the query fails exactly as it did then.
+  env._db.exec('ALTER TABLE holder_positions RENAME TO holder_positions_away');
+
+  const q = await call(env, 'GET', `/api/swap/quote?in=${BONK}&out=${WIF}&amount=1000000&slippage=50&wallet=` + who);
+  eq('the price still comes back', q.status, 200);
+  // A holder pays half, so charging the standard rate because the lookup
+  // failed would overcharge the very people owed the discount. Nothing is
+  // taken rather than the wrong amount.
+  eq('and no fee is taken rather than possibly the wrong one', q.body.feeLamports || 0, 0);
+
+  const built = await call(env, 'POST', '/api/swap/build', { body: { quote: q.body.quote, user: who } });
+  eq('the swap can still be built', built.status, 200);
+  ok('with no SOL fee', !built.body.feeTransfer, built.body);
+
+  // A fee the browser claims is never waived on its word — only this worker's
+  // own failed lookup waives it. A quote priced before the fault still carries
+  // one, so it is sent back for a fresh price, once.
+  const stale = JSON.parse(JSON.stringify(q.body.quote));
+  stale.platformFee = { amount: '1000', feeBps: 20 };
+  const again = await call(env, 'POST', '/api/swap/build', { body: { quote: stale, user: who } });
+  eq('a quote still carrying a fee is sent back for a fresh one', again.status, 409);
+  eq('and says so', again.body.requote, true);
+}
+
 section('pairs with no fee account pay in SOL');
 {
   const env = withSolPrice(freshEnv());

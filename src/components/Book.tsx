@@ -6,6 +6,7 @@ import { clearSession, refreshPlayer } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendUsdc, USDC_MINT } from '@/lib/send';
 import { siteKnown, siteParam, withSite } from '@/lib/site';
+import { rpc, signatureOutcome } from '@/lib/solana';
 import { getState, useSiteState } from '@/lib/store';
 
 // Book The Fox, ported from the old page with the same ids and classes: the
@@ -393,11 +394,16 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
   // even promised "you will not be charged twice" while doing exactly that.
   // Kept in sessionStorage so a reload mid-payment cannot lose it either.
   const sentKey = (ref: string) => 'fox.sent.' + ref;
-  const rememberSent = (ref: string, sig: string) => {
-    try { sessionStorage.setItem(sentKey(ref), sig); } catch { /* private mode */ }
+  const rememberSent = (ref: string, sig: string, validUntil?: number) => {
+    try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig, validUntil })); } catch { /* private mode */ }
   };
-  const alreadySent = (ref: string): string | null => {
-    try { return sessionStorage.getItem(sentKey(ref)); } catch { return null; }
+  const alreadySent = (ref: string): { sig: string; validUntil?: number } | null => {
+    try {
+      const raw = sessionStorage.getItem(sentKey(ref));
+      if (!raw) return null;
+      const v = JSON.parse(raw);
+      return v && typeof v.sig === 'string' ? v : null;
+    } catch { return null; }
   };
   const forgetSent = (ref: string) => {
     try { sessionStorage.removeItem(sentKey(ref)); } catch { /* private mode */ }
@@ -420,29 +426,45 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     setBtn({ text: 'Check your wallet…', disabled: true });
     paying.current = true;
     try {
-      // A payment already sent for this reference is confirmed again, never
-      // repeated. A send that throws after broadcasting still carries its
-      // signature, and that counts as sent.
-      const kept = alreadySent(d.ref);
-      let sig: string;
-      if (kept) {
-        sig = kept;
-        setBtn({ text: 'Confirming the payment you already sent…', disabled: true });
-      } else {
+      // A payment already sent for this reference is never simply repeated.
+      // What became of it decides what happens: guessing is what charges
+      // somebody twice, or strands them unable to pay at all.
+      const send = async (): Promise<string> => {
         try {
-          sig = await sendUsdc(d.payTo, d.usdc, d.reference);
+          const fresh = await sendUsdc(d.payTo, d.usdc, d.reference);
+          rememberSent(d.ref, fresh);
+          setBtn({ text: 'Confirming…', disabled: true });
+          return fresh;
         } catch (e) {
-          // Only a payment whose fate is UNKNOWN is worth keeping. One that
-          // failed on chain or expired before it landed is dead, and
-          // re-confirming it could never succeed — keeping that would strand
-          // the customer on this order for ever, unable to pay at all.
+          // A send that throws after broadcasting still carries its signature,
+          // and the height past which it can no longer be accepted.
           const sent = (e as Any)?.sentSignature;
-          if (sent && !(e as Any)?.sentFailed) rememberSent(d.ref, sent);
+          if (sent) rememberSent(d.ref, sent, (e as Any)?.sentValidUntil);
           else forgetSent(d.ref);
           throw e;
         }
-        rememberSent(d.ref, sig);
-        setBtn({ text: 'Confirming…', disabled: true });
+      };
+
+      const kept = alreadySent(d.ref);
+      let sig: string;
+      if (kept) {
+        setBtn({ text: 'Checking the payment you already sent…', disabled: true });
+        const outcome = await signatureOutcome(rpc(), kept.sig, kept.validUntil);
+        if (outcome === 'landed') {
+          sig = kept.sig;
+          setBtn({ text: 'Confirming the payment you already sent…', disabled: true });
+        } else if (outcome === 'unknown') {
+          // Neither on chain nor provably gone. Sending now is how a customer
+          // gets charged twice, so nothing is sent.
+          throw new Error('Still checking whether your payment went through. Nothing further has been sent — give it a moment and press try again.');
+        } else {
+          // 'failed' or 'missing': that payment went nowhere and never will,
+          // so a new one is safe — and is the only way off this order.
+          forgetSent(d.ref);
+          sig = await send();
+        }
+      } else {
+        sig = await send();
       }
       const endpoint =
         kind === 'ad' ? '/api/banner/confirm'

@@ -3872,6 +3872,22 @@ async function cartItems(env, ref) {
 /// One payment settled the basket, so every line in it is paid. Done after
 /// the group row is marked, never before: if this fails halfway the money is
 /// already recorded against the basket and the sweep can finish the job.
+/// "This expired line's time is still free", as SQL, correlated on the row
+/// being updated. Used by both passes below: testing it only in the first left
+/// a window in which a hold taken between the two statements was overwritten.
+/// Takes one bind, the current time.
+const STILL_FREE_BOOKING =
+  "(status = 'expired' AND (starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (" +
+  "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
+  'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
+  'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
+  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))))';
+const STILL_FREE_BANNER =
+  "(status = 'expired' AND (starts_at > ? AND NOT EXISTS (" +
+  "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
+  'AND o.ref <> banner_bookings.ref ' +
+  'AND o.starts_at < banner_bookings.ends_at AND o.ends_at > banner_bookings.starts_at)))';
+
 /// An expired line can only be honoured if its time is still free — the same
 /// test settlePayment applies to a single late payment. Marking a basket paid
 /// used to flip every 'expired' line straight to 'paid' with no such test, so
@@ -3884,14 +3900,28 @@ async function refundUnhonourableLines(env, column, ref, signature) {
   // The subquery is correlated on the row being updated, so each line is
   // tested against its own window. `o.ref <> ...` keeps a line from colliding
   // with itself.
+  // A bundle session is different from a basket line. The bundle was paid for
+  // as a whole, so there is no separate payment to send back: the right remedy
+  // is the credit returning, which happens by leaving the session 'expired' —
+  // bundleCredits counts anything that is not expired as spent. Marking it
+  // 'refund' instead both promised money nobody owes and ate the credit.
+  if (column === 'bundle_ref') {
+    const back = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status = 'expired' " +
+      'AND starts_at IS NOT NULL AND NOT ' + STILL_FREE_BOOKING
+    ).bind(ref, now).first();
+    if (back && back.n) {
+      await alert(env, '↩️ Credit returned — ' + ref + ' — ' + back.n + ' session(s) could not be ' +
+        'confirmed: that time had been taken or had passed.\nThe credit is back on the bundle, ' +
+        'so it can be booked again. No money is owed.\nsignature ' + signature);
+    }
+    return;
+  }
+
   const bookings = await env.DB.prepare(
     "UPDATE bookings SET status = 'refund', signature = ?, paid_at = ? " +
     'WHERE ' + column + " = ? AND status = 'expired' AND starts_at IS NOT NULL " +
-    'AND (starts_at <= ? OR EXISTS (' +
-    "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
-    'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
-    'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
-    'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))'
+    'AND NOT ' + STILL_FREE_BOOKING
   ).bind(signature, now, ref, now).run();
   if (bookings.meta.changes) stuck.push(bookings.meta.changes + ' booking(s)');
 
@@ -3900,10 +3930,7 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     const banner = await env.DB.prepare(
       "UPDATE banner_bookings SET status = 'refund', signature = ?, paid_at = ? " +
       "WHERE group_ref = ? AND status = 'expired' " +
-      'AND (starts_at <= ? OR EXISTS (' +
-      "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
-      'AND o.ref <> banner_bookings.ref ' +
-      'AND o.starts_at < banner_bookings.ends_at AND o.ends_at > banner_bookings.starts_at))'
+      'AND NOT ' + STILL_FREE_BANNER
     ).bind(signature, now, ref, now).run();
     if (banner.meta.changes) stuck.push(banner.meta.changes + ' ad slot(s)');
   }
@@ -3921,16 +3948,26 @@ async function markCartPaid(env, ref, signature) {
   // the update below cannot hand out an hour somebody else already owns.
   await refundUnhonourableLines(env, 'group_ref', ref, signature);
   for (const table of ['bookings', 'banner_bookings']) {
+    const stillFree = table === 'bookings' ? STILL_FREE_BOOKING : STILL_FREE_BANNER;
+    // The same test again, not just in the refund pass above: a hold taken
+    // between the two statements would otherwise be overwritten here.
     await env.DB.prepare(
       'UPDATE ' + table + " SET status = 'paid', signature = ?, paid_at = ? " +
-      "WHERE group_ref = ? AND status IN ('held','expired')"
-    ).bind(signature, now, ref).run();
+      'WHERE group_ref = ? AND ' + "(status = 'held' OR " + stillFree + ')'
+    ).bind(signature, now, ref, now).run();
   }
   for (const it of await cartItems(env, ref)) {
     const kind = it.kind === 'banner' ? CHECKOUTS.banner : CHECKOUTS.booking;
     const row = await env.DB.prepare('SELECT * FROM ' + kind.table + ' WHERE ref = ?')
       .bind(it.kind === 'banner' ? it.ref : it.booking.ref).first();
-    if (row) await alert(env, kind.bookedAlert(row));
+    // A line being refunded is not a new booking: it used to send "📅 New
+    // booking" straight after "💸 Refund needed" for the same slot.
+    if (row && row.status !== 'refund') {
+      await alert(env, kind.bookedAlert(row));
+      // A booking bought in a basket never reached the calendar, unlike the
+      // same booking bought on its own or through a bundle.
+      if (it.kind !== 'banner' && row.starts_at) await calendarSync(env, 'booking', row.ref);
+    }
   }
 }
 
@@ -3945,8 +3982,8 @@ async function markBundlePaid(env, ref, signature) {
   await refundUnhonourableLines(env, 'bundle_ref', ref, signature);
   await env.DB.prepare(
     "UPDATE bookings SET status = 'confirmed', paid_at = ?, hold_until = NULL " +
-    "WHERE bundle_ref = ? AND status IN ('held','expired')"
-  ).bind(now, ref).run();
+    'WHERE bundle_ref = ? AND ' + "(status = 'held' OR " + STILL_FREE_BOOKING + ')'
+  ).bind(now, ref, now).run();
   await env.DB.prepare(
     'UPDATE bundles SET expires_at = ? WHERE ref = ? AND expires_at IS NULL'
   ).bind(now + BUNDLE_VALID_DAYS * 86400000, ref).run();
@@ -4482,8 +4519,11 @@ function bundleQuote(bundle, tier) {
 /// from the sessions booked against it rather than a stored tally, so a
 /// counter cannot drift away from the bookings it is supposed to describe.
 async function bundleCredits(env, row) {
+  // 'refund' counted as spent, so a session that could not be honoured took
+  // the credit with it. Nothing sets that on a bundle session now, but a
+  // credit must never be eaten by a status this did not expect.
   const used = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status != 'expired'"
+    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status NOT IN ('expired','refund')"
   ).bind(row.ref).first();
   const spent = (used && used.n) || 0;
   return {
@@ -6332,7 +6372,13 @@ export default {
         }
         const quote = await res.json();
         if (quote.error) return swapError(request, env, 400, 'NO_ROUTE', String(quote.error));
-        const feeLamports = fee ? 0 : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
+        // Where the pair has no fee account the fee is taken in SOL instead,
+        // and that rate depends on holder status too — so an unknown holder
+        // waives this just as it waives the token fee, rather than quietly
+        // charging a Moon Ranger the full rate.
+        const feeLamports = fee || holderOrUnknown === UNKNOWN
+          ? 0
+          : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
         const charged = fee || feeLamports > 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
@@ -6360,20 +6406,40 @@ export default {
         }
         if (!isWallet(user)) return swapError(request, env, 400, 'BAD_WALLET', 'missing quote or wallet');
         // Rebuild the fee account here rather than trusting the client with it.
-        const fee = await swapFeeFor(env, quote.inputMint, quote.outputMint);
+        // Neither lookup used to be caught, so with D1 out of read quota the
+        // quote now succeeds (see above) and this returned a 500: a price on
+        // screen and a failure on Swap.
+        const UNKNOWN_TIER = Symbol('holder unknown');
+        const [feeAccount, tierOrUnknown] = await Promise.all([
+          swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
+          perkTier(env, user).catch(function () { return UNKNOWN_TIER; })
+        ]);
+        const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
         // The quote arrives from the browser, so its fee rate is checked against
         // what this wallet is actually entitled to. The wallet is the one that
         // signs, so quoting as a holder's address and swapping from another
         // wallet does not carry the discount across.
-        const entitled = swapFeeBpsFor(await perkTier(env, user));
-        if (fee) {
-          const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
+        const entitled = tierUnknown ? 0 : swapFeeBpsFor(tierOrUnknown);
+        const fee = tierUnknown ? null : feeAccount;
+        const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
+        if (tierUnknown) {
+          // Our own lookup failed, so which rate is owed is unknown and must
+          // not be guessed at the customer's expense: no platform fee at all
+          // on this build. A quote still carrying one was priced before the
+          // fault, so ask for a fresh one — that one will carry none, and the
+          // second attempt cannot land here again and loop.
+          if (quoted) {
+            return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
+          }
+        } else if (fee) {
+          // A quote claiming no fee is never taken at its word here; only the
+          // branch above, where this worker's own lookup failed, waives it.
           if (quoted !== entitled) {
             return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
           }
         }
-        const feeLamports = fee ? 0 : await solFeeLamports(env, quote, entitled);
+        const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
 
         const payload = {
           quoteResponse: quote,

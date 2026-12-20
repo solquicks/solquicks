@@ -233,7 +233,7 @@ const newIp = () => '10.0.' + Math.floor(++ipSeq / 250) + '.' + (ipSeq % 250);
 
 // Runs one request through the real handler. waitUntil work is collected and
 // finished after the response, which is what the Workers runtime does.
-export async function call(env, method, path, { body, ip, token, origin, country } = {}) {
+export async function call(env, method, path, { body, ip, token, origin, country, cf } = {}) {
   globalThis.caches = { default: env._cache };
   const pending = [];
   // Every creator's site is a subdomain calling this worker, so which origin
@@ -242,8 +242,12 @@ export async function call(env, method, path, { body, ip, token, origin, country
   if (country) headers['CF-IPCountry'] = country;
   if (origin !== null) headers.Origin = origin || 'https://solquicks.com';
   if (token) headers.Authorization = 'Bearer ' + token;
+  const req = new Request('https://api.test' + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  // Cloudflare puts request.cf on the Request; a plain one has no such thing,
+  // so a test that needs it says so.
+  if (cf) Object.defineProperty(req, 'cf', { value: cf, configurable: true });
   const res = await worker.fetch(
-    new Request('https://api.test' + path, { method, headers, body: body ? JSON.stringify(body) : undefined }),
+    req,
     env,
     { waitUntil: (p) => pending.push(p), passThroughOnException() {} }
   );

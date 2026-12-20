@@ -121,12 +121,25 @@ const rpc = (m, _params, opts = {}) => {
   if (m === 'getAccountInfo') return { context: { slot: 1 }, value: { data: ['', 'base64'], executable: false, lamports: 2039280, owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', rentEpoch: 0, space: 165 } };
   if (m === 'getLatestBlockhash') return { context: { slot: 1 }, value: { blockhash: BLOCKHASH, lastValidBlockHeight: 1000 } };
   if (m === 'getSignatureStatuses') {
+    const history = !!(_params && _params[1] && _params[1].searchTransactionHistory);
+    // The retry lookup cannot be reached. Nothing may be sent on a guess.
+    if (opts.lookupFails && history) return { __rpcError: 'rpc down' };
     // A payment that failed on chain is dead: re-confirming it could never
     // succeed, so a retry has to send a new one.
     if (opts.txFails) return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: { InstructionError: [0, 'Custom'] }, confirmationStatus: 'processed' }] };
+    // Lands in the last valid block: invisible to the ordinary status read
+    // that happens before the height is checked, and visible only to the
+    // lookup afterwards. Calling that expired would pay twice.
+    if (opts.landsLate) {
+      if (!history) return { context: { slot: 1 }, value: [null] };
+      return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
+    }
+    // Never on chain at all, and its blockhash can no longer be accepted.
+    if (opts.dropped) return { context: { slot: 1 }, value: [null] };
     return { context: { slot: 1 }, value: [{ slot: 1, confirmations: null, err: null, confirmationStatus: 'confirmed' }] };
   }
-  if (m === 'getBlockHeight') return 10;
+  // Past the blockhash's last valid height, so the expiry path is taken.
+  if (m === 'getBlockHeight') return opts.landsLate || opts.dropped ? 5000 : 10;
   return null;
 };
 
@@ -325,6 +338,65 @@ try {
   });
   eq('dead payment: a second transaction is sent, not a re-confirm', dead.new.signed.length + '/' + dead.old.signed.length, '2/2');
   ok('dead payment: nothing was confirmed', !dead.new.posts.some((x) => /\/confirm /.test(x)), dead.new.posts);
+
+  // The status is read BEFORE the block height, so a payment that lands in the
+  // last valid block is invisible until afterwards. Declaring it expired on the
+  // height alone — and letting a retry send a new one — charges for a payment
+  // that actually went through.
+  console.log('a payment that lands in the last valid block is not called expired');
+  const late = await both('lands in the last valid block', { signedIn: true, wallet: true, landsLate: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await click(page, '#pay-wallet');
+    await page.waitForSelector('.bk-done', { timeout: 20000 });
+    await s('booked on the payment that landed');
+  });
+  eq('lands late: paid once, never twice', late.new.signed.length + '/' + late.old.signed.length, '1/1');
+  ok('lands late: it was confirmed', late.new.posts.some((x) => /\/confirm /.test(x)), late.new.posts);
+
+  // The other side of that: one that really never landed, and whose blockhash
+  // can no longer be accepted, has to be payable again — otherwise the
+  // customer is stuck on this order for as long as the hold lasts.
+  console.log('a payment that never landed can be sent again');
+  const dropped = await both('never landed', { signedIn: true, wallet: true, dropped: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 25000 });
+    await s('expired');
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => (window.__wallet?.signed?.length || 0) >= 2, null, { timeout: 25000 });
+    await s('sent again');
+  });
+  eq('never landed: a second payment is allowed', dropped.new.signed.length + '/' + dropped.old.signed.length, '2/2');
+
+  // And when we cannot tell, nothing is sent. This is the case that charges
+  // somebody twice if it is guessed at.
+  console.log('when the lookup fails nothing more is sent');
+  const blind = await both('lookup fails', { signedIn: true, wallet: true, confirmFailsOnce: true, lookupFails: true }, async (page, s) => {
+    await connect(page);
+    await click(page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(page, '#bk-slots .bk-slot >> nth=0');
+    await fill(page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme'], ['#bk-brief', 'Launch']]);
+    await click(page, '#bk-submit');
+    await page.waitForSelector('#pay-qr img', { timeout: 8000 });
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
+    await s('confirm failed');
+    await click(page, '#pay-wallet');
+    await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
+    await s('still checking');
+  });
+  eq('lookup fails: nothing further was sent', blind.new.signed.length + '/' + blind.old.signed.length, '1/1');
+  ok('lookup fails: and it says so', /Nothing further has been sent/.test(blind.new.snaps.join(' ')), blind.new.snaps);
 
   console.log('consult: no rush, calendly link, brief');
   await both('consult', {}, async (page, s, state) => {

@@ -2245,6 +2245,37 @@ async function doDefi() {
 /// is connected — extension or signed-in. The swap has its own version of
 /// this because it appends instructions of its own first; this one sends
 /// what it was given, unchanged.
+// Sends a transaction somebody else built, and WAITS for it to land. It used
+// to return as soon as the wallet handed back a signature, so the savings
+// panel said "Deposited 500 USDC" for a transaction that might still fail,
+// with the balance underneath it unchanged. A signature is a receipt for
+// having broadcast, not for having succeeded.
+// What became of a payment we have a signature for.
+//  'landed'  — on chain and fine. Confirm it; never send another.
+//  'failed'  — on chain and failed. Safe to send a new one.
+//  'missing' — not on chain, and its blockhash can no longer be accepted, read
+//              at 'finalized' so a node that is merely behind cannot make a
+//              live payment look dead. Safe to send a new one.
+//  'unknown' — could not tell. Send NOTHING: this is the case that charges
+//              somebody twice if it is guessed at.
+async function signatureOutcome(connection, signature, validUntilHeight) {
+  let status = null;
+  try {
+    const res = await connection.getSignatureStatuses([signature], { searchTransactionHistory: true });
+    status = (res && res.value && res.value[0]) || null;
+  } catch (e) {
+    return 'unknown';
+  }
+  if (status) return status.err ? 'failed' : 'landed';
+  if (!validUntilHeight) return 'unknown';
+  try {
+    const height = await connection.getBlockHeight('finalized');
+    return height > validUntilHeight ? 'missing' : 'unknown';
+  } catch (e) {
+    return 'unknown';
+  }
+}
+
 async function sendBuiltTransaction(base64) {
   const provider = Wallet.active;
   if (!provider) throw new Error('Connect a wallet first.');
@@ -2252,26 +2283,35 @@ async function sendBuiltTransaction(base64) {
   const bytes = Uint8Array.from(atob(base64), function (c) { return c.charCodeAt(0); });
   const tx = VersionedTransaction.deserialize(bytes);
   const connection = rpc();
+  async function landed(signature) {
+    try {
+      await confirmSignature(connection, signature);
+    } catch (e) {
+      e.sentSignature = signature;
+      throw e;
+    }
+    return signature;
+  }
 
   if (provider.kind === 'privy') {
     const out = await Privy.provider.request({
       method: 'signAndSendTransaction', params: { transaction: tx, connection: connection } });
-    return signatureOf(out.signature);
+    return landed(signatureOf(out.signature));
   }
   if (provider.kind === 'injected' && provider.w.signAndSendTransaction) {
     const res = await provider.w.signAndSendTransaction(tx);
-    return signatureOf(res.signature || res);
+    return landed(signatureOf(res.signature || res));
   }
   if (provider.kind === 'injected' && provider.w.signTransaction) {
     const signed = await provider.w.signTransaction(tx);
-    return await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
+    return landed(await connection.sendRawTransaction(signed.serialize(), { maxRetries: 3 }));
   }
   if (provider.kind === 'standard') {
     const feat = provider.w.features['solana:signAndSendTransaction'];
     if (!feat) throw new Error('This wallet cannot send transactions.');
     const out = await feat.signAndSendTransaction({
       account: walletAccount(provider), chain: 'solana:mainnet', transaction: tx.serialize() });
-    return signatureOf(out[0].signature);
+    return landed(signatureOf(out[0].signature));
   }
   throw new Error('This wallet cannot send transactions.');
 }
@@ -3015,6 +3055,7 @@ async function confirmSignature(connection, signature, lastValidBlockHeight) {
         // Dead: re-confirming it could never succeed, so a caller that keeps a
         // signature to avoid paying twice must not keep this one.
         e.sentFailed = true;
+        e.sentValidUntil = lastValidBlockHeight;
         throw e;
       }
       if (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized') {
@@ -3026,18 +3067,36 @@ async function confirmSignature(connection, signature, lastValidBlockHeight) {
     if (lastValidBlockHeight && ++checks % 4 === 0) {
       const height = await connection.getBlockHeight('confirmed').catch(function () { return 0; });
       if (height && height > lastValidBlockHeight) {
-        const e = new Error('That expired before it landed. Nothing was swapped — try again.');
-        e.sentSignature = signature;
-        // past lastValidBlockHeight the network will not accept it, so this one
-        // is certain, unlike the timeout below
-        e.sentFailed = true;
-        throw e;
+        // The height alone is not proof. The status was read before it, so a
+        // payment that landed in the last valid block becomes visible only
+        // now; nodes behind the proxy sit at different heights; and a wallet
+        // that replaces the blockhash makes this height the wrong one. Calling
+        // it dead on the height alone sent a second payment for one that had
+        // actually gone through.
+        const outcome = await signatureOutcome(connection, signature, lastValidBlockHeight);
+        if (outcome === 'landed') return signature;
+        if (outcome === 'failed') {
+          const e = new Error('The transaction failed on chain.');
+          e.sentSignature = signature;
+          e.sentFailed = true;
+          e.sentValidUntil = lastValidBlockHeight;
+          throw e;
+        }
+        if (outcome === 'missing') {
+          const e = new Error('That expired before it landed. Nothing was charged — try again.');
+          e.sentSignature = signature;
+          e.sentFailed = true;
+          e.sentValidUntil = lastValidBlockHeight;
+          throw e;
+        }
+        // 'unknown': keep polling rather than guess.
       }
     }
     await new Promise(function (r) { setTimeout(r, 1500); });
   }
   const e = new Error('Still confirming — it may well have gone through.');
   e.sentSignature = signature;
+  e.sentValidUntil = lastValidBlockHeight;
   throw e;
 }
 
@@ -5394,11 +5453,18 @@ async function sendProtectedSwap(base64, lastValidBlockHeight, extras, step) {
         jsonrpc: '2.0', id: '1', method: 'sendTransaction',
         params: [wire, { encoding: 'base64', skipPreflight: true, maxRetries: 0 }]
       })
-    }).then(function (r) { return r.json(); });
+    }).then(async function (r) { return { ok: r.ok, body: await r.json() }; });
   };
 
   let accepted;
-  try { accepted = !(await toSender()).error; } catch (e) { accepted = false; }
+  try {
+    // Accepted means Sender answered with a signature. `!body.error` counted
+    // any other shape as sent — a proxy's 503 page, a rate-limit body, an
+    // empty object — so the fallback below was skipped and the page then
+    // waited to confirm a transaction nobody had broadcast.
+    const sent = await toSender();
+    accepted = sent.ok && typeof sent.body?.result === 'string' && sent.body.result.length > 0;
+  } catch (e) { accepted = false; }
   if (!accepted) {
     // already signed, so the same bytes through the normal route cannot land twice
     await rpc().sendRawTransaction(signed, { maxRetries: 3 });
@@ -5683,8 +5749,17 @@ function stopPayPolling() {
 // One payment per reference. sessionStorage so a reload mid-payment cannot
 // lose the signature either.
 function sentKey(ref) { return 'fox.sent.' + ref; }
-function rememberSignature(ref, sig) { try { sessionStorage.setItem(sentKey(ref), sig); } catch (e) { /* private mode */ } }
-function sentSignature(ref) { try { return sessionStorage.getItem(sentKey(ref)); } catch (e) { return null; } }
+function rememberSignature(ref, sig, validUntil) {
+  try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig: sig, validUntil: validUntil })); } catch (e) { /* private mode */ }
+}
+function sentSignature(ref) {
+  try {
+    const raw = sessionStorage.getItem(sentKey(ref));
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return v && typeof v.sig === 'string' ? v : null;
+  } catch (e) { return null; }
+}
 function forgetSignature(ref) { try { sessionStorage.removeItem(sentKey(ref)); } catch (e) { /* private mode */ } }
 
 async function payWithWallet() {
@@ -5715,24 +5790,44 @@ async function payWithWallet() {
     // away, so any failure after the money left became a second identical
     // payment, of which only one was ever recorded — while the page promised
     // "you will not be charged twice".
-    let sig = sentSignature(ctx.d.ref);
-    if (sig) {
-      btn.textContent = 'Confirming the payment you already sent…';
-    } else {
+    // A payment already sent for this reference is never simply repeated.
+    // What became of it decides what happens: guessing is what charges
+    // somebody twice, or strands them unable to pay at all.
+    async function sendOnce() {
       try {
-        sig = await sendUsdc(ctx.d.payTo, ctx.d.usdc, ctx.d.reference);
+        const fresh = await sendUsdc(ctx.d.payTo, ctx.d.usdc, ctx.d.reference);
+        rememberSignature(ctx.d.ref, fresh);
+        btn.textContent = 'Confirming…';
+        return fresh;
       } catch (e) {
-        // A send that throws after broadcasting still carries its signature —
-        // but only one whose fate is UNKNOWN is worth keeping. A payment that
-        // failed on chain or expired before it landed is dead, and
-        // re-confirming it could never succeed, stranding the customer on this
-        // order for ever.
-        if (e && e.sentSignature && !e.sentFailed) rememberSignature(ctx.d.ref, e.sentSignature);
+        // A send that throws after broadcasting still carries its signature,
+        // and the height past which it can no longer be accepted.
+        if (e && e.sentSignature) rememberSignature(ctx.d.ref, e.sentSignature, e.sentValidUntil);
         else forgetSignature(ctx.d.ref);
         throw e;
       }
-      rememberSignature(ctx.d.ref, sig);
-      btn.textContent = 'Confirming…';
+    }
+
+    let sig;
+    const kept = sentSignature(ctx.d.ref);
+    if (kept) {
+      btn.textContent = 'Checking the payment you already sent…';
+      const outcome = await signatureOutcome(rpc(), kept.sig, kept.validUntil);
+      if (outcome === 'landed') {
+        sig = kept.sig;
+        btn.textContent = 'Confirming the payment you already sent…';
+      } else if (outcome === 'unknown') {
+        // Neither on chain nor provably gone. Sending now is how a customer
+        // gets charged twice, so nothing is sent.
+        throw new Error('Still checking whether your payment went through. Nothing further has been sent — give it a moment and press try again.');
+      } else {
+        // 'failed' or 'missing': that payment went nowhere and never will, so
+        // a new one is safe — and is the only way off this order.
+        forgetSignature(ctx.d.ref);
+        sig = await sendOnce();
+      }
+    } else {
+      sig = await sendOnce();
     }
     const endpoint = ctx.kind === 'ad' ? '/api/banner/confirm'
       : ctx.kind === 'bundle' ? '/api/bundle/confirm'
