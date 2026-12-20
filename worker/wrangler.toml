@@ -40,6 +40,10 @@ LAUNCH_ROOT = "solquicks.com"
 # separated. Public addresses, not secrets. Empty means nobody can.
 ADMIN_WALLETS = "31jpe6JUemS1YBSnjn8uR9vgfb2eXVAGwGyssMzz6HBU"
 
+# The address wishlist and sign-in mail is sent from. Not a mailbox anyone
+# reads - only the "from" line - so it does not need to exist as an inbox.
+EMAIL_FROM = "hello@solquicks.com"
+
 # health check every 30 minutes; alerts only when the state changes
 [triggers]
 crons = ["*/30 * * * *"]
@@ -97,3 +101,11 @@ namespace_id = "1004"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Cloudflare Email Service, for sign-in codes and wishlist mail. The binding is
+# declared here so the code has one thing to check; sending stays off until
+# solquicks.com is onboarded, which needs the domain on Cloudflare DNS. Until
+# then every send returns "no-sender" and the caller says so rather than
+# losing a message.
+[[send_email]]
+name = "EMAIL"

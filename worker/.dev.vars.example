@@ -52,3 +52,11 @@ SERVER_TO_WORKER_SECRET=
 # Free CoinGecko Demo key for market data (Swap tab prices + trending).
 # Without it the Worker falls back to keyless GeckoTerminal, which 429s from Cloudflare.
 COINGECKO_DEMO_KEY=
+
+# SP3ND, the checkout that buys wishlist items from Amazon and eBay. BOTH are
+# required - SP3ND rejects a call carrying only one, with the same error as
+# sending neither. From the Partner API dashboard; the second is shown once at
+# creation and can only be replaced by regenerating it. Unset, /api/wishlist
+# answers buying: false and the page says buying is not open.
+SP3ND_API_KEY=
+SP3ND_API_SECRET=

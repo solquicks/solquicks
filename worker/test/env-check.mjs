@@ -27,7 +27,9 @@ for (const raw of toml.split('\n')) {
   const name = value.replace(/^"|"$/g, '');
   if (section === 'vars') declared.add(key);
   else if (key === 'binding') declared.add(name);
-  else if (section === 'ratelimits' && key === 'name') declared.add(name);
+  // Rate limits and the email sender name their binding with `name`, not
+  // `binding`, so both are read the same way.
+  else if ((section === 'ratelimits' || section === 'send_email') && key === 'name') declared.add(name);
   else if (/^[A-Z][A-Z0-9_]+$/.test(key)) misplaced.push(key + ' (under [' + section + '])');
 }
 
