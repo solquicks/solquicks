@@ -134,6 +134,190 @@ async function getSession(request, env) {
   return row.wallet;
 }
 
+/// --- Profiles -------------------------------------------------------------
+/// A profile is who somebody is in this community. It may carry a wallet, an
+/// email, or both. Not everybody has a Solana wallet and nobody should have to
+/// make one just to join in, so email is a first-class way in - for a creator's
+/// storefront as much as for this one. Giving an email is encouraged, never
+/// required: a member may stay anonymous and simply not use the parts that need
+/// to reach them.
+
+function newId(prefix) {
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  return prefix + '_' + [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/// Codes are stored hashed, so somebody who can read the table still cannot
+/// sign in as anyone.
+async function hashCode(code) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code)));
+  return [...bytes].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/// Trimmed and lowercased, because an inbox does not care about case and the
+/// same person signing up twice in different case is still one person. The
+/// shape check is deliberately loose - the only real proof an address works is
+/// that the code arrives at it.
+function cleanEmail(value) {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  if (email.length < 6 || email.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(email)) return null;
+  return email;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+/// Six digits: short enough to read out of an email and type. Short codes are
+/// made safe by capping the tries, not by length.
+function newCode() {
+  const b = crypto.getRandomValues(new Uint32Array(1));
+  return String(100000 + (b[0] % 900000));
+}
+const MAX_CODE_TRIES = 5;
+const CODE_TTL_MS = 15 * 60 * 1000;
+const PROFILE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/// How many codes one address may be sent in an hour, so this cannot be used to
+/// post mail to somebody who never asked for it.
+const MAX_CODES_PER_HOUR = 5;
+
+/// All sending goes through here, so the rest of the code never knows which
+/// service carries the mail. Cloudflare's own Email Sending needs the domain's
+/// DNS to be on Cloudflare; until that is so there is no binding, and this says
+/// nothing was sent rather than pretending a message went out. Tests pass a
+/// stand-in binding and read what would have been sent.
+async function sendEmail(env, msg) {
+  if (!env.EMAIL || typeof env.EMAIL.send !== 'function') return { sent: false, reason: 'no-sender' };
+  try {
+    await env.EMAIL.send({
+      to: msg.to,
+      from: { email: env.EMAIL_FROM || 'hello@solquicks.com', name: msg.fromName || 'solquicks' },
+      subject: msg.subject,
+      text: msg.text,
+      html: '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>'
+    });
+    return { sent: true };
+  } catch (e) {
+    await logError(env, 'email.send', (e && e.message) || e);
+    return { sent: false, reason: 'send-failed' };
+  }
+}
+
+/// The profile a wallet owns, made the first time it is seen. A wallet that has
+/// signed in has already proved itself, so there is nothing to verify.
+async function profileForWallet(env, wallet, siteSlug) {
+  const found = await env.DB.prepare('SELECT * FROM profiles WHERE wallet = ?').bind(wallet).first();
+  if (found) return found;
+  const now = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO profiles (id, wallet, site_slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(wallet) WHERE wallet IS NOT NULL DO NOTHING'
+  ).bind(newId('p'), wallet, siteSlug || null, now, now).run();
+  return env.DB.prepare('SELECT * FROM profiles WHERE wallet = ?').bind(wallet).first();
+}
+
+/// Who is asking: a wallet session, or an email one. The wallet is tried first,
+/// because a member holding both should get the identity that can do more.
+/// Money paths deliberately keep asking getSession() instead of this, so an
+/// email login - which proves an inbox, not a key - can never reach them.
+async function getProfile(request, env, siteSlug) {
+  const wallet = await getSession(request, env);
+  if (wallet) return profileForWallet(env, wallet, siteSlug);
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) return null;
+  const row = await env.DB.prepare(
+    'SELECT p.* FROM profile_sessions s JOIN profiles p ON p.id = s.profile_id ' +
+    'WHERE s.token = ? AND s.expires > ?'
+  ).bind(token, Date.now()).first();
+  return row || null;
+}
+
+/// What the page is allowed to know about somebody else. A profile row carries
+/// an email, which is nobody else's business.
+function publicProfile(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    handle: row.handle || null,
+    display: row.display || row.handle || null,
+    bio: row.bio || null,
+    wallet: row.wallet || null,
+    ranger: null
+  };
+}
+
+/// One item each, three for a Moon Ranger holder. Counted against the profile -
+/// the person - so signing in with a second wallet does not buy a second
+/// allowance. A holder check needs a wallet, so a member with only an email is
+/// on the base allowance by definition.
+const WISHLIST_LIMIT = { base: 1, ranger: 3 };
+async function wishlistAllowance(env, profile) {
+  if (!profile || !profile.wallet) return WISHLIST_LIMIT.base;
+  try {
+    if (await isRangerHolder(env, profile.wallet)) return WISHLIST_LIMIT.ranger;
+  } catch (e) {
+    await logError(env, 'wishlist.allowance', (e && e.message) || e);
+  }
+  return WISHLIST_LIMIT.base;
+}
+
+/// How many community items a profile already has up on one storefront. Scoped
+/// to the site, because each community keeps its own list: being on a
+/// creator's wishlist should not use up the slot on somebody else's. Owner
+/// items are left out - a storefront's owner has no limit on their own list,
+/// so counting those would quietly spend their allowance elsewhere.
+async function wishlistUsed(env, profileId, siteSlug) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM wishlist_items WHERE profile_id = ? AND status = 'open' " +
+    "AND kind = 'community' AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?)"
+  ).bind(profileId, siteSlug || null, siteSlug || null).first();
+  return (row && row.n) || 0;
+}
+
+/// The storefronts SP3ND can actually buy from. A link anywhere else is refused
+/// at the point it is posted rather than failing later, when somebody has
+/// already tried to buy it. Share links are included because SP3ND expands and
+/// re-checks them itself.
+const WISHLIST_HOSTS = new RegExp('^(www\\.)?(' + [
+  'amazon\\.(com|co\\.uk|de|fr|it|es|ca|com\\.au|co\\.jp|in|nl|se|pl|com\\.br|com\\.mx|ae|sa|sg|com\\.tr|eg|cl|com\\.be)',
+  'a\\.co', 'amzn\\.to', 'amzn\\.eu', 'amzn\\.asia',
+  'ebay\\.(com|co\\.uk|de|fr|it|es|ie|nl|be|ch|pl|at|com\\.au|com\\.hk|com\\.my|ph|com\\.sg|in|cn|com\\.tw|vn|co\\.th)',
+  'ebay\\.io'
+].join('|') + ')$');
+
+/// A product link, or null with the reason it is not one.
+function cleanItemUrl(value) {
+  if (typeof value !== 'string' || value.length > 2000) return null;
+  let u;
+  try {
+    u = new URL(value.trim());
+  } catch (e) {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  if (!WISHLIST_HOSTS.test(u.hostname.toLowerCase())) return null;
+  // Tracking parameters are somebody's affiliate tag or session, not part of
+  // the product, and they are a quiet way to carry an identifier around.
+  u.hash = '';
+  u.search = '';
+  return u.toString();
+}
+
+/// Two letters, as SP3ND wants them for pricing and deliverability. A postal
+/// code is not a home, which is the whole reason only this much is kept.
+function cleanPostal(country, postal) {
+  const c = typeof country === 'string' ? country.trim().toUpperCase() : '';
+  const p = typeof postal === 'string' ? postal.trim().toUpperCase() : '';
+  if (!/^[A-Z]{2}$/.test(c)) return null;
+  if (!/^[A-Z0-9][A-Z0-9 -]{1,11}$/.test(p)) return null;
+  return { country: c, postal: p };
+}
+
 /// A paid-for thing that holds a slot, a run or credits now needs a signed-in
 /// wallet (security fix 2026-10-29). Before, anyone could hold every free hour
 /// and the whole ad calendar without one, and a booking with no owner could be
@@ -537,6 +721,12 @@ const RATE_RULES = [
   { match: ['/api/swap/history'], name: 'swaphistory', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/swap/leaderboard'], name: 'swapboard', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/cleanup/scan'], name: 'cleanscan', by: 'ip', limit: 20, windowMs: 60000 },
+  // Signing up by email. Sending mail costs money and lands in somebody's
+  // inbox, so the per-address cap in MAX_CODES_PER_HOUR matters more than this
+  // one - but this stops a single caller working through a list of addresses.
+  { match: ['/api/profile/email/start'], name: 'emailstart', by: 'ip', limit: 10, windowMs: 600000 },
+  { match: ['/api/profile/email/verify'], name: 'emailverify', by: 'ip', limit: 20, windowMs: 600000 },
+  { match: ['/api/wishlist'], name: 'wishlist', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/cleanup/award'], name: 'cleanaward', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/swap/award'], name: 'swapaward', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/invite'], name: 'inviteread', by: 'wallet', limit: 60, windowMs: 60000 },
@@ -769,7 +959,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'cleanup-fee-follows-the-storefront-2026-12-19';
+const BUILD = 'profiles-and-community-wishlist-2026-12-20';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -5797,6 +5987,318 @@ export default {
       // limit. Running out of credits would break holder analytics and the
       // Ranger grid for everyone, so the ceiling fails closed with a clear
       // message rather than quietly draining.
+      // --- Profiles and the community wishlist ----------------------------
+
+      // Step one of signing up with an email: a code is sent to it. The reply
+      // never says whether the address is already a member, so this cannot be
+      // used to find out who has signed up.
+      if (path === '/api/profile/email/start' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const email = cleanEmail(body && body.email);
+        if (!email) return json(request, env, { error: "That does not look like an email address." }, 400);
+
+        const since = Date.now() - 3600000;
+        const recent = await env.DB.prepare(
+          'SELECT COUNT(*) AS n FROM email_codes WHERE email = ? AND created_at > ?'
+        ).bind(email, since).first();
+        if (recent && recent.n >= MAX_CODES_PER_HOUR) {
+          return json(request, env, {
+            error: 'That address has been sent several codes already. Try again in an hour.'
+          }, 429);
+        }
+
+        const code = newCode();
+        const now = Date.now();
+        await env.DB.prepare(
+          'INSERT INTO email_codes (id, email, code_hash, expires, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).bind(newId('c'), email, await hashCode(code), now + CODE_TTL_MS, now).run();
+
+        const out = await sendEmail(env, {
+          to: email,
+          subject: 'Your solquicks code: ' + code,
+          text: 'Your code is ' + code + '\n\nIt works for the next 15 minutes.\n\n' +
+            'If you did not ask to join solquicks, you can ignore this - nothing has been created.'
+        });
+        // A code that cannot be delivered is worse than no code: the member
+        // would wait for mail that is never coming. Said plainly, so this reads
+        // as "not switched on yet" rather than "something went wrong".
+        if (!out.sent) {
+          return json(request, env, {
+            error: out.reason === 'no-sender'
+              ? 'Signing up by email is not switched on yet. Connect a wallet for now.'
+              : 'That code could not be sent. Try again in a moment.',
+            emailDown: true
+          }, 503);
+        }
+        return json(request, env, { sent: true, email: email });
+      }
+
+      // Step two: the code proves the address. If a wallet is signed in, the
+      // address joins that profile instead of making a second one - the same
+      // person should not end up as two members with two allowances.
+      if (path === '/api/profile/email/verify' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const email = cleanEmail(body && body.email);
+        const code = typeof (body && body.code) === 'string' ? body.code.trim() : '';
+        if (!email || !/^[0-9]{6}$/.test(code)) {
+          return json(request, env, { error: 'Enter the six-digit code from the email.' }, 400);
+        }
+        const row = await env.DB.prepare(
+          'SELECT * FROM email_codes WHERE email = ? AND used = 0 AND expires > ? ' +
+          'ORDER BY created_at DESC LIMIT 1'
+        ).bind(email, Date.now()).first();
+        if (!row) return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
+        if (row.tries >= MAX_CODE_TRIES) {
+          return json(request, env, { error: 'Too many tries on that code. Ask for a new one.' }, 429);
+        }
+        if (row.code_hash !== await hashCode(code)) {
+          await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ?').bind(row.id).run();
+          return json(request, env, { error: 'That code is not right.' }, 400);
+        }
+        // Spent whatever happens next, so one code can never be replayed.
+        await env.DB.prepare('UPDATE email_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+
+        const now = Date.now();
+        const site = siteOf(url, body);
+        const signedIn = await getSession(request, env);
+        let profile = null;
+
+        if (signedIn) {
+          profile = await profileForWallet(env, signedIn, site);
+          const taken = await env.DB.prepare(
+            'SELECT id FROM profiles WHERE email = ? AND id != ?'
+          ).bind(email, profile.id).first();
+          if (taken) {
+            return json(request, env, {
+              error: 'That address already belongs to another profile here.'
+            }, 409);
+          }
+          await env.DB.prepare(
+            'UPDATE profiles SET email = ?, email_ok = 1, updated_at = ? WHERE id = ?'
+          ).bind(email, now, profile.id).run();
+        } else {
+          profile = await env.DB.prepare('SELECT * FROM profiles WHERE email = ?').bind(email).first();
+          if (!profile) {
+            const id = newId('p');
+            await env.DB.prepare(
+              'INSERT INTO profiles (id, email, email_ok, site_slug, created_at, updated_at) ' +
+              'VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(email) WHERE email IS NOT NULL DO NOTHING'
+            ).bind(id, email, site || null, now, now).run();
+            profile = await env.DB.prepare('SELECT * FROM profiles WHERE email = ?').bind(email).first();
+          } else if (!profile.email_ok) {
+            await env.DB.prepare(
+              'UPDATE profiles SET email_ok = 1, updated_at = ? WHERE id = ?'
+            ).bind(now, profile.id).run();
+          }
+        }
+        if (!profile) return json(request, env, { error: 'Could not make that profile.' }, 500);
+
+        // An email session, never a wallet one. It proves an inbox, so it can
+        // read and change a profile and keep a wishlist, and it can do nothing
+        // that moves money.
+        const token = randomToken();
+        await env.DB.prepare(
+          'INSERT INTO profile_sessions (token, profile_id, expires) VALUES (?, ?, ?)'
+        ).bind(token, profile.id, now + PROFILE_SESSION_TTL_MS).run();
+        return json(request, env, {
+          token: token,
+          expires: now + PROFILE_SESSION_TTL_MS,
+          profile: Object.assign(publicProfile(profile), { email: profile.email, emailOk: true })
+        });
+      }
+
+      // The profile of whoever is asking, with their own email on it. Nobody
+      // else's email is ever in a reply.
+      if (path === '/api/profile' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { profile: null });
+        const used = await wishlistUsed(env, profile.id, site);
+        return json(request, env, {
+          profile: Object.assign(publicProfile(profile), {
+            email: profile.email || null,
+            emailOk: !!profile.email_ok
+          }),
+          wishlist: {
+            used: used,
+            allowed: await wishlistAllowance(env, profile)
+          }
+        });
+      }
+
+      if (path === '/api/profile' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+
+        const fields = [];
+        const values = [];
+        if (typeof body.handle === 'string') {
+          const handle = body.handle.trim().toLowerCase();
+          if (!/^[a-z0-9_]{3,20}$/.test(handle)) {
+            return json(request, env, {
+              error: 'A handle is 3 to 20 characters: letters, numbers and underscores.'
+            }, 400);
+          }
+          const taken = await env.DB.prepare(
+            'SELECT id FROM profiles WHERE handle = ? AND id != ?'
+          ).bind(handle, profile.id).first();
+          if (taken) return json(request, env, { error: 'That handle is taken.' }, 409);
+          fields.push('handle = ?');
+          values.push(handle);
+        }
+        if (typeof body.display === 'string') {
+          fields.push('display = ?');
+          values.push(body.display.trim().slice(0, 60) || null);
+        }
+        if (typeof body.bio === 'string') {
+          fields.push('bio = ?');
+          values.push(body.bio.trim().slice(0, 280) || null);
+        }
+        if (!fields.length) return json(request, env, { error: 'Nothing to change.' }, 400);
+
+        fields.push('updated_at = ?');
+        values.push(Date.now(), profile.id);
+        await env.DB.prepare('UPDATE profiles SET ' + fields.join(', ') + ' WHERE id = ?')
+          .bind(...values).run();
+        const fresh = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(profile.id).first();
+        return json(request, env, {
+          profile: Object.assign(publicProfile(fresh), {
+            email: fresh.email || null,
+            emailOk: !!fresh.email_ok
+          })
+        });
+      }
+
+      // The community's list, and the storefront owner's own list beside it.
+      // Two lists on purpose: the community's comes first, and the owner's sits
+      // behind a smaller tab.
+      if (path === '/api/wishlist' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        const rows = await env.DB.prepare(
+          'SELECT w.id, w.kind, w.url, w.title, w.note, w.country, w.created_at, ' +
+          '       p.handle, p.display ' +
+          'FROM wishlist_items w JOIN profiles p ON p.id = w.profile_id ' +
+          'WHERE w.status = ? AND ((? IS NULL AND w.site_slug IS NULL) OR w.site_slug = ?) ' +
+          'ORDER BY w.created_at DESC LIMIT 200'
+        ).bind('open', site || null, site || null).all();
+        const list = (rows && rows.results) || [];
+        const shape = function (r) {
+          return {
+            id: r.id,
+            url: r.url,
+            title: r.title || null,
+            note: r.note || null,
+            // The country, never the postal code. A postal code narrows a
+            // stranger down to a few streets and the page has no use for it;
+            // only the worker needs it, to price the thing.
+            country: r.country,
+            by: r.display || r.handle || 'a member',
+            handle: r.handle || null,
+            added: r.created_at
+          };
+        };
+        return json(request, env, {
+          community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
+          owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
+          // Buying is not wired up yet: it needs the second SP3ND credential,
+          // which we do not have. Said here so the page can show the list and be
+          // honest about the button rather than offering one that cannot work.
+          buying: false
+        });
+      }
+
+      if (path === '/api/wishlist' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+
+        // The whole feature rests on being able to reach this member when
+        // somebody buys for them. Without a verified address there is nobody to
+        // ask for a delivery address, so the item could never be fulfilled.
+        if (!profile.email || !profile.email_ok) {
+          return json(request, env, {
+            error: 'Confirm an email address first - it is how we reach you for ' +
+              'delivery details when somebody buys this.',
+            needsEmail: true
+          }, 400);
+        }
+
+        const itemUrl = cleanItemUrl(body && body.url);
+        if (!itemUrl) {
+          return json(request, env, {
+            error: 'Paste an Amazon or eBay link to the item you would like.'
+          }, 400);
+        }
+        const where = cleanPostal(body && body.country, body && body.postal);
+        if (!where) {
+          return json(request, env, {
+            error: 'Add the two-letter country and the postal code it would ship to.'
+          }, 400);
+        }
+
+        // The storefront's own owner keeps a separate list with no limit on it.
+        // Everybody else is on the community list.
+        // treasuryFor is the same rule the money follows: a storefront that is
+        // not live resolves to the main site, so one answer cannot disagree with
+        // the other about whose storefront this is.
+        const ownerWallet = await treasuryFor(env, site);
+        const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
+        const kind = isOwner ? 'owner' : 'community';
+
+        if (!isOwner) {
+          const allowed = await wishlistAllowance(env, profile);
+          const used = await wishlistUsed(env, profile.id, site);
+          if (used >= allowed) {
+            return json(request, env, {
+              error: allowed === WISHLIST_LIMIT.base
+                ? 'One item each on the community wishlist. Hold a Moon Ranger for three.'
+                : 'Three items is the most a Moon Ranger holder can have listed.',
+              allowed: allowed,
+              used: used
+            }, 409);
+          }
+        }
+
+        // The same link twice is the same wish, and it would let one member
+        // quietly take two of their own slots.
+        const already = await env.DB.prepare(
+          'SELECT id FROM wishlist_items WHERE profile_id = ? AND url = ? AND status = ?'
+        ).bind(profile.id, itemUrl, 'open').first();
+        if (already) return json(request, env, { error: 'That one is already on your list.' }, 409);
+
+        const now = Date.now();
+        const id = newId('w');
+        await env.DB.prepare(
+          'INSERT INTO wishlist_items ' +
+          '(id, profile_id, site_slug, kind, url, title, note, country, postal_code, status, created_at, updated_at) ' +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
+        ).bind(
+          id, profile.id, site || null, kind, itemUrl,
+          typeof body.title === 'string' ? body.title.trim().slice(0, 120) || null : null,
+          typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null,
+          where.country, where.postal, now, now
+        ).run();
+        return json(request, env, { id: id, kind: kind });
+      }
+
+      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const profile = await getProfile(request, env, siteOf(url, body));
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        const id = typeof (body && body.id) === 'string' ? body.id : '';
+        // Scoped to the asker's own profile, so an id belonging to somebody else
+        // simply does not match.
+        const gone = await env.DB.prepare(
+          "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
+        ).bind(Date.now(), id, profile.id).run();
+        const n = (gone && gone.meta && gone.meta.changes) || 0;
+        if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
+        return json(request, env, { removed: true });
+      }
+
       if (path === '/api/cleanup/scan' && request.method === 'GET') {
         const who = url.searchParams.get('wallet');
         if (!isWallet(who)) return json(request, env, { error: 'not a wallet address' }, 400);

@@ -16,6 +16,7 @@ import Savings from './Savings';
 import Swap from './Swap';
 import type { PointsHold } from './Store';
 import Games from './Games';
+import Wishlist from './Wishlist';
 import Moon from './Moon';
 import Referrals from './Referrals';
 import Store from './Store';
@@ -191,6 +192,8 @@ export default function SiteApp() {
               <TokenCheck />
             ) : t.tab === 'revenue' ? (
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
+            ) : t.tab === 'wishlist' ? (
+              <Wishlist active={active === 'wishlist'} onConnect={connectAndWait} />
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (
