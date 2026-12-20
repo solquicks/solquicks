@@ -3902,16 +3902,26 @@ async function refundUnhonourableLines(env, column, ref, signature) {
   // with itself.
   // A bundle session is different from a basket line. The bundle was paid for
   // as a whole, so there is no separate payment to send back: the right remedy
-  // is the credit returning, which happens by leaving the session 'expired' —
-  // bundleCredits counts anything that is not expired as spent. Marking it
-  // 'refund' instead both promised money nobody owes and ate the credit.
+  // is the credit returning, so 'refund' is wrong twice over — it promises
+  // money nobody owes, and bundleCredits counts it as spent.
+  //
+  // 'returned' is its own final state rather than a leftover 'expired'. An
+  // expired line is unfinished business: repairPaidGroups selects paid bundles
+  // that still have one, so every half-hourly sweep re-sent this alert, and if
+  // the clash later cleared the line could be confirmed after its credit had
+  // already been spent again — more sessions than the customer bought. It is
+  // not 'refund' either, because bundleSessions shows this status to the
+  // customer and nothing here is being refunded.
   if (column === 'bundle_ref') {
     const back = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status = 'expired' " +
+      "UPDATE bookings SET status = 'returned' WHERE bundle_ref = ? AND status = 'expired' " +
       'AND starts_at IS NOT NULL AND NOT ' + STILL_FREE_BOOKING
-    ).bind(ref, now).first();
-    if (back && back.n) {
-      await alert(env, '↩️ Credit returned — ' + ref + ' — ' + back.n + ' session(s) could not be ' +
+    ).bind(ref, now).run();
+    // Only when this pass is the one that closed them, so the alert is sent
+    // once however many times the sweep comes round.
+    const n = (back && back.meta && back.meta.changes) || 0;
+    if (n) {
+      await alert(env, '↩️ Credit returned — ' + ref + ' — ' + n + ' session(s) could not be ' +
         'confirmed: that time had been taken or had passed.\nThe credit is back on the bundle, ' +
         'so it can be booked again. No money is owed.\nsignature ' + signature);
     }
@@ -3960,9 +3970,11 @@ async function markCartPaid(env, ref, signature) {
     const kind = it.kind === 'banner' ? CHECKOUTS.banner : CHECKOUTS.booking;
     const row = await env.DB.prepare('SELECT * FROM ' + kind.table + ' WHERE ref = ?')
       .bind(it.kind === 'banner' ? it.ref : it.booking.ref).first();
-    // A line being refunded is not a new booking: it used to send "📅 New
-    // booking" straight after "💸 Refund needed" for the same slot.
-    if (row && row.status !== 'refund') {
+    // Only a line that is actually paid is a new booking. Testing for 'not
+    // refund' also announced a line left 'expired' because a hold landed
+    // between the two passes above — the next sweep refunds that one. It used
+    // to send "📅 New booking" straight after "💸 Refund needed" for the same slot.
+    if (row && row.status === 'paid') {
       await alert(env, kind.bookedAlert(row));
       // A booking bought in a basket never reached the calendar, unlike the
       // same booking bought on its own or through a bundle.
@@ -4519,11 +4531,11 @@ function bundleQuote(bundle, tier) {
 /// from the sessions booked against it rather than a stored tally, so a
 /// counter cannot drift away from the bookings it is supposed to describe.
 async function bundleCredits(env, row) {
-  // 'refund' counted as spent, so a session that could not be honoured took
-  // the credit with it. Nothing sets that on a bundle session now, but a
+  // 'returned' is a session that could not be honoured, so its credit comes
+  // back. 'refund' is listed too: nothing sets it on a bundle session, but a
   // credit must never be eaten by a status this did not expect.
   const used = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status NOT IN ('expired','refund')"
+    "SELECT COUNT(*) AS n FROM bookings WHERE bundle_ref = ? AND status NOT IN ('expired','refund','returned')"
   ).bind(row.ref).first();
   const spent = (used && used.n) || 0;
   return {

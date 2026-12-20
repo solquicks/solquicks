@@ -69,7 +69,12 @@ export async function signatureOutcome(
   if (!validUntilHeight) return 'unknown';
   try {
     const height = await connection.getBlockHeight('finalized');
-    return height > validUntilHeight ? 'missing' : 'unknown';
+    // A whole blockhash's worth of slack past our own expiry. Some wallets
+    // sign with a blockhash of their own that is newer than the one we built
+    // with, so the payment can still land after the height we were counting
+    // to. Calling it 'missing' there would resend a payment that is about to
+    // arrive. The cost is roughly another minute before we say it never came.
+    return height > validUntilHeight + 150 ? 'missing' : 'unknown';
   } catch {
     return 'unknown';
   }

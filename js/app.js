@@ -2270,7 +2270,12 @@ async function signatureOutcome(connection, signature, validUntilHeight) {
   if (!validUntilHeight) return 'unknown';
   try {
     const height = await connection.getBlockHeight('finalized');
-    return height > validUntilHeight ? 'missing' : 'unknown';
+    // A whole blockhash's worth of slack past our own expiry. Some wallets
+    // sign with a blockhash of their own that is newer than the one we built
+    // with, so the payment can still land after the height we were counting
+    // to. Calling it 'missing' there would resend a payment that is about to
+    // arrive. The cost is roughly another minute before we say it never came.
+    return height > validUntilHeight + 150 ? 'missing' : 'unknown';
   } catch (e) {
     return 'unknown';
   }
@@ -5748,11 +5753,20 @@ function stopPayPolling() {
 
 // One payment per reference. sessionStorage so a reload mid-payment cannot
 // lose the signature either.
+// What was sent, so a retry never pays twice. sessionStorage survives a
+// reload; `sentHere` is the fallback for when it throws, which it does in some
+// private modes and whenever storage is switched off. Losing the signature is
+// not a small failure — the retry would send a second payment — so the in-page
+// copy is written first and read as the authority.
+const sentHere = {};
 function sentKey(ref) { return 'fox.sent.' + ref; }
 function rememberSignature(ref, sig, validUntil) {
-  try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig: sig, validUntil: validUntil })); } catch (e) { /* private mode */ }
+  sentHere[sentKey(ref)] = { sig: sig, validUntil: validUntil };
+  try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig: sig, validUntil: validUntil })); } catch (e) { /* storage off */ }
 }
 function sentSignature(ref) {
+  const here = sentHere[sentKey(ref)];
+  if (here) return here;
   try {
     const raw = sessionStorage.getItem(sentKey(ref));
     if (!raw) return null;
@@ -5760,7 +5774,10 @@ function sentSignature(ref) {
     return v && typeof v.sig === 'string' ? v : null;
   } catch (e) { return null; }
 }
-function forgetSignature(ref) { try { sessionStorage.removeItem(sentKey(ref)); } catch (e) { /* private mode */ } }
+function forgetSignature(ref) {
+  delete sentHere[sentKey(ref)];
+  try { sessionStorage.removeItem(sentKey(ref)); } catch (e) { /* storage off */ }
+}
 
 async function payWithWallet() {
   const ctx = window._pay;

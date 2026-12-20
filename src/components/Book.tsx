@@ -18,6 +18,10 @@ import { getState, useSiteState } from '@/lib/store';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
+// Signatures this page has sent, outside the component so a re-render cannot
+// drop one. Backs up sessionStorage, which throws when storage is off.
+const sentHere: Record<string, { sig: string; validUntil?: number }> = {};
+
 const CART_KEY = 'sq.book.cart';
 const PAY_GRACE_MS = 5 * 60000;
 const SIGN_IN_FIRST = 'Connect your wallet first — it keeps this booking tied to you. Then press the button again.';
@@ -393,11 +397,19 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
   // second identical payment, of which only one was ever recorded. The page
   // even promised "you will not be charged twice" while doing exactly that.
   // Kept in sessionStorage so a reload mid-payment cannot lose it either.
+  // What was sent, so a retry never pays twice. sessionStorage survives a
+  // reload; `sentHere` is the fallback for when it throws, which it does in
+  // some private modes and whenever storage is switched off. Losing the
+  // signature is not a small failure — the retry would send a second payment
+  // — so the in-page copy is written first and read as the authority.
   const sentKey = (ref: string) => 'fox.sent.' + ref;
   const rememberSent = (ref: string, sig: string, validUntil?: number) => {
-    try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig, validUntil })); } catch { /* private mode */ }
+    sentHere[sentKey(ref)] = { sig, validUntil };
+    try { sessionStorage.setItem(sentKey(ref), JSON.stringify({ sig, validUntil })); } catch { /* storage off */ }
   };
   const alreadySent = (ref: string): { sig: string; validUntil?: number } | null => {
+    const here = sentHere[sentKey(ref)];
+    if (here) return here;
     try {
       const raw = sessionStorage.getItem(sentKey(ref));
       if (!raw) return null;
@@ -406,7 +418,8 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
     } catch { return null; }
   };
   const forgetSent = (ref: string) => {
-    try { sessionStorage.removeItem(sentKey(ref)); } catch { /* private mode */ }
+    delete sentHere[sentKey(ref)];
+    try { sessionStorage.removeItem(sentKey(ref)); } catch { /* storage off */ }
   };
 
   const payWithWallet = async () => {
