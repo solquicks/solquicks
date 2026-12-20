@@ -1,6 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { PublicKey, TransactionInstruction } from '@solana/web3.js';
+import { Buffer } from 'buffer';
+import { errorText, sendInstructions, usdcTransferIx } from '@/lib/send';
 import { siteParam, withSite } from '@/lib/site';
 import {
   clearProfileSession, loadProfileSession, profileApi, saveProfileSession, type Profile,
@@ -38,6 +41,49 @@ interface Lists {
   buying: boolean;
 }
 
+interface Claim {
+  id: string;
+  status: string;
+  title: string;
+  url: string;
+  total: string | null;
+  fee: string | null;
+  currency: string;
+  order: string | null;
+  why: string | null;
+}
+
+interface Owed {
+  claim: string;
+  payTo: string;
+  amount: string;
+  total: string;
+  memo: string | null;
+  fee: { to: string; amount: string; shown: string } | null;
+}
+
+// SP3ND ties a payment to its order with a memo, so the memo has to ride in
+// the same transaction as the money.
+const MEMO_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
+function memoIx(text: string): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(MEMO_PROGRAM),
+    keys: [],
+    data: Buffer.from(new TextEncoder().encode(text)),
+  });
+}
+
+// Where the member landed from the link in their email.
+function askFromUrl(): { claim: string; token: string } | null {
+  if (typeof window === 'undefined') return null;
+  const q = new URLSearchParams(window.location.search || '');
+  const hash = window.location.hash || '';
+  const inHash = hash.includes('?') ? new URLSearchParams(hash.slice(hash.indexOf('?') + 1)) : null;
+  const claim = q.get('claim') || (inHash && inHash.get('claim')) || '';
+  const token = q.get('t') || (inHash && inHash.get('t')) || '';
+  return claim && token ? { claim, token } : null;
+}
+
 const COUNTRIES = ['US', 'GB', 'CA', 'AU', 'DE', 'FR', 'IT', 'ES', 'NL', 'IE', 'SE', 'PL', 'JP', 'IN'];
 
 function shopOf(url: string): string {
@@ -68,6 +114,14 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
   const [code, setCode] = useState('');
   const [stage, setStage] = useState<'idle' | 'code'>('idle');
 
+  // Buying, and being bought for.
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [ask, setAsk] = useState<{ claim: string; token: string } | null>(null);
+  const [addr, setAddr] = useState({
+    name: '', address1: '', address2: '', city: '', state: '', postalCode: '', country: '', phone: '',
+  });
+  const [askDone, setAskDone] = useState('');
+
   // Adding an item.
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
@@ -92,11 +146,94 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
     setAllowance((r && r.wishlist) || null);
   }, [walletToken]);
 
+  const loadClaims = useCallback(async () => {
+    if (!walletToken) {
+      setClaims([]);
+      return;
+    }
+    const r = await profileApi<{ claims?: Claim[] }>('/api/wishlist/claim' + siteParam('?'));
+    setClaims((r && r.claims) || []);
+  }, [walletToken]);
+
   useEffect(() => {
     if (!active) return;
+    setAsk(askFromUrl());
     void loadLists();
     void loadMe();
-  }, [active, loadLists, loadMe]);
+    void loadClaims();
+  }, [active, loadLists, loadMe, loadClaims]);
+
+  async function buyIt(id: string) {
+    setBusy(true);
+    setMsg('');
+    const r = await profileApi<{ claim?: string; error?: string }>('/api/wishlist/claim', {
+      method: 'POST',
+      body: withSite({ id }),
+    });
+    setBusy(false);
+    if (r && r.claim) {
+      setMsg('Asked them for a delivery address. We will email you the total once they answer — nothing is taken until then.');
+      await Promise.all([loadLists(), loadClaims()]);
+    } else {
+      setMsg((r && r.error) || 'Could not start that.');
+    }
+  }
+
+  async function submitAddress() {
+    if (!ask) return;
+    setBusy(true);
+    setMsg('');
+    const r = await profileApi<{ status?: string; error?: string }>('/api/wishlist/address', {
+      method: 'POST',
+      body: { claim: ask.claim, token: ask.token, ...addr },
+    });
+    setBusy(false);
+    if (r && r.status) {
+      setAsk(null);
+      setAskDone(
+        r.status === 'quoted'
+          ? 'Thank you — they have been sent the total. Nothing else is needed from you.'
+          : 'Thank you — this one is being priced by hand, which is normal. We will take it from here.',
+      );
+    } else {
+      setMsg((r && r.error) || 'That could not be saved.');
+    }
+  }
+
+  // Two transfers in one transaction: SP3ND's exact amount with its memo, and
+  // this site's one percent. They go together so the fee cannot land without
+  // the payment that justifies it.
+  async function payFor(claim: Claim) {
+    setBusy(true);
+    setMsg('');
+    try {
+      const owed = await profileApi<Owed & { error?: string }>('/api/wishlist/pay', {
+        method: 'POST',
+        body: withSite({ claim: claim.id }),
+      });
+      if (!owed || !owed.payTo) throw new Error((owed && owed.error) || 'Could not work out what to pay.');
+      const ix = [await usdcTransferIx(owed.payTo, BigInt(owed.amount))];
+      if (owed.memo) ix.push(memoIx(owed.memo));
+      if (owed.fee) ix.push(await usdcTransferIx(owed.fee.to, BigInt(owed.fee.amount)));
+      const signature = await sendInstructions(ix);
+      const done = await profileApi<{ status?: string; error?: string }>('/api/wishlist/paid', {
+        method: 'POST',
+        body: withSite({ claim: claim.id, signature }),
+      });
+      if (done && done.status === 'paid') {
+        setMsg('Paid. They have been told it is on its way.');
+      } else {
+        // The money has gone; only our record of it is behind. Saying so
+        // honestly beats implying the payment failed.
+        setMsg((done && done.error) || 'Paid, but we could not confirm it yet. It will catch up.');
+      }
+      await Promise.all([loadLists(), loadClaims()]);
+    } catch (e) {
+      setMsg(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function sendCode() {
     setBusy(true);
@@ -179,6 +316,79 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
         Put up one thing you would like, and anyone here can buy it for you. Hold a Moon Ranger
         and you can list three.
       </p>
+
+      {/* Reached from the link in the email. This is the only screen that asks
+          for a street address, and it is only ever shown once somebody has
+          actually decided to buy. */}
+      {ask && (
+        <div className="wl-ask" id="wl-ask">
+          <h3>Where should it go?</h3>
+          <p className="wl-why">
+            Somebody wants to buy this for you. We pass this straight to the shop and do not keep
+            it — the person paying never sees it.
+          </p>
+          {([
+            ['name', 'Full name'],
+            ['address1', 'Address'],
+            ['address2', 'Flat, suite (optional)'],
+            ['city', 'City'],
+            ['state', 'State or region (optional)'],
+            ['postalCode', 'Postal code'],
+            ['country', 'Country'],
+            ['phone', 'Phone (optional)'],
+          ] as [keyof typeof addr, string][]).map(([key, label]) => (
+            <input
+              key={key}
+              id={'wl-addr-' + key}
+              type="text"
+              placeholder={label}
+              value={addr[key]}
+              onChange={(e) => setAddr({ ...addr, [key]: e.target.value })}
+            />
+          ))}
+          <button
+            type="button"
+            id="wl-addr-send"
+            disabled={busy || !addr.name || !addr.address1 || !addr.city || !addr.postalCode || !addr.country}
+            onClick={submitAddress}
+          >
+            Send it to the shop
+          </button>
+        </div>
+      )}
+      {askDone && <p className="wl-done" id="wl-ask-done">{askDone}</p>}
+
+      {/* What this buyer has in flight. A claim sits here while the member is
+          being asked for an address, then becomes something to pay. */}
+      {!!claims.length && (
+        <div className="wl-orders" id="wl-orders">
+          <h3>Things you are buying</h3>
+          <ul>
+            {claims.map((c) => (
+              <li key={c.id} className="wl-order">
+                <span className="wl-order-what">{c.title}</span>
+                {c.status === 'asking' && <span className="wl-meta">waiting for their address</span>}
+                {c.status === 'reviewing' && <span className="wl-meta">being priced by hand</span>}
+                {c.status === 'failed' && (
+                  <span className="wl-meta">could not be delivered — nothing was charged</span>
+                )}
+                {c.status === 'paid' && <span className="wl-meta">paid{c.order ? ' · ' + c.order : ''}</span>}
+                {c.status === 'quoted' && (
+                  <>
+                    <span className="wl-meta">
+                      {c.total} {c.currency}
+                      {c.fee ? ' + ' + c.fee + ' fee' : ''}
+                    </span>
+                    <button type="button" className="wl-buy" disabled={busy} onClick={() => payFor(c)}>
+                      Pay {c.total} {c.currency}
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* The community's list comes first; the site's own sits behind a smaller tab. */}
       <div className="wl-sides">
@@ -332,7 +542,13 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
               {shopOf(it.url)} · ships to {it.country} · {side === 'owner' ? 'mine' : it.by}
             </span>
             {lists && lists.buying ? (
-              <button type="button" className="wl-buy">
+              <button
+                type="button"
+                className="wl-buy"
+                disabled={busy || !wallet}
+                title={wallet ? '' : 'Connect a wallet to buy'}
+                onClick={() => buyIt(it.id)}
+              >
                 Buy this
               </button>
             ) : (

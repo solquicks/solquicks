@@ -1379,6 +1379,21 @@
       border: var(--line); border-radius: 999px; background: var(--orange); color: #fff;
     }
     .wl-empty { color: var(--ink-soft); padding: 14px 0; }
+    .wl-ask, .wl-orders { background: var(--card); border: var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+    .wl-ask h3, .wl-orders h3 { margin: 0 0 8px; }
+    .wl-ask input { width: 100%; font: inherit; padding: 10px 12px; margin-bottom: 8px;
+      border: var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); }
+    .wl-ask button {
+      font: inherit; font-weight: 800; cursor: pointer; padding: 10px 16px;
+      border: var(--line); border-radius: 999px; background: var(--orange); color: #fff; box-shadow: var(--pop);
+    }
+    .wl-ask button:disabled { opacity: 0.5; cursor: default; }
+    .wl-orders ul { list-style: none; padding: 0; margin: 0; }
+    .wl-order { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 0; }
+    .wl-order-what { font-weight: 800; }
+    .wl-buy:disabled { opacity: 0.5; cursor: default; }
+    .wl-done { color: var(--ink-soft); background: var(--card); border: var(--line);
+      border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
     /* The two halves of Wallet Manager. It sits above whichever half is open,
        so that half's own heading still says which one you are looking at. */
     .wm-switch { margin-bottom: 16px; }

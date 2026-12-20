@@ -279,6 +279,91 @@ async function wishlistUsed(env, profileId, siteSlug) {
   return (row && row.n) || 0;
 }
 
+/// --- SP3ND ----------------------------------------------------------------
+/// The checkout that can actually buy from Amazon and eBay. We hand it a
+/// product link and a delivery address; it buys the thing and ships it.
+///
+/// Two of its rules shape everything below. SP3ND owns the price - "values you
+/// send are never payment authority" - so every figure a buyer is shown comes
+/// from SP3ND's own reply, never from the page and never from our own sums.
+/// And `payment_ready` is the only gate: a status, a role or a total does not
+/// authorise payment by itself.
+const SP3ND_BASE = 'https://us-central1-sp3nddotshop-prod.cloudfunctions.net';
+
+/// SP3ND wants both of its headers and rejects a call carrying only one, so a
+/// worker that has been given half of what it needs reports "not connected"
+/// rather than failing in the middle of somebody's purchase.
+function sp3ndReady(env) {
+  return !!(env.SP3ND_API_KEY && env.SP3ND_API_SECRET);
+}
+
+async function sp3nd(env, fn, opts = {}) {
+  if (!sp3ndReady(env)) return { ok: false, notConfigured: true, error: 'sp3nd is not connected yet' };
+  const target = new URL(SP3ND_BASE + '/' + fn);
+  if (opts.query) {
+    for (const k of Object.keys(opts.query)) {
+      if (opts.query[k] !== undefined && opts.query[k] !== null) target.searchParams.set(k, opts.query[k]);
+    }
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-API-Key': env.SP3ND_API_KEY,
+    'X-API-Secret': env.SP3ND_API_SECRET
+  };
+  // One checkout attempt, one key: the same key with the same request returns
+  // the original order instead of making a second one.
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
+  let res, data;
+  try {
+    res = await fetch(target.toString(), {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+    data = await res.json().catch(function () { return null; });
+  } catch (e) {
+    await logError(env, 'sp3nd.' + fn, (e && e.message) || e);
+    return { ok: false, error: 'sp3nd could not be reached' };
+  }
+  if (!res.ok) {
+    await logError(env, 'sp3nd.' + fn, res.status + ' ' + JSON.stringify(data || '').slice(0, 300));
+    return {
+      ok: false,
+      status: res.status,
+      code: (data && (data.code || data.error_code)) || null,
+      error: (data && (data.error || data.message)) || ('sp3nd returned ' + res.status),
+      data: data
+    };
+  }
+  return { ok: true, data: data || {} };
+}
+
+/// USDC has six decimals and a cent is two, so money is carried as an integer
+/// number of cents and only widened at the last moment. SP3ND's own guidance
+/// is not to multiply a JavaScript number by 1e6, so nothing here does: the
+/// decimal string is split on the point and padded.
+function centsFrom(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) value = value.toFixed(2);
+  if (typeof value !== 'string') return null;
+  const m = value.trim().match(/^(\d{1,12})(?:\.(\d{1,6}))?$/);
+  if (!m) return null;
+  const frac = (m[2] || '').padEnd(2, '0').slice(0, 2);
+  const cents = Number(m[1]) * 100 + Number(frac);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/// Cents to USDC's smallest unit, as a decimal string so no float is involved.
+function usdcBaseUnits(cents) {
+  return String(cents) + '0000';
+}
+
+/// This site's cut of a wishlist purchase. One percent, the same figure the
+/// rest of the site charges, rounded down so the fee can never exceed it.
+const WISHLIST_FEE_BPS = 100;
+function wishlistFeeCents(totalCents) {
+  return Math.floor((totalCents * WISHLIST_FEE_BPS) / 10000);
+}
+
 /// The storefronts SP3ND can actually buy from. A link anywhere else is refused
 /// at the point it is posted rather than failing later, when somebody has
 /// already tried to buy it. Share links are included because SP3ND expands and
@@ -517,6 +602,7 @@ const MONEY_ROUTES = new Set([
   '/api/booking/hold', '/api/bundle/hold', '/api/banner/hold',
   '/api/cart/checkout', '/api/points/buy', '/api/launch/create',
   '/api/onramp/moonpay', '/api/stake', '/api/cleanup/scan',
+  '/api/wishlist/claim', '/api/wishlist/pay',
   '/api/reflect/deposit', '/api/reflect/withdraw'
 ]);
 const PAUSED_MESSAGE = 'Payments and swaps are paused for a safety check. Nothing in your wallet is affected. Please try again later.';
@@ -727,6 +813,12 @@ const RATE_RULES = [
   { match: ['/api/profile/email/start'], name: 'emailstart', by: 'ip', limit: 10, windowMs: 600000 },
   { match: ['/api/profile/email/verify'], name: 'emailverify', by: 'ip', limit: 20, windowMs: 600000 },
   { match: ['/api/wishlist'], name: 'wishlist', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/wishlist/claim'], name: 'wishclaim', by: 'wallet', limit: 10, windowMs: 60000 },
+  // The address form is reached from a link in an email, so it is capped by
+  // IP: a guessed claim id should not be worth grinding at.
+  { match: ['/api/wishlist/address'], name: 'wishaddr', by: 'ip', limit: 15, windowMs: 600000 },
+  { match: ['/api/wishlist/pay'], name: 'wishpay', by: 'wallet', limit: 20, windowMs: 60000 },
+  { match: ['/api/wishlist/paid'], name: 'wishpaid', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/cleanup/award'], name: 'cleanaward', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/swap/award'], name: 'swapaward', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/invite'], name: 'inviteread', by: 'wallet', limit: 60, windowMs: 60000 },
@@ -959,7 +1051,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'profiles-and-community-wishlist-2026-12-20';
+const BUILD = 'wishlist-buying-through-sp3nd-2026-12-20';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3223,6 +3315,13 @@ function siteOf(url, body) {
   const raw = (body && body.site) || url.searchParams.get('site') || '';
   const slug = String(raw).trim().toLowerCase();
   return /^[a-z0-9-]{3,32}$/.test(slug) ? slug : null;
+}
+
+/// Where a storefront lives, for a link in an email. Built from the slug and
+/// never from the request's Origin header, which the caller controls: a link
+/// we put in somebody's inbox must point at our own site.
+function siteOrigin(siteSlug) {
+  return siteSlug ? 'https://' + siteSlug + '.solquicks.com' : 'https://solquicks.com';
 }
 
 async function treasuryFor(env, siteSlug) {
@@ -6202,10 +6301,10 @@ export default {
         return json(request, env, {
           community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
           owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
-          // Buying is not wired up yet: it needs the second SP3ND credential,
-          // which we do not have. Said here so the page can show the list and be
-          // honest about the button rather than offering one that cannot work.
-          buying: false
+          // Whether a Buy button can do anything at all. False until SP3ND is
+          // fully connected, so the page shows the list and says plainly that
+          // buying is not open rather than offering a button that cannot work.
+          buying: sp3ndReady(env)
         });
       }
 
@@ -6297,6 +6396,336 @@ export default {
         const n = (gone && gone.meta && gone.meta.changes) || 0;
         if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
         return json(request, env, { removed: true });
+      }
+
+      // --- Buying something off the wishlist ------------------------------
+      //
+      // The order of events is the product decision, not an implementation
+      // detail. A buyer claims an item; the member it belongs to is asked by
+      // email for a delivery address; SP3ND prices it for real against that
+      // address; only then is the buyer asked to pay. So nobody is ever out of
+      // pocket for a parcel that turns out to be undeliverable, and this site
+      // never holds money it might have to hand back.
+
+      if (path === '/api/wishlist/claim' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        // Buying is a money path, so it asks for a wallet. getSession() reads
+        // only the wallet table, so an email login cannot reach this.
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, site);
+        if (!buyer.email || !buyer.email_ok) {
+          return json(request, env, {
+            error: 'Confirm an email first — it is how we tell you the final price before you pay.',
+            needsEmail: true
+          }, 400);
+        }
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const item = await env.DB.prepare(
+          "SELECT * FROM wishlist_items WHERE id = ? AND status = 'open'"
+        ).bind(typeof body.id === 'string' ? body.id : '').first();
+        if (!item) return json(request, env, { error: 'That item is no longer on the list.' }, 404);
+        if (item.profile_id === buyer.id) {
+          return json(request, env, { error: 'That one is yours.' }, 400);
+        }
+
+        const owner = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(item.profile_id).first();
+        if (!owner || !owner.email || !owner.email_ok) {
+          return json(request, env, {
+            error: 'We cannot reach whoever listed this, so it cannot be bought.'
+          }, 409);
+        }
+
+        const now = Date.now();
+        const claimId = newId('wc');
+        const askToken = randomToken();
+        // A week. Long enough that somebody on holiday is not punished for it,
+        // short enough that an item does not sit claimed for ever.
+        const askExpires = now + 7 * 24 * 60 * 60 * 1000;
+        try {
+          await env.DB.prepare(
+            'INSERT INTO wishlist_claims (id, item_id, site_slug, buyer_profile, buyer_wallet, ' +
+            "status, ask_hash, ask_expires, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'asking', ?, ?, ?, ?)"
+          ).bind(claimId, item.id, item.site_slug, buyer.id, buyerWallet, await hashCode(askToken), askExpires, now, now).run();
+        } catch (e) {
+          // The unique index over the live states is what makes this safe:
+          // two buyers cannot both be told an item is theirs.
+          return json(request, env, { error: 'Somebody is already buying that one.' }, 409);
+        }
+        await env.DB.prepare(
+          "UPDATE wishlist_items SET status = 'claimed', updated_at = ? WHERE id = ?"
+        ).bind(now, item.id).run();
+
+        const where = siteOrigin(item.site_slug);
+        const ask = where + '/#wishlist?claim=' + claimId + '&t=' + askToken;
+        const sent = await sendEmail(env, {
+          to: owner.email,
+          subject: 'Somebody wants to buy something from your wishlist',
+          text: 'Good news — somebody would like to buy this for you:\n\n' +
+            (item.title || item.url) + '\n' + item.url + '\n\n' +
+            'We need a delivery address before they pay. Add it here:\n' + ask + '\n\n' +
+            'The person buying never sees your address. We pass it straight to the shop and ' +
+            'do not keep it.\n\nThis link works for the next seven days.'
+        });
+        if (!sent.sent) {
+          // Nothing has been charged, so the cleanest thing is to put the item
+          // back rather than leave it claimed for a message nobody received.
+          await env.DB.prepare("UPDATE wishlist_claims SET status = 'failed', failure = ?, updated_at = ? WHERE id = ?")
+            .bind('could not email the recipient', Date.now(), claimId).run();
+          await env.DB.prepare("UPDATE wishlist_items SET status = 'open', updated_at = ? WHERE id = ?")
+            .bind(Date.now(), item.id).run();
+          return json(request, env, { error: 'We could not reach them just now. Try again shortly.' }, 503);
+        }
+        return json(request, env, { claim: claimId, status: 'asking' });
+      }
+
+      // The member fills in where it should go. This is the only moment a
+      // street address exists here: it is passed straight to SP3ND in this
+      // same request and never written to the database.
+      if (path === '/api/wishlist/address' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const token = typeof body.token === 'string' ? body.token : '';
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND status = 'asking'"
+        ).bind(typeof body.claim === 'string' ? body.claim : '').first();
+        if (!claim || !token || claim.ask_hash !== await hashCode(token)) {
+          return json(request, env, { error: 'That link is not valid.' }, 404);
+        }
+        if (claim.ask_expires < Date.now()) {
+          return json(request, env, { error: 'That link has expired.' }, 410);
+        }
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const need = ['name', 'address1', 'city', 'country', 'postalCode'];
+        for (const f of need) {
+          if (typeof body[f] !== 'string' || !body[f].trim()) {
+            return json(request, env, { error: 'Fill in ' + f + '.' }, 400);
+          }
+        }
+        const address = {
+          name: body.name.trim().slice(0, 100),
+          recipient: body.name.trim().slice(0, 100),
+          address1: body.address1.trim().slice(0, 200),
+          address2: typeof body.address2 === 'string' ? body.address2.trim().slice(0, 200) : '',
+          city: body.city.trim().slice(0, 100),
+          state: typeof body.state === 'string' ? body.state.trim().slice(0, 100) : '',
+          postalCode: body.postalCode.trim().slice(0, 20),
+          country: body.country.trim().slice(0, 60),
+          phone: typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : ''
+        };
+
+        const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
+        const buyer = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(claim.buyer_profile).first();
+        if (!item || !buyer) return json(request, env, { error: 'That order has gone.' }, 404);
+
+        const giveUp = async function (why) {
+          await env.DB.prepare(
+            "UPDATE wishlist_claims SET status = 'failed', failure = ?, updated_at = ? WHERE id = ?"
+          ).bind(String(why).slice(0, 200), Date.now(), claim.id).run();
+          await env.DB.prepare("UPDATE wishlist_items SET status = 'open', updated_at = ? WHERE id = ?")
+            .bind(Date.now(), item.id).run();
+        };
+
+        const cart = await sp3nd(env, 'createPartnerCart', {
+          method: 'POST',
+          body: {
+            items: [{ product_url: item.url, quantity: 1 }],
+            ship_to_country: address.country,
+            ship_to_postal_code: address.postalCode
+          }
+        });
+        if (!cart.ok || !cart.data.cart_id) {
+          await giveUp(cart.error || 'cart refused');
+          return json(request, env, {
+            error: 'That shop will not ship this to that address. Nobody has been charged.'
+          }, 409);
+        }
+
+        const order = await sp3nd(env, 'createPartnerOrder', {
+          method: 'POST',
+          idempotencyKey: claim.id,
+          body: { cart_id: cart.data.cart_id, customer_email: buyer.email, shipping_address: address }
+        });
+        if (!order.ok || !order.data.order_id) {
+          await giveUp(order.error || 'order refused');
+          return json(request, env, {
+            error: 'That could not be ordered. Nobody has been charged.'
+          }, 409);
+        }
+
+        // `payment_ready` is the only thing that authorises asking for money.
+        // Anything else is a normal, resumable state - SP3ND's team quoting by
+        // hand, or a shipping option still to be picked - not a failure.
+        const d = order.data;
+        const ready = d.payment_ready === true;
+        const cents = ready ? centsFrom(d.total != null ? d.total : d.amount) : null;
+        if (ready && cents === null) {
+          await giveUp('a total we could not read: ' + JSON.stringify(d.total));
+          return json(request, env, { error: 'That price could not be read. Nobody has been charged.' }, 502);
+        }
+        const now = Date.now();
+        await env.DB.prepare(
+          'UPDATE wishlist_claims SET status = ?, cart_id = ?, order_id = ?, order_number = ?, ' +
+          'total_cents = ?, fee_cents = ?, currency = ?, updated_at = ? WHERE id = ?'
+        ).bind(
+          ready ? 'quoted' : 'reviewing', cart.data.cart_id, d.order_id, d.order_number || null,
+          cents, cents === null ? null : wishlistFeeCents(cents), d.currency || 'USDC', now, claim.id
+        ).run();
+
+        if (ready) {
+          await sendEmail(env, {
+            to: buyer.email,
+            subject: 'Your wishlist order is ready to pay',
+            text: 'The delivery address is confirmed, so this can go ahead:\n\n' +
+              (item.title || item.url) + '\n\n' +
+              'Total: ' + (cents / 100).toFixed(2) + ' ' + (d.currency || 'USDC') + '\n\n' +
+              'Pay it here: ' + siteOrigin(item.site_slug) + '/#wishlist\n\n' +
+              'Nothing has been taken yet. You pay when you are ready.'
+          });
+        }
+        return json(request, env, { status: ready ? 'quoted' : 'reviewing' });
+      }
+
+      // What the buyer sees while they wait, and after.
+      if (path === '/api/wishlist/claim' && request.method === 'GET') {
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, null));
+        const rows = await env.DB.prepare(
+          'SELECT c.id, c.status, c.total_cents, c.fee_cents, c.currency, c.order_number, c.failure, ' +
+          '       i.title, i.url FROM wishlist_claims c JOIN wishlist_items i ON i.id = c.item_id ' +
+          'WHERE c.buyer_profile = ? ORDER BY c.created_at DESC LIMIT 20'
+        ).bind(buyer.id).all();
+        return json(request, env, {
+          claims: ((rows && rows.results) || []).map(function (r) {
+            return {
+              id: r.id, status: r.status, title: r.title || r.url, url: r.url,
+              // Shown to the penny, from SP3ND's own figure. The fee is ours
+              // and is named rather than folded into the total.
+              total: r.total_cents === null ? null : (r.total_cents / 100).toFixed(2),
+              fee: r.fee_cents === null ? null : (r.fee_cents / 100).toFixed(2),
+              currency: r.currency || 'USDC',
+              order: r.order_number || null,
+              why: r.failure || null
+            };
+          })
+        });
+      }
+
+      // What to pay and where. Two transfers in one transaction: SP3ND's exact
+      // amount to SP3ND, and this site's one percent to whoever's storefront
+      // the item was listed on. SP3ND owns its own total, so the cut cannot be
+      // folded into it - "values you send are never payment authority".
+      if (path === '/api/wishlist/pay' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, body));
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND buyer_profile = ? AND status = 'quoted'"
+        ).bind(typeof body.claim === 'string' ? body.claim : '', buyer.id).first();
+        if (!claim) return json(request, env, { error: 'That order is not ready to pay.' }, 404);
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const tx = await sp3nd(env, 'createPartnerTransaction', {
+          method: 'POST',
+          idempotencyKey: claim.id + '-pay',
+          body: { order_id: claim.order_id }
+        });
+        if (!tx.ok || !tx.data.recipient_address) {
+          return json(request, env, { error: tx.error || 'That payment could not be prepared.' }, 502);
+        }
+        // SP3ND's figure, not the one stored when it was quoted. If the price
+        // moved, the buyer is asked for what is owed now, and the record is
+        // brought in line before they are shown it.
+        const cents = centsFrom(tx.data.amount);
+        if (cents === null) return json(request, env, { error: 'That price could not be read.' }, 502);
+        const fee = wishlistFeeCents(cents);
+        const treasury = await treasuryFor(env, claim.site_slug);
+        await env.DB.prepare(
+          'UPDATE wishlist_claims SET total_cents = ?, fee_cents = ?, pay_to = ?, memo = ?, ' +
+          'currency = ?, updated_at = ? WHERE id = ?'
+        ).bind(cents, fee, tx.data.recipient_address, tx.data.memo || null,
+          tx.data.currency || 'USDC', Date.now(), claim.id).run();
+
+        return json(request, env, {
+          claim: claim.id,
+          payTo: tx.data.recipient_address,
+          amount: usdcBaseUnits(cents),
+          total: (cents / 100).toFixed(2),
+          memo: tx.data.memo || null,
+          currency: tx.data.currency || 'USDC',
+          // No treasury means no fee instruction at all, rather than a cut
+          // quietly going to the main site off a creator's storefront.
+          fee: treasury && fee > 0
+            ? { to: treasury, amount: usdcBaseUnits(fee), shown: (fee / 100).toFixed(2) }
+            : null
+        });
+      }
+
+      // The buyer has sent it. Checked on chain before SP3ND is told anything:
+      // the amount SP3ND asked for must have reached SP3ND's own address.
+      if (path === '/api/wishlist/paid' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, body));
+        const signature = typeof body.signature === 'string' ? body.signature : '';
+        if (!signature) return json(request, env, { error: 'Which payment?' }, 400);
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND buyer_profile = ? AND status IN ('quoted', 'paid')"
+        ).bind(typeof body.claim === 'string' ? body.claim : '', buyer.id).first();
+        if (!claim) return json(request, env, { error: 'That order is not waiting on a payment.' }, 404);
+        if (claim.status === 'paid') return json(request, env, { status: 'paid', order: claim.order_number });
+        if (!claim.pay_to) return json(request, env, { error: 'Ask for the payment details first.' }, 409);
+
+        const seen = await inspectPayment(env, signature, claim.pay_to);
+        if (!seen.found || seen.error) {
+          return json(request, env, { error: seen.error || 'That payment has not arrived yet.' }, 409);
+        }
+        // Exactly what was asked for, or more. Less is not a payment for this.
+        const wanted = claim.total_cents * 10000;
+        if (seen.usdc < wanted) {
+          return json(request, env, {
+            error: 'That payment is short. Nothing has been sent to the shop.'
+          }, 409);
+        }
+
+        const told = await sp3nd(env, 'getPartnerOrder', { query: { order_id: claim.order_id } });
+        await env.DB.prepare(
+          "UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?"
+        ).bind(signature, Date.now(), claim.id).run();
+        await env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
+          .bind(Date.now(), claim.item_id).run();
+
+        const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
+        const owner = item && await env.DB.prepare('SELECT email FROM profiles WHERE id = ?').bind(item.profile_id).first();
+        if (owner && owner.email) {
+          await sendEmail(env, {
+            to: owner.email,
+            subject: 'Somebody bought this for you',
+            text: 'It is paid for and on its way:\n\n' + ((item && (item.title || item.url)) || '') +
+              '\n\nIt will arrive at the address you gave. Nothing else is needed from you.'
+          });
+        }
+        await alert(env, '🎁 Wishlist bought — ' + (claim.order_number || claim.order_id) +
+          ' — ' + (claim.total_cents / 100).toFixed(2) + ' ' + (claim.currency || 'USDC') +
+          ', fee ' + ((claim.fee_cents || 0) / 100).toFixed(2) + '\nsignature ' + signature);
+        return json(request, env, {
+          status: 'paid',
+          order: claim.order_number || null,
+          // Reported rather than trusted: the order read is only for showing
+          // where SP3ND has got to, and the payment stands either way.
+          sp3nd: told.ok ? (told.data.status || null) : null
+        });
       }
 
       if (path === '/api/cleanup/scan' && request.method === 'GET') {

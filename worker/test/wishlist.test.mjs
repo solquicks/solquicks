@@ -2,7 +2,10 @@
 // wallet, what a profile may post, and what the list gives away about the
 // people on it. Harness in harness.mjs.
 
-import { freshEnv as blankEnv, call, wallet, signIn, ok, eq, section, finish, advance, MIN, TREASURY } from './harness.mjs';
+import { freshEnv as blankEnv, call, wallet, signIn, ok, eq, section, finish, advance, MIN, TREASURY, chain, pay } from './harness.mjs';
+
+// SP3ND's USDC wallet for an order. Not anybody's home: a payment destination.
+const SP3ND_WALLET = 'Sp3ndSp3ndSp3ndSp3ndSp3ndSp3ndSp3ndSp3nd111';
 
 // Every environment gets a stand-in for Cloudflare's Email Sending binding, so
 // a test can read what would have gone out. One without it is how the worker
@@ -310,6 +313,234 @@ try {
     eq('posting an item signed out is refused', (await call(env, 'POST', '/api/wishlist', { body: Object.assign({ url: AMZN }, HERE) })).status, 401);
     eq('and the list itself is public', (await call(env, 'GET', '/api/wishlist')).status, 200);
   }
+  // ── buying ────────────────────────────────────────────────────────────────
+
+  // SP3ND, stood in for. Every call it would make is recorded so a test can
+  // check what we actually sent it, which is the only way to prove a street
+  // address goes there and nowhere else.
+  function withSp3nd(opts = {}) {
+    const env = envWithMail(Object.assign({
+      SP3ND_API_KEY: 'k-test', SP3ND_API_SECRET: 's-test'
+    }, opts.env || {}));
+    const calls = [];
+    env._sp3nd = calls;
+    chain.web = async (u, init) => {
+      if (!u.hostname.includes('cloudfunctions.net')) return undefined;
+      const fn = u.pathname.replace(/^\//, '');
+      const body = init && init.body ? JSON.parse(init.body) : null;
+      calls.push({ fn, body, query: Object.fromEntries(u.searchParams), headers: (init && init.headers) || {} });
+      if (opts.fail && opts.fail[fn]) return new Response(JSON.stringify(opts.fail[fn]), { status: 409 });
+      if (fn === 'createPartnerCart') return { cart_id: 'cart_1' };
+      if (fn === 'createPartnerOrder') {
+        return {
+          order_id: 'ord_1', order_number: 'SP-1001',
+          payment_ready: opts.review ? false : true,
+          total: opts.total || '42.50', currency: 'USDC',
+          status: opts.review ? 'Awaiting Review' : 'Created'
+        };
+      }
+      if (fn === 'createPartnerTransaction') {
+        return {
+          success: true, status: 'pending', order_id: 'ord_1', order_number: 'SP-1001',
+          amount: opts.total || '42.50', currency: 'USDC',
+          memo: 'sp3nd:ord_1', recipient_address: SP3ND_WALLET
+        };
+      }
+      if (fn === 'getPartnerOrder') return { order_id: 'ord_1', status: 'Paid' };
+      return {};
+    };
+    return env;
+  }
+
+  // Signs two people up and puts one item on the list. Returns everything the
+  // buying tests need.
+  async function listed(env, { site = null } = {}) {
+    const ownerToken = await joinByEmail(env, 'owner@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', {
+      token: ownerToken, body: Object.assign({ url: AMZN, title: 'A kettle', site }, HERE)
+    });
+    const buyerWallet = wallet(21);
+    const buyerToken = signIn(env, buyerWallet);
+    await call(env, 'POST', '/api/profile/email/start', { body: { email: 'buyer@example.com' } });
+    const bc = codeIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/profile/email/verify', { body: { email: 'buyer@example.com', code: bc }, token: buyerToken });
+    return { ownerToken, buyerToken, buyerWallet, item: added.body.id };
+  }
+
+  const linkIn = (msg) => (msg.text.match(/claim=(\w+)&t=([a-f0-9]+)/) || []).slice(1);
+
+  section('buying, before SP3ND is fully connected');
+  {
+    // Today's state: one of the two things SP3ND wants is missing, so it would
+    // reject every call. Better to say so than to start a purchase that cannot
+    // finish halfway through.
+    const env = envWithMail({ SP3ND_API_KEY: 'k-test' });
+    const { buyerToken, item } = await listed(env);
+    eq('the list says buying is not open', (await call(env, 'GET', '/api/wishlist')).body.buying, false);
+    const tried = await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    eq('and claiming is refused rather than half-done', tried.status, 503);
+    eq('the item is still on the list', (await call(env, 'GET', '/api/wishlist')).body.community.length, 1);
+  }
+
+  section('claiming an item');
+  {
+    const env = withSp3nd();
+    const { buyerToken, ownerToken, item } = await listed(env);
+    eq('the list says buying is open', (await call(env, 'GET', '/api/wishlist')).body.buying, true);
+
+    const mine = await call(env, 'POST', '/api/wishlist/claim', { token: ownerToken, body: { id: item } });
+    ok('you cannot buy your own item', mine.status === 400 || mine.status === 401, mine.status + '');
+
+    const before = env._sent.length;
+    const claimed = await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    eq('a buyer can claim it', claimed.status, 200);
+    eq('and it starts by asking, not by charging', claimed.body.status, 'asking');
+    eq('nothing was sent to SP3ND yet', env._sp3nd.length, 0);
+
+    const ask = env._sent[before];
+    eq('the member who listed it is written to', ask.to, 'owner@example.com');
+    ok('with a one-time link', linkIn(ask).length === 2, ask.text.slice(0, 160));
+    ok('and a promise the buyer will not see their address', /never sees your address/i.test(ask.text), ask.text.slice(0, 200));
+
+    eq('the item leaves the open list while it is being bought',
+      (await call(env, 'GET', '/api/wishlist')).body.community.length, 0);
+
+    const second = signIn(env, wallet(22));
+    await call(env, 'POST', '/api/profile/email/start', { body: { email: 'second@example.com' } });
+    const sc = codeIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/profile/email/verify', { body: { email: 'second@example.com', code: sc }, token: second });
+    const race = await call(env, 'POST', '/api/wishlist/claim', { token: second, body: { id: item } });
+    ok('two buyers cannot both be told it is theirs', race.status === 409 || race.status === 404, race.status + '');
+  }
+
+  section('the address goes to SP3ND and nowhere else');
+  {
+    const env = withSp3nd();
+    const { buyerToken, item } = await listed(env);
+    const claimed = await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    eq('the link names the claim that was made', claimId, claimed.body.claim);
+
+    const wrong = await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: 'deadbeef', name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    eq('a guessed link is refused', wrong.status, 404);
+
+    const given = await call(env, 'POST', '/api/wishlist/address', {
+      body: {
+        claim: claimId, token: askToken, name: 'Ada Lovelace', address1: '12 Mapleway',
+        city: 'New York', state: 'NY', country: 'United States', postalCode: '10007', phone: '+12125550123'
+      }
+    });
+    eq('the address is accepted', given.status, 200);
+    eq('and SP3ND prices it', given.body.status, 'quoted');
+
+    const order = env._sp3nd.find((c) => c.fn === 'createPartnerOrder');
+    eq('SP3ND was given the street', order.body.shipping_address.address1, '12 Mapleway');
+    eq('and told who it is for', order.body.shipping_address.recipient, 'Ada Lovelace');
+    eq('and the buyer is the one it emails about the order', order.body.customer_email, 'buyer@example.com');
+    ok('the call carried both of the headers SP3ND wants',
+      !!order.headers['X-API-Key'] && !!order.headers['X-API-Secret'], Object.keys(order.headers).join(','));
+
+    // The point of the whole design: having passed it on, we keep none of it.
+    const dump = JSON.stringify(env._db.prepare('SELECT * FROM wishlist_claims').all()) +
+      JSON.stringify(env._db.prepare('SELECT * FROM wishlist_items').all());
+    ok('no street address was written down', !/Mapleway/.test(dump), dump.slice(0, 200));
+    ok('and no phone number either', !/2125550123/.test(dump), dump.slice(0, 200));
+
+    const told = env._sent[env._sent.length - 1];
+    eq('the buyer is told the total', told.to, 'buyer@example.com');
+    ok('with the figure SP3ND set', /42\.50/.test(told.text), told.text.slice(0, 160));
+    ok('and that nothing has been taken yet', /[Nn]othing has been taken/.test(told.text), told.text.slice(0, 200));
+  }
+
+  section('a shop that will not ship there');
+  {
+    const env = withSp3nd({ fail: { createPartnerCart: { error: 'EBAY_UNDELIVERABLE' } } });
+    const { buyerToken, item } = await listed(env);
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    const out = await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    eq('it is refused', out.status, 409);
+    ok('and says plainly that nobody paid', /[Nn]obody has been charged/.test(out.body.error), out.body.error);
+    eq('the item goes back on the list', (await call(env, 'GET', '/api/wishlist')).body.community.length, 1);
+    eq('and no order was ever made', env._sp3nd.filter((c) => c.fn === 'createPartnerOrder').length, 0);
+  }
+
+  section('an order SP3ND wants to quote by hand');
+  {
+    // A review is a normal, resumable state in SP3ND's own words, not a fault.
+    const env = withSp3nd({ review: true });
+    const { buyerToken, item } = await listed(env);
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    const out = await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    eq('it waits rather than failing', out.body.status, 'reviewing');
+    const asked = await call(env, 'POST', '/api/wishlist/pay', { token: buyerToken, body: { claim: claimId } });
+    eq('and nobody can be asked to pay until SP3ND says it is ready', asked.status, 404);
+  }
+
+  section('paying for it');
+  {
+    const env = withSp3nd();
+    const { buyerToken, buyerWallet, item } = await listed(env);
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+
+    const owed = await call(env, 'POST', '/api/wishlist/pay', { token: buyerToken, body: { claim: claimId } });
+    eq('the money goes to SP3ND, at the address SP3ND named', owed.body.payTo, SP3ND_WALLET);
+    eq('for exactly what SP3ND asked', owed.body.amount, '42500000');
+    eq('shown to the buyer in plain money', owed.body.total, '42.50');
+    eq("and SP3ND's memo rides along", owed.body.memo, 'sp3nd:ord_1');
+    // One percent, as a second transfer. It cannot be folded into SP3ND's own
+    // amount, because SP3ND owns that figure.
+    eq('this site takes one percent', owed.body.fee.shown, '0.42');
+    eq('paid to the treasury', owed.body.fee.to, TREASURY);
+    eq('in USDC base units', owed.body.fee.amount, '420000');
+
+    const short = pay({ from: buyerWallet, usdc: 1000000, to: SP3ND_WALLET });
+    const tooLittle = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: short } });
+    eq('a payment that is short is not a payment', tooLittle.status, 409);
+    eq('and the shop is told nothing', env._sp3nd.filter((c) => c.fn === 'getPartnerOrder').length, 0);
+
+    const sig = pay({ from: buyerWallet, usdc: 42500000, to: SP3ND_WALLET });
+    const done = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: sig } });
+    eq('the full amount settles it', done.body.status, 'paid');
+    eq('and the buyer gets the order number', done.body.order, 'SP-1001');
+    eq('the item is marked bought', (await call(env, 'GET', '/api/wishlist')).body.community.length, 0);
+
+    const toOwner = env._sent[env._sent.length - 1];
+    eq('whoever listed it is told it is on its way', toOwner.to, 'owner@example.com');
+
+    const twice = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: sig } });
+    eq('saying so again changes nothing', twice.body.status, 'paid');
+  }
+
+  section("the cut follows the storefront it was listed on");
+  {
+    const env = withSp3nd();
+    const nova = wallet(31);
+    makeSite(env, 'nova', nova);
+    const { buyerToken, item } = await listed(env, { site: 'nova' });
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item, site: 'nova' } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    ok('the email points at the creator\'s own storefront',
+      env._sent[env._sent.length - 1].text.includes('https://nova.solquicks.com'),
+      env._sent[env._sent.length - 1].text.slice(0, 200));
+    await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    const owed = await call(env, 'POST', '/api/wishlist/pay', { token: buyerToken, body: { claim: claimId, site: 'nova' } });
+    eq("the creator earns from their own community, not us", owed.body.fee.to, nova);
+  }
+
 } catch (e) {
   ok('the suite ran to the end', false, (e && e.stack) || String(e));
 }
