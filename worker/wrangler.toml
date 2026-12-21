@@ -42,7 +42,14 @@ ADMIN_WALLETS = "31jpe6JUemS1YBSnjn8uR9vgfb2eXVAGwGyssMzz6HBU"
 
 # The address wishlist and sign-in mail is sent from. Not a mailbox anyone
 # reads - only the "from" line - so it does not need to exist as an inbox.
+#
+# Set EMAIL_FROM_VERIFIED to "false" while the domain has not been verified
+# with the mail provider: mail then goes out from the provider's own test
+# sender instead of being rejected. Flip it to "true" once the three records
+# are added at the registrar - which is a change at the registrar the domain
+# already uses, not a nameserver move.
 EMAIL_FROM = "hello@solquicks.com"
+EMAIL_FROM_VERIFIED = "false"
 
 # health check every 30 minutes; alerts only when the state changes
 [triggers]

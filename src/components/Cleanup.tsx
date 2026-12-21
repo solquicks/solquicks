@@ -38,12 +38,17 @@ interface Account {
   nft?: boolean;
   priced?: boolean;
   usd?: number;
+  /** A liquidity position or a deposit receipt: shown, never burnable. */
+  keep?: boolean;
+  keepWhy?: string | null;
   name?: string;
   symbol?: string;
   image?: string;
 }
 interface Scan {
   accounts: Account[];
+  /** False when a price lookup failed, so "no price" cannot be trusted. */
+  pricesOk?: boolean;
   emptyRentLamports: number;
   feePct: number;
   treasury?: string;
@@ -58,7 +63,10 @@ interface Msg {
 }
 
 const emptyAccounts = (s: Scan) => s.accounts.filter((a) => a.empty && !a.frozen);
-const heldAccounts = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
+// Everything that may be selected and burned. A position or receipt is kept
+// out here rather than only in the markup, so no later change can make one
+// selectable by accident: the burn loop reads this same list.
+const heldAccounts = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && !a.keep && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
 const wrappedSol = (s: Scan) => s.accounts.filter((a) => a.mint === WSOL_MINT && !a.empty && !a.frozen);
 const nftsOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && a.nft && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
 const tokensOf = (s: Scan) => s.accounts.filter((a) => !a.empty && !a.frozen && !a.nft && a.mint !== WSOL_MINT && !USDC_PLUS_MINTS.includes(a.mint));
@@ -356,8 +364,11 @@ export default function Cleanup({ onConnect }: { onConnect: () => Promise<void> 
     });
 
   const row = (a: Account) => (
-    <label className={'cl-row' + (selected[a.account] ? ' on' : '')} data-acct={a.account} key={a.account}>
-      <input type="checkbox" checked={!!selected[a.account]} onChange={(e) => toggle(a.account, e.target.checked)} />
+    <label className={'cl-row' + (selected[a.account] ? ' on' : '') + (a.keep ? ' cl-kept' : '')} data-acct={a.account} key={a.account}>
+      <input
+        type="checkbox" checked={!a.keep && !!selected[a.account]} disabled={!!a.keep}
+        onChange={(e) => toggle(a.account, e.target.checked)}
+      />
       {/* eslint-disable-next-line @next/next/no-img-element */}
       {a.image ? <img src={a.image} alt="" loading="lazy" onError={(e) => (e.currentTarget.style.visibility = 'hidden')} /> : <img alt="" />}
       <span className="cl-body">
@@ -366,7 +377,12 @@ export default function Cleanup({ onConnect }: { onConnect: () => Promise<void> 
           {amt(a.amount)}
           {a.symbol && !a.nft ? ' ' + a.symbol : ''}
         </span>
-        {a.nft || !a.priced ? (
+        {a.keep ? (
+          <span className="cl-tagline">
+            <span className="cl-tag-keep">Not burnable</span>
+            <span className="cl-keep-why">{a.keepWhy}</span>
+          </span>
+        ) : a.nft || !a.priced ? (
           <span className="cl-tagline">
             {a.nft ? <span className="cl-tag-nft">Collectible</span> : null}
             {!a.priced ? <span className="cl-tag-unpriced">No price found — that does not mean worthless</span> : null}
@@ -413,6 +429,11 @@ export default function Cleanup({ onConnect }: { onConnect: () => Promise<void> 
     const worth = chosen.reduce((s, a) => s + (a.usd || 0), 0);
     const unpriced = chosen.filter((a) => !a.priced);
     const burnBusy = !!btns.burn?.busy;
+    // A failed price lookup and a genuinely worthless token read identically
+    // on this page. Rather than let somebody burn on the strength of a dash
+    // that only means "we could not ask", burning is held until prices are
+    // back. Closing empty accounts is untouched: there is nothing in them.
+    const blind = scan.pricesOk === false;
 
     const tab = (c: Cat, label: string) => (
       <button className={'cl-tab' + (counts[c] === 0 ? ' empty' : '') + (shown === c ? ' on' : '')} data-cat={c} onClick={() => setCat(c)} role="tab">
@@ -603,8 +624,14 @@ export default function Cleanup({ onConnect }: { onConnect: () => Promise<void> 
               </>
             ) : null}
           </p>
-          <input id="cl-confirm-input" placeholder="Type BURN to confirm" autoComplete="off" spellCheck={false} value={confirmText} onChange={(e) => setConfirmText(e.target.value)} />
-          <button className="sw-go cl-danger" id="cl-burn-btn" onClick={burnSelected} disabled={burnBusy || confirmText.trim().toUpperCase() !== 'BURN'}>
+          {blind ? (
+            <p className="cl-blind" id="cl-blind">
+              Prices could not be loaded just now, so we cannot tell you what any of this is worth.
+              Burning is off until they are back — a missing price is not the same as no value.
+            </p>
+          ) : null}
+          <input id="cl-confirm-input" placeholder="Type BURN to confirm" autoComplete="off" spellCheck={false} value={confirmText} onChange={(e) => setConfirmText(e.target.value)} disabled={blind} />
+          <button className="sw-go cl-danger" id="cl-burn-btn" onClick={burnSelected} disabled={blind || burnBusy || confirmText.trim().toUpperCase() !== 'BURN'}>
             {btns.burn ? btns.burn.text : 'Burn and close'}
           </button>
         </div>

@@ -854,6 +854,51 @@ section('the basket — a line that goes while you are checking out');
   eq('no half-made basket is left behind', env._db.prepare('SELECT COUNT(*) AS n FROM cart_groups').get().n, 0);
 }
 
+section('the basket — a line that goes while the payment is in flight');
+{
+  // Checkout succeeded, so every line was held. Then one expired and somebody
+  // else took the hour before the money landed. The basket is paid, that line
+  // is not, and the customer has to be told WHICH one - "a refund is owed"
+  // over a three-line basket is how somebody turns up to an hour they lost.
+  const env = freshEnv();
+  const free = (await slots(env, 'space')).filter((x) => !x.rush);
+  const keepSlot = free[2];
+  const loseSlot = free[6];
+  const keep = await call(env, 'POST', '/api/booking/hold', { body: { type: 'space', startsAt: keepSlot.starts, ...guest } });
+  const lose = await call(env, 'POST', '/api/booking/hold', { body: { type: 'space', startsAt: loseSlot.starts, ...guest } });
+  const out = await call(env, 'POST', '/api/cart/checkout', {
+    body: { items: [{ kind: 'booking', ref: keep.body.ref }, { kind: 'booking', ref: lose.body.ref }], name: 'Test Guest', contact: '@guest' }
+  });
+  eq('the basket is accepted with both lines', out.status, 200);
+
+  // One line lapses and the hour is taken by somebody else.
+  env._db.prepare("UPDATE bookings SET status = 'expired' WHERE ref = ?").run(lose.body.ref);
+  const rival = await call(env, 'POST', '/api/booking/hold', { body: { type: 'space', startsAt: loseSlot.starts, ...guest } });
+  eq('somebody else now holds that hour', rival.status, 200);
+
+  const before = chain.alerts.length;
+  const signature = pay({ from: BUYER, usdc: Math.round(out.body.total * 1e6), reference: out.body.reference });
+  const done = await call(env, 'POST', '/api/cart/confirm', { token: signIn(env, BUYER), body: { ref: out.body.ref, signature } });
+  eq('the payment still goes through', done.status, 200);
+
+  eq('the line that survived is paid', env._db.prepare('SELECT status FROM bookings WHERE ref = ?').get(keep.body.ref).status, 'paid');
+  eq('the one that went is marked for refund', env._db.prepare('SELECT status FROM bookings WHERE ref = ?').get(lose.body.ref).status, 'refund');
+  eq('and the hour stays with whoever holds it', env._db.prepare('SELECT status FROM bookings WHERE ref = ?').get(rival.body.ref).status, 'held');
+
+  // The point of the change: the customer is told which line, not how many.
+  const refunded = done.body.refunded || [];
+  eq('the reply names one refunded line', refunded.length, 1);
+  eq('and it is the one that went', refunded[0].ref, lose.body.ref);
+  ok('with something human beside the reference', !!refunded[0].what, JSON.stringify(refunded[0]));
+
+  const alerts = chain.alerts.slice(before);
+  ok('you are told a refund is owed', alerts.some((m) => m.includes('Refund needed')), alerts.join(' | ').slice(0, 200));
+  ok('and which row to look at', alerts.some((m) => m.includes('Refund needed') && m.includes(lose.body.ref)),
+    alerts.filter((m) => m.includes('Refund needed')).join(' | ').slice(0, 300));
+  ok('the line that survived is not named as a refund',
+    !alerts.some((m) => m.includes('Refund needed') && m.includes(keep.body.ref)), 'the wrong line was named');
+}
+
 section('the basket — abandoned');
 {
   const env = freshEnv();

@@ -185,26 +185,79 @@ const PROFILE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /// post mail to somebody who never asked for it.
 const MAX_CODES_PER_HOUR = 5;
 
-/// All sending goes through here, so the rest of the code never knows which
-/// service carries the mail. Cloudflare's own Email Sending needs the domain's
-/// DNS to be on Cloudflare; until that is so there is no binding, and this says
-/// nothing was sent rather than pretending a message went out. Tests pass a
-/// stand-in binding and read what would have been sent.
+/// Sending mail without moving the domain.
+///
+/// Cloudflare Email Service needs solquicks.com on Cloudflare's own
+/// nameservers, which is not happening, so the first route here is an ordinary
+/// HTTPS API instead: Resend. That needs no nameserver change at all. With
+/// nothing but a key it will send from the provider's own test address, which
+/// is enough to try the whole flow end to end; to send as solquicks.com you
+/// add three records at whatever registrar the domain already uses, and
+/// nothing else moves.
+///
+/// The Cloudflare binding is kept as a second route, so if the domain ever
+/// does land there this keeps working with one setting removed.
+///
+/// Whichever route is used, a failure is reported rather than swallowed: the
+/// caller turns that into "we could not reach them just now", and a sign-in
+/// code is never silently lost.
+const RESEND_API = 'https://api.resend.com/emails';
+
+/// What the "from" line says. A provider that has not verified the domain
+/// rejects anything but its own test sender, so the fallback is that sender
+/// rather than a failure nobody can act on.
+function senderFor(env) {
+  if (env.EMAIL_FROM_VERIFIED === 'false') return 'onboarding@resend.dev';
+  return env.EMAIL_FROM || 'hello@solquicks.com';
+}
+
 async function sendEmail(env, msg) {
-  if (!env.EMAIL || typeof env.EMAIL.send !== 'function') return { sent: false, reason: 'no-sender' };
-  try {
-    await env.EMAIL.send({
-      to: msg.to,
-      from: { email: env.EMAIL_FROM || 'hello@solquicks.com', name: msg.fromName || 'solquicks' },
-      subject: msg.subject,
-      text: msg.text,
-      html: '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>'
-    });
-    return { sent: true };
-  } catch (e) {
-    await logError(env, 'email.send', (e && e.message) || e);
-    return { sent: false, reason: 'send-failed' };
+  const html = '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>';
+  const name = msg.fromName || 'solquicks';
+
+  if (env.RESEND_API_KEY) {
+    try {
+      const res = await fetch(RESEND_API, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + env.RESEND_API_KEY
+        },
+        body: JSON.stringify({
+          from: name + ' <' + senderFor(env) + '>',
+          to: [msg.to],
+          subject: msg.subject,
+          text: msg.text,
+          html: html
+        })
+      });
+      if (res.ok) return { sent: true, via: 'resend' };
+      const why = await res.text().catch(function () { return ''; });
+      await logError(env, 'email.resend', res.status + ' ' + why.slice(0, 200));
+      return { sent: false, reason: 'send-failed' };
+    } catch (e) {
+      await logError(env, 'email.resend', (e && e.message) || e);
+      return { sent: false, reason: 'send-failed' };
+    }
   }
+
+  if (env.EMAIL && typeof env.EMAIL.send === 'function') {
+    try {
+      await env.EMAIL.send({
+        to: msg.to,
+        from: { email: senderFor(env), name: name },
+        subject: msg.subject,
+        text: msg.text,
+        html: html
+      });
+      return { sent: true, via: 'cloudflare' };
+    } catch (e) {
+      await logError(env, 'email.send', (e && e.message) || e);
+      return { sent: false, reason: 'send-failed' };
+    }
+  }
+
+  return { sent: false, reason: 'no-sender' };
 }
 
 /// The profile a wallet owns, made the first time it is seen. A wallet that has
@@ -1051,7 +1104,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'game-shop-ranked-tickets-2026-12-21';
+const BUILD = 'cleanup-safety-and-named-refunds-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3198,6 +3251,64 @@ async function awardWeeklySwapPrizes(env) {
 /// rule every other paid thing on a site follows (treasuryFor). A site that is
 /// not live resolves to no treasury, and no treasury means no fee is added at
 /// all, so the holder simply keeps the whole of their rent.
+/// Things that look like junk and are not.
+///
+/// A liquidity position on Orca, Raydium or Meteora is held as an NFT: one
+/// unit, no decimals, usually no price anywhere. To this scanner that is the
+/// exact shape of a spam airdrop - and burning it destroys the position and
+/// everything deposited in it, with no way back. The same goes for the receipt
+/// a vault or lending market hands you for a deposit.
+///
+/// So these are recognised by what their metadata says they are and taken off
+/// the table entirely: shown, named, never offered for burning. The test is
+/// deliberately broad, because the cost of wrongly keeping a worthless token
+/// is that it stays in the wallet, and the cost of wrongly burning a position
+/// is somebody's money.
+const KEEP_WORDS = [
+  'whirlpool', 'position', 'liquidity', 'concentrated',
+  'vault', 'receipt', 'deposit', 'staked', 'stake account',
+  'kamino', 'marginfi', 'solend', 'meteora', 'orca', 'raydium', 'drift', 'lifinity'
+];
+const KEEP_SYMBOLS = ['owp', 'rcl', 'lp', 'mlp', 'kt'];
+
+function looksLikePosition(meta) {
+  const name = String((meta && meta.name) || '').toLowerCase();
+  const symbol = String((meta && meta.symbol) || '').toLowerCase();
+  if (!name && !symbol) return null;
+  if (KEEP_SYMBOLS.indexOf(symbol) >= 0) return 'symbol';
+  // "…-LP" and "LP-…" are the usual shape of a pool token's symbol.
+  if (/(^|[^a-z])lp([^a-z]|$)/.test(symbol) || /(^|[^a-z])lp([^a-z]|$)/.test(name)) return 'lp';
+  for (const w of KEEP_WORDS) if (name.indexOf(w) >= 0 || symbol.indexOf(w) >= 0) return w;
+  return null;
+}
+
+/// Every mint priced, not just the first fifty, and an honest answer about
+/// whether the lookup worked at all.
+///
+/// Before this, a wallet holding more than fifty kinds of token had the rest
+/// reported as unpriced, which reads on the page as "worth nothing". A lookup
+/// that failed outright read the same way. Both are now told apart from a
+/// token that genuinely has no market.
+async function pricesForMints(env, mints) {
+  const out = {};
+  let ok = true;
+  for (let i = 0; i < mints.length; i += 50) {
+    const page = mints.slice(i, i + 50);
+    try {
+      const got = await jupPrices(env, page);
+      // jupPrices answers {} both for "nothing here has a price" and for a
+      // failed request. A page of mints that returns nothing at all is treated
+      // as a failure, because that is the reading that keeps money safe.
+      if (!got || (Object.keys(got).length === 0 && page.length > 0)) ok = false;
+      else Object.assign(out, got);
+    } catch (e) {
+      ok = false;
+      await logError(env, 'cleanup.prices', (e && e.message) || e);
+    }
+  }
+  return { prices: out, ok: ok };
+}
+
 async function scanWallet(env, wallet, siteSlug) {
   const rows = [];
   for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
@@ -3248,8 +3359,11 @@ async function scanWallet(env, wallet, siteSlug) {
   }
 
   let prices = {};
+  let pricesOk = true;
   if (mints.length) {
-    try { prices = await jupPrices(env, mints.slice(0, 50)); } catch (e) { /* unpriced is handled below */ }
+    const got = await pricesForMints(env, mints);
+    prices = got.prices;
+    pricesOk = got.ok;
   }
 
   let emptyRent = 0;
@@ -3258,6 +3372,9 @@ async function scanWallet(env, wallet, siteSlug) {
     const price = prices[r.mint] && Number(prices[r.mint].usdPrice);
     const usd = price ? r.amount * price : null;
     if (r.amountRaw === '0' && !r.frozen) emptyRent += r.rent;
+    // An empty account holds nothing, so there is nothing to destroy by
+    // closing it - the check only matters where something is still in there.
+    const keep = r.amountRaw === '0' ? null : looksLikePosition(meta);
     return {
       account: r.account,
       mint: r.mint,
@@ -3274,12 +3391,20 @@ async function scanWallet(env, wallet, siteSlug) {
       image: meta.image || null,
       collection: meta.collection || null,
       usd: usd === null ? null : Math.round(usd * 100) / 100,
-      priced: price ? true : false
+      priced: price ? true : false,
+      // Never offered for burning, whatever the page does with the rest.
+      keep: !!keep,
+      keepWhy: keep ? 'This looks like a liquidity position or a deposit receipt. Burning it would ' +
+        'destroy what is in it. Close or withdraw it where you opened it.' : null
     };
   });
 
   return {
     accounts: out,
+    // False means a price lookup failed, not that these tokens are worthless.
+    // The page refuses to burn anything while it is false, because the two
+    // look identical on screen and only one of them is safe.
+    pricesOk: pricesOk,
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
     feePct: CLEANUP_FEE_PCT,
@@ -4219,7 +4344,8 @@ async function refundUnhonourableLines(env, column, ref, signature) {
         'confirmed: that time had been taken or had passed.\nThe credit is back on the bundle, ' +
         'so it can be booked again. No money is owed.\nsignature ' + signature);
     }
-    return;
+    // Nothing is being refunded here: the credit went back on the bundle.
+    return [];
   }
 
   const bookings = await env.DB.prepare(
@@ -4227,7 +4353,20 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     'WHERE ' + column + " = ? AND status = 'expired' AND starts_at IS NOT NULL " +
     'AND NOT ' + STILL_FREE_BOOKING
   ).bind(signature, now, ref, now).run();
-  if (bookings.meta.changes) stuck.push(bookings.meta.changes + ' booking(s)');
+  // Which lines, not how many. A basket can hold several, and "2 booking(s)"
+  // tells neither the customer which of their slots fell through nor whoever
+  // has to send the money back which rows to look at.
+  const lines = [];
+  if (bookings.meta.changes) {
+    stuck.push(bookings.meta.changes + ' booking(s)');
+    const rows = await env.DB.prepare(
+      'SELECT ref, type_id, starts_at FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
+    ).bind(ref, now).all();
+    for (const r of (rows && rows.results) || []) {
+      const t = bookingType(r.type_id);
+      lines.push({ kind: 'booking', ref: r.ref, what: (t && t.name) || r.type_id || 'a booking', startsAt: r.starts_at || null });
+    }
+  }
 
   // Ad slots sit in a basket too, and have their own window.
   if (column === 'group_ref') {
@@ -4236,21 +4375,32 @@ async function refundUnhonourableLines(env, column, ref, signature) {
       "WHERE group_ref = ? AND status = 'expired' " +
       'AND NOT ' + STILL_FREE_BANNER
     ).bind(signature, now, ref, now).run();
-    if (banner.meta.changes) stuck.push(banner.meta.changes + ' ad slot(s)');
+    if (banner.meta.changes) {
+      stuck.push(banner.meta.changes + ' ad slot(s)');
+      const rows = await env.DB.prepare(
+        "SELECT ref, starts_at FROM banner_bookings WHERE group_ref = ? AND status = 'refund' AND paid_at = ?"
+      ).bind(ref, now).all();
+      for (const r of (rows && rows.results) || []) {
+        lines.push({ kind: 'banner', ref: r.ref, what: 'an ad slot', startsAt: r.starts_at || null });
+      }
+    }
   }
 
   if (stuck.length) {
     await alert(env, '💸 Refund needed — ' + ref + ' — ' + stuck.join(' and ') +
-      ' paid for but no longer available.\nPaid after the hold ended, and that time had been ' +
+      ' paid for but no longer available.\n' +
+      lines.map(function (l) { return '· ' + l.ref + ' — ' + l.what; }).join('\n') +
+      '\nPaid after the hold ended, and that time had been ' +
       'taken or had passed.\nsignature ' + signature);
   }
+  return lines;
 }
 
 async function markCartPaid(env, ref, signature) {
   const now = Date.now();
   // Before anything is marked paid: a line whose time has gone is refunded, so
   // the update below cannot hand out an hour somebody else already owns.
-  await refundUnhonourableLines(env, 'group_ref', ref, signature);
+  const refunded = await refundUnhonourableLines(env, 'group_ref', ref, signature);
   for (const table of ['bookings', 'banner_bookings']) {
     const stillFree = table === 'bookings' ? STILL_FREE_BOOKING : STILL_FREE_BANNER;
     // The same test again, not just in the refund pass above: a hold taken
@@ -4275,6 +4425,8 @@ async function markCartPaid(env, ref, signature) {
       if (it.kind !== 'banner' && row.starts_at) await calendarSync(env, 'booking', row.ref);
     }
   }
+  // Which lines could not be honoured, so the page can name them.
+  return refunded;
 }
 
 /// A paid bundle turns its held sessions into confirmed ones — they have
@@ -7893,8 +8045,13 @@ export default {
         const settled = await settlePayment(env, CHECKOUTS.cart, g, signature, payer);
         if (settled.status === 'unpaid') return json(request, env, { error: settled.error }, 402);
         if (settled.status === 'settling') return json(request, env, { pending: true }, 202);
-        if (settled.status === 'paid') await markCartPaid(env, ref, signature);
-        return json(request, env, { ok: true, items: await cartItems(env, ref) });
+        // A basket can part-succeed: most lines booked, one slot gone while the
+        // payment was in flight. Naming the lines that fell through is the
+        // difference between "a refund is owed" and knowing which of your own
+        // bookings to stop planning around.
+        let refunded = [];
+        if (settled.status === 'paid') refunded = (await markCartPaid(env, ref, signature)) || [];
+        return json(request, env, { ok: true, items: await cartItems(env, ref), refunded: refunded });
       }
 
       if (path === '/api/cart/watch' && request.method === 'GET') {

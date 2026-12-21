@@ -60,3 +60,13 @@ COINGECKO_DEMO_KEY=
 # answers buying: false and the page says buying is not open.
 SP3ND_API_KEY=
 SP3ND_API_SECRET=
+
+# Mail, over an ordinary HTTPS API so the domain does not have to move
+# nameservers. From resend.com: create an account, make a key, paste it here
+# with `npx wrangler secret put RESEND_API_KEY`. With nothing else done, mail
+# goes out from the provider's own test sender, which is enough to try the
+# whole flow. To send as solquicks.com, add the three records Resend shows you
+# at the registrar the domain already uses, then set EMAIL_FROM_VERIFIED to
+# "true" in wrangler.toml. Unset, sign-up says mail is not switched on yet
+# rather than losing somebody's code.
+RESEND_API_KEY=

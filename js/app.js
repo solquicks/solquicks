@@ -3192,9 +3192,13 @@ function resetCleanup() {
 function clEmptyAccounts() {
   return clScan.accounts.filter(function (a) { return a.empty && !a.frozen; });
 }
+// Everything that may be selected and burned. `keep` marks a liquidity
+// position or a deposit receipt, which the Worker recognises: burning one
+// destroys what is in it, so it never reaches this list and the burn loop
+// reads the same list.
 function clHeldAccounts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
+    return !a.empty && !a.frozen && !a.keep && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -3329,11 +3333,16 @@ function renderCleanup() {
 function clRow(a) {
   const label = a.name || a.symbol || (a.mint.slice(0, 6) + '…' + a.mint.slice(-4));
   const tags = [];
-  if (a.nft) tags.push('<span class="cl-tag-nft">Collectible</span>');
-  if (!a.priced) tags.push('<span class="cl-tag-unpriced">No price found — that does not mean worthless</span>');
-  const checked = clSelected[a.account] ? ' checked' : '';
-  return '<label class="cl-row' + (clSelected[a.account] ? ' on' : '') + '" data-acct="' + a.account + '">' +
-    '<input type="checkbox"' + checked + ' onchange="toggleBurn(this,\'' + a.account + '\')">' +
+  if (a.keep) {
+    tags.push('<span class="cl-tag-keep">Not burnable</span>');
+    tags.push('<span class="cl-keep-why">' + escapeHtml(a.keepWhy || '') + '</span>');
+  } else {
+    if (a.nft) tags.push('<span class="cl-tag-nft">Collectible</span>');
+    if (!a.priced) tags.push('<span class="cl-tag-unpriced">No price found — that does not mean worthless</span>');
+  }
+  const checked = !a.keep && clSelected[a.account] ? ' checked' : '';
+  return '<label class="cl-row' + (clSelected[a.account] ? ' on' : '') + (a.keep ? ' cl-kept' : '') + '" data-acct="' + a.account + '">' +
+    '<input type="checkbox"' + checked + (a.keep ? ' disabled' : '') + ' onchange="toggleBurn(this,\'' + a.account + '\')">' +
     (a.image ? '<img src="' + escapeHtml(a.image) + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img alt="">') +
     '<span class="cl-body"><span class="cl-name">' + escapeHtml(label) + '</span>' +
     '<span class="cl-sub">' + a.amount.toLocaleString(undefined, { maximumFractionDigits: 6 }) +
@@ -3422,11 +3431,22 @@ function paintBurnConfirm() {
   }
   document.getElementById('cl-confirm-note').innerHTML = note;
 
+  // A failed price lookup and a genuinely worthless token look the same on
+  // this page, so burning waits rather than going ahead on a dash that only
+  // means "we could not ask".
+  const blind = clScan.pricesOk === false;
+  if (blind) {
+    document.getElementById('cl-confirm-note').innerHTML =
+      'Prices could not be loaded just now, so we cannot tell you what any of this is worth. ' +
+      'Burning is off until they are back — a missing price is not the same as no value.';
+  }
+
   const input = document.getElementById('cl-confirm-input');
   const btn = document.getElementById('cl-burn-btn');
-  btn.disabled = input.value.trim().toUpperCase() !== 'BURN';
+  input.disabled = blind;
+  btn.disabled = blind || input.value.trim().toUpperCase() !== 'BURN';
   input.oninput = function () {
-    btn.disabled = input.value.trim().toUpperCase() !== 'BURN';
+    btn.disabled = blind || input.value.trim().toUpperCase() !== 'BURN';
   };
 }
 
@@ -6889,7 +6909,7 @@ function showBundleDone(d, sig) {
     '<p class="bk-sub">' + (d.bookLater
       ? d.qty + ' credits are yours. Book them whenever suits — keep the reference below, it is ' +
         'the only thing you need.'
-      : 'All ' + d.qty + ' sessions are paid for and in the diary. I\'ll be in touch to confirm the details.') +
+      : d.qty + ' sessions are paid for. I\'ll confirm each one — your bundle page shows where each stands.') +
     '</p>' +
     '<div class="bk-ref">' + escapeHtml(d.ref) + '</div>' +
     '<p class="bk-hint">Keep that reference.' +
@@ -6919,6 +6939,34 @@ async function findBundle(ref) {
   }
 }
 
+function bundleSessionLists(sessions) {
+  const all = sessions || [];
+  if (!all.length) return '';
+  const gone = ['returned', 'refund', 'expired'];
+  const booked = all.filter(function (b) { return gone.indexOf(b.status) === -1; });
+  const back = all.filter(function (b) { return gone.indexOf(b.status) >= 0; });
+  const list = function (rows) {
+    return '<ul class="bk-sessions">' + rows.map(function (b) {
+      return '<li><b>' + escapeHtml(b.ref) + '</b>' +
+        (b.startsAt
+          ? escapeHtml(new Date(b.startsAt).toLocaleString(undefined,
+              { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))
+          : 'no time needed') +
+        '<em>' + escapeHtml(b.status) + '</em></li>';
+    }).join('') + '</ul>';
+  };
+  let out = '';
+  if (booked.length) out += '<div class="bk-step">Booked</div>' + list(booked);
+  if (back.length) {
+    out += '<div class="bk-step">Back on your bundle</div>' +
+      '<p class="bk-hint" id="bk-returned-why">' +
+      (back.length === 1 ? 'This one' : 'These') + ' could not be confirmed — that time had gone. ' +
+      (back.length === 1 ? 'Its credit is' : 'Their credits are') +
+      ' back on the bundle to book again. No money is owed.</p>' + list(back);
+  }
+  return out;
+}
+
 function showBundle(d) {
   const flow = document.getElementById('bk-flow');
   const c = d.bundle.credits || { qty: d.bundle.qty, used: 0, left: 0 };
@@ -6944,16 +6992,10 @@ function showBundle(d) {
       : '<p class="bk-msg bad">This bundle is ' + escapeHtml(d.bundle.status) +
         ' — it has not been paid for, so there are no credits on it yet.</p>') +
     '<div class="bk-credits">' + pips.join('') + '</div>' +
-    (d.sessions && d.sessions.length
-      ? '<div class="bk-step">Booked</div><ul class="bk-sessions">' + d.sessions.map(function (b) {
-          return '<li><b>' + escapeHtml(b.ref) + '</b>' +
-            (b.startsAt
-              ? escapeHtml(new Date(b.startsAt).toLocaleString(undefined,
-                  { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))
-              : 'no time needed') +
-            '<em>' + escapeHtml(b.status) + '</em></li>';
-        }).join('') + '</ul>'
-      : '') +
+    // A returned session could not be honoured and its credit went back on the
+    // bundle. Listing it under "Booked" told people an hour was theirs when it
+    // was not.
+    bundleSessionLists(d.sessions) +
     (paid && c.left > 0 && !c.expired
       ? (d.mode === 'slot'
           ? '<button class="bk-go" onclick="redeemPick(\'' + escapeHtml(d.bundle.ref) + '\')">Book a session</button>'

@@ -318,6 +318,47 @@ try {
     eq('posting an item signed out is refused', (await call(env, 'POST', '/api/wishlist', { body: Object.assign({ url: AMZN }, HERE) })).status, 401);
     eq('and the list itself is public', (await call(env, 'GET', '/api/wishlist')).status, 200);
   }
+section('mail goes out over an ordinary API, with no nameserver move');
+{
+  // Cloudflare Email needs the domain on Cloudflare's nameservers, which is
+  // not happening. The first route is an HTTPS API instead, so a key is the
+  // whole setup.
+  const sent = [];
+  const env = blankEnv({ RESEND_API_KEY: 'key-test', EMAIL_FROM: 'hello@solquicks.com' });
+  chain.web = async (u, init) => {
+    if (u.hostname !== 'api.resend.com') return undefined;
+    sent.push({ auth: (init.headers || {}).Authorization, body: JSON.parse(init.body) });
+    return { id: 'mail_1' };
+  };
+  const r = await call(env, 'POST', '/api/profile/email/start', { body: { email: 'new@example.com' } });
+  eq('a code can be asked for', r.status, 200);
+  eq('one message went out', sent.length, 1);
+  ok('authorised with the key', (sent[0].auth || '').startsWith('Bearer '), String(sent[0].auth));
+  eq('to the person who asked', sent[0].body.to[0], 'new@example.com');
+  ok('from our own address, once the domain is verified', sent[0].body.from.includes('hello@solquicks.com'), sent[0].body.from);
+  ok('carrying a code', /\d{6}/.test(sent[0].body.text), sent[0].body.text.slice(0, 80));
+  ok('and a plain-text part, not only html', !!sent[0].body.text && !!sent[0].body.html, 'missing a part');
+
+  // Before the domain is verified the provider rejects our own address, so
+  // mail goes from its test sender rather than failing where nobody can act.
+  const env2 = blankEnv({ RESEND_API_KEY: 'key-test', EMAIL_FROM: 'hello@solquicks.com', EMAIL_FROM_VERIFIED: 'false' });
+  sent.length = 0;
+  await call(env2, 'POST', '/api/profile/email/start', { body: { email: 'new@example.com' } });
+  ok('it falls back to the provider\'s sender', sent[0].body.from.includes('resend.dev'), sent[0].body.from);
+
+  // A provider that rejects the call must not look like a code that was sent.
+  const env3 = blankEnv({ RESEND_API_KEY: 'key-test' });
+  chain.web = async (u) => (u.hostname === 'api.resend.com' ? new Response('nope', { status: 422 }) : undefined);
+  const bad = await call(env3, 'POST', '/api/profile/email/start', { body: { email: 'new@example.com' } });
+  ok('a refused send is reported, not swallowed', bad.status >= 400, bad.status + ' ' + JSON.stringify(bad.body));
+
+  // And with no key at all, the old honest answer.
+  const env4 = blankEnv();
+  const off = await call(env4, 'POST', '/api/profile/email/start', { body: { email: 'new@example.com' } });
+  eq('with no mail set up it says so rather than losing the code', off.status, 503);
+  chain.web = null;
+}
+
   // ── buying ────────────────────────────────────────────────────────────────
 
   // SP3ND, stood in for. Every call it would make is recorded so a test can
