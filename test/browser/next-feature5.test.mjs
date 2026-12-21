@@ -92,12 +92,26 @@ try {
     const { b } = await compare(env, 'games', '/#games', {}, async (page) => {
       await page.waitForSelector('#panel-games.active');
       return {
-        text: await text(page, '#panel-games'),
+        // Only the explicitly added game card is excluded from the legacy
+        // parity assertion. Everything else, including Moon Rangers and
+        // its Fox Points copy, must still match the original Games tab.
+        text: await page.$eval('#panel-games', (panel) => {
+          const normalized = (s) => s.replace(/\s+/g, ' ').trim();
+          const full = normalized(panel.innerText);
+          const added = panel.querySelector('a[href="/games/going-postal/"]');
+          return added ? normalized(full.replace(normalized(added.innerText), '')) : full;
+        }),
         href: await page.$eval('#panel-games a', (e) => e.getAttribute('href')),
         box: await page.$eval('#panel-games a', (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)].join('x'); }),
         bg: await page.$eval('#panel-games a', (e) => getComputedStyle(e).backgroundImage),
       };
     });
+    const cards = await b.page.$$eval('#panel-games a', (els) =>
+      els.map(e => ({ href:e.getAttribute('href'), text:e.innerText.replace(/\s+/g,' ').trim() })));
+    eq('Moon Rangers remains the first card', cards[0]?.href, '/games/moon-rangers/');
+    eq('Going Postal is the separate second card', cards[1]?.href, '/games/going-postal/');
+    ok('Going Postal has its own name and play action', /^Going Postal\b/.test(cards[1]?.text ?? '') && /Play Now/.test(cards[1]?.text ?? ''));
+    ok('Moon Rangers still shows Fox Points', /\+25 FP \/ match/.test(cards[0]?.text ?? ''));
     await b.close();
   }
 } finally {
