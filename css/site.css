@@ -1336,6 +1336,64 @@
       padding: 10px 12px; color: var(--ink-soft); box-shadow: var(--pop);
     }
     .df-side.on { background: var(--orange); color: #fff; }
+    /* The community wishlist. The community's list is the page; the site's own
+       is a smaller tab beside it, because this screen is for other people. */
+    .wl-lead { color: var(--ink-soft); margin: 0 0 14px; }
+    .wl-sides { display: flex; gap: 8px; margin-bottom: 14px; align-items: stretch; }
+    .wl-side {
+      flex: 1; cursor: pointer; font: inherit; font-weight: 800; font-size: 0.9rem;
+      background: var(--card); border: var(--line); border-radius: 999px;
+      padding: 10px 12px; color: var(--ink-soft); box-shadow: var(--pop);
+    }
+    .wl-side.on { background: var(--orange); color: #fff; }
+    .wl-side-small { flex: 0 0 auto; padding-left: 20px; padding-right: 20px; }
+    .wl-join, .wl-add { background: var(--card); border: var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+    .wl-or { color: var(--ink-soft); font-size: 0.9rem; margin: 10px 0; }
+    .wl-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .wl-row input, .wl-row select, .wl-add > input {
+      flex: 1; min-width: 140px; font: inherit; padding: 10px 12px;
+      border: var(--line); border-radius: 10px; background: var(--bg); color: var(--ink);
+    }
+    .wl-add > input { width: 100%; margin-bottom: 8px; }
+    .wl-row button, .wl-connect {
+      font: inherit; font-weight: 800; cursor: pointer; padding: 10px 16px;
+      border: var(--line); border-radius: 999px; background: var(--orange); color: #fff;
+      box-shadow: var(--pop);
+    }
+    .wl-row button:disabled { opacity: 0.5; cursor: default; }
+    .wl-plain { background: none; border: 0; color: var(--ink-soft); font: inherit; text-decoration: underline; cursor: pointer; padding: 0 6px; }
+    .wl-whoami { font-size: 0.9rem; color: var(--ink-soft); margin-bottom: 10px; }
+    .wl-allow { color: var(--ink-soft); }
+    .wl-full, .wl-why { color: var(--ink-soft); font-size: 0.85rem; margin: 10px 0 0; }
+    .wl-msg { color: var(--orange); font-weight: 700; margin: 10px 0; }
+    .wl-list { list-style: none; padding: 0; margin: 0; }
+    .wl-item {
+      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+      padding: 12px 0; border-bottom: var(--line);
+    }
+    .wl-item a { font-weight: 800; }
+    .wl-meta { color: var(--ink-soft); font-size: 0.85rem; }
+    .wl-soon { color: var(--ink-soft); font-size: 0.8rem; font-style: italic; margin-left: auto; }
+    .wl-buy {
+      margin-left: auto; font: inherit; font-weight: 800; cursor: pointer; padding: 8px 14px;
+      border: var(--line); border-radius: 999px; background: var(--orange); color: #fff;
+    }
+    .wl-empty { color: var(--ink-soft); padding: 14px 0; }
+    .wl-ask, .wl-orders { background: var(--card); border: var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+    .wl-ask h3, .wl-orders h3 { margin: 0 0 8px; }
+    .wl-ask input { width: 100%; font: inherit; padding: 10px 12px; margin-bottom: 8px;
+      border: var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); }
+    .wl-ask button {
+      font: inherit; font-weight: 800; cursor: pointer; padding: 10px 16px;
+      border: var(--line); border-radius: 999px; background: var(--orange); color: #fff; box-shadow: var(--pop);
+    }
+    .wl-ask button:disabled { opacity: 0.5; cursor: default; }
+    .wl-orders ul { list-style: none; padding: 0; margin: 0; }
+    .wl-order { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 0; }
+    .wl-order-what { font-weight: 800; }
+    .wl-buy:disabled { opacity: 0.5; cursor: default; }
+    .wl-done { color: var(--ink-soft); background: var(--card); border: var(--line);
+      border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; }
     /* The two halves of Wallet Manager. It sits above whichever half is open,
        so that half's own heading still says which one you are looking at. */
     .wm-switch { margin-bottom: 16px; }

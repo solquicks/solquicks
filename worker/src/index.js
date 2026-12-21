@@ -134,6 +134,275 @@ async function getSession(request, env) {
   return row.wallet;
 }
 
+/// --- Profiles -------------------------------------------------------------
+/// A profile is who somebody is in this community. It may carry a wallet, an
+/// email, or both. Not everybody has a Solana wallet and nobody should have to
+/// make one just to join in, so email is a first-class way in - for a creator's
+/// storefront as much as for this one. Giving an email is encouraged, never
+/// required: a member may stay anonymous and simply not use the parts that need
+/// to reach them.
+
+function newId(prefix) {
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  return prefix + '_' + [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/// Codes are stored hashed, so somebody who can read the table still cannot
+/// sign in as anyone.
+async function hashCode(code) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code)));
+  return [...bytes].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/// Trimmed and lowercased, because an inbox does not care about case and the
+/// same person signing up twice in different case is still one person. The
+/// shape check is deliberately loose - the only real proof an address works is
+/// that the code arrives at it.
+function cleanEmail(value) {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  if (email.length < 6 || email.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(email)) return null;
+  return email;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+/// Six digits: short enough to read out of an email and type. Short codes are
+/// made safe by capping the tries, not by length.
+function newCode() {
+  const b = crypto.getRandomValues(new Uint32Array(1));
+  return String(100000 + (b[0] % 900000));
+}
+const MAX_CODE_TRIES = 5;
+const CODE_TTL_MS = 15 * 60 * 1000;
+const PROFILE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/// How many codes one address may be sent in an hour, so this cannot be used to
+/// post mail to somebody who never asked for it.
+const MAX_CODES_PER_HOUR = 5;
+
+/// All sending goes through here, so the rest of the code never knows which
+/// service carries the mail. Cloudflare's own Email Sending needs the domain's
+/// DNS to be on Cloudflare; until that is so there is no binding, and this says
+/// nothing was sent rather than pretending a message went out. Tests pass a
+/// stand-in binding and read what would have been sent.
+async function sendEmail(env, msg) {
+  if (!env.EMAIL || typeof env.EMAIL.send !== 'function') return { sent: false, reason: 'no-sender' };
+  try {
+    await env.EMAIL.send({
+      to: msg.to,
+      from: { email: env.EMAIL_FROM || 'hello@solquicks.com', name: msg.fromName || 'solquicks' },
+      subject: msg.subject,
+      text: msg.text,
+      html: '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>'
+    });
+    return { sent: true };
+  } catch (e) {
+    await logError(env, 'email.send', (e && e.message) || e);
+    return { sent: false, reason: 'send-failed' };
+  }
+}
+
+/// The profile a wallet owns, made the first time it is seen. A wallet that has
+/// signed in has already proved itself, so there is nothing to verify.
+async function profileForWallet(env, wallet, siteSlug) {
+  const found = await env.DB.prepare('SELECT * FROM profiles WHERE wallet = ?').bind(wallet).first();
+  if (found) return found;
+  const now = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO profiles (id, wallet, site_slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(wallet) WHERE wallet IS NOT NULL DO NOTHING'
+  ).bind(newId('p'), wallet, siteSlug || null, now, now).run();
+  return env.DB.prepare('SELECT * FROM profiles WHERE wallet = ?').bind(wallet).first();
+}
+
+/// Who is asking: a wallet session, or an email one. The wallet is tried first,
+/// because a member holding both should get the identity that can do more.
+/// Money paths deliberately keep asking getSession() instead of this, so an
+/// email login - which proves an inbox, not a key - can never reach them.
+async function getProfile(request, env, siteSlug) {
+  const wallet = await getSession(request, env);
+  if (wallet) return profileForWallet(env, wallet, siteSlug);
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  if (!token) return null;
+  const row = await env.DB.prepare(
+    'SELECT p.* FROM profile_sessions s JOIN profiles p ON p.id = s.profile_id ' +
+    'WHERE s.token = ? AND s.expires > ?'
+  ).bind(token, Date.now()).first();
+  return row || null;
+}
+
+/// What the page is allowed to know about somebody else. A profile row carries
+/// an email, which is nobody else's business.
+function publicProfile(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    handle: row.handle || null,
+    display: row.display || row.handle || null,
+    bio: row.bio || null,
+    wallet: row.wallet || null,
+    ranger: null
+  };
+}
+
+/// One item each, three for a Moon Ranger holder. Counted against the profile -
+/// the person - so signing in with a second wallet does not buy a second
+/// allowance. A holder check needs a wallet, so a member with only an email is
+/// on the base allowance by definition.
+const WISHLIST_LIMIT = { base: 1, ranger: 3 };
+async function wishlistAllowance(env, profile) {
+  if (!profile || !profile.wallet) return WISHLIST_LIMIT.base;
+  try {
+    if (await isRangerHolder(env, profile.wallet)) return WISHLIST_LIMIT.ranger;
+  } catch (e) {
+    await logError(env, 'wishlist.allowance', (e && e.message) || e);
+  }
+  return WISHLIST_LIMIT.base;
+}
+
+/// How many community items a profile already has up on one storefront. Scoped
+/// to the site, because each community keeps its own list: being on a
+/// creator's wishlist should not use up the slot on somebody else's. Owner
+/// items are left out - a storefront's owner has no limit on their own list,
+/// so counting those would quietly spend their allowance elsewhere.
+async function wishlistUsed(env, profileId, siteSlug) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM wishlist_items WHERE profile_id = ? AND status = 'open' " +
+    "AND kind = 'community' AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?)"
+  ).bind(profileId, siteSlug || null, siteSlug || null).first();
+  return (row && row.n) || 0;
+}
+
+/// --- SP3ND ----------------------------------------------------------------
+/// The checkout that can actually buy from Amazon and eBay. We hand it a
+/// product link and a delivery address; it buys the thing and ships it.
+///
+/// Two of its rules shape everything below. SP3ND owns the price - "values you
+/// send are never payment authority" - so every figure a buyer is shown comes
+/// from SP3ND's own reply, never from the page and never from our own sums.
+/// And `payment_ready` is the only gate: a status, a role or a total does not
+/// authorise payment by itself.
+const SP3ND_BASE = 'https://us-central1-sp3nddotshop-prod.cloudfunctions.net';
+
+/// SP3ND wants both of its headers and rejects a call carrying only one, so a
+/// worker that has been given half of what it needs reports "not connected"
+/// rather than failing in the middle of somebody's purchase.
+function sp3ndReady(env) {
+  return !!(env.SP3ND_API_KEY && env.SP3ND_API_SECRET);
+}
+
+async function sp3nd(env, fn, opts = {}) {
+  if (!sp3ndReady(env)) return { ok: false, notConfigured: true, error: 'sp3nd is not connected yet' };
+  const target = new URL(SP3ND_BASE + '/' + fn);
+  if (opts.query) {
+    for (const k of Object.keys(opts.query)) {
+      if (opts.query[k] !== undefined && opts.query[k] !== null) target.searchParams.set(k, opts.query[k]);
+    }
+  }
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-API-Key': env.SP3ND_API_KEY,
+    'X-API-Secret': env.SP3ND_API_SECRET
+  };
+  // One checkout attempt, one key: the same key with the same request returns
+  // the original order instead of making a second one.
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
+  let res, data;
+  try {
+    res = await fetch(target.toString(), {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+    data = await res.json().catch(function () { return null; });
+  } catch (e) {
+    await logError(env, 'sp3nd.' + fn, (e && e.message) || e);
+    return { ok: false, error: 'sp3nd could not be reached' };
+  }
+  if (!res.ok) {
+    await logError(env, 'sp3nd.' + fn, res.status + ' ' + JSON.stringify(data || '').slice(0, 300));
+    return {
+      ok: false,
+      status: res.status,
+      code: (data && (data.code || data.error_code)) || null,
+      error: (data && (data.error || data.message)) || ('sp3nd returned ' + res.status),
+      data: data
+    };
+  }
+  return { ok: true, data: data || {} };
+}
+
+/// USDC has six decimals and a cent is two, so money is carried as an integer
+/// number of cents and only widened at the last moment. SP3ND's own guidance
+/// is not to multiply a JavaScript number by 1e6, so nothing here does: the
+/// decimal string is split on the point and padded.
+function centsFrom(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) value = value.toFixed(2);
+  if (typeof value !== 'string') return null;
+  const m = value.trim().match(/^(\d{1,12})(?:\.(\d{1,6}))?$/);
+  if (!m) return null;
+  const frac = (m[2] || '').padEnd(2, '0').slice(0, 2);
+  const cents = Number(m[1]) * 100 + Number(frac);
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+/// Cents to USDC's smallest unit, as a decimal string so no float is involved.
+function usdcBaseUnits(cents) {
+  return String(cents) + '0000';
+}
+
+/// This site's cut of a wishlist purchase. One percent, the same figure the
+/// rest of the site charges, rounded down so the fee can never exceed it.
+const WISHLIST_FEE_BPS = 100;
+function wishlistFeeCents(totalCents) {
+  return Math.floor((totalCents * WISHLIST_FEE_BPS) / 10000);
+}
+
+/// The storefronts SP3ND can actually buy from. A link anywhere else is refused
+/// at the point it is posted rather than failing later, when somebody has
+/// already tried to buy it. Share links are included because SP3ND expands and
+/// re-checks them itself.
+const WISHLIST_HOSTS = new RegExp('^(www\\.)?(' + [
+  'amazon\\.(com|co\\.uk|de|fr|it|es|ca|com\\.au|co\\.jp|in|nl|se|pl|com\\.br|com\\.mx|ae|sa|sg|com\\.tr|eg|cl|com\\.be)',
+  'a\\.co', 'amzn\\.to', 'amzn\\.eu', 'amzn\\.asia',
+  'ebay\\.(com|co\\.uk|de|fr|it|es|ie|nl|be|ch|pl|at|com\\.au|com\\.hk|com\\.my|ph|com\\.sg|in|cn|com\\.tw|vn|co\\.th)',
+  'ebay\\.io'
+].join('|') + ')$');
+
+/// A product link, or null with the reason it is not one.
+function cleanItemUrl(value) {
+  if (typeof value !== 'string' || value.length > 2000) return null;
+  let u;
+  try {
+    u = new URL(value.trim());
+  } catch (e) {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  if (!WISHLIST_HOSTS.test(u.hostname.toLowerCase())) return null;
+  // Tracking parameters are somebody's affiliate tag or session, not part of
+  // the product, and they are a quiet way to carry an identifier around.
+  u.hash = '';
+  u.search = '';
+  return u.toString();
+}
+
+/// Two letters, as SP3ND wants them for pricing and deliverability. A postal
+/// code is not a home, which is the whole reason only this much is kept.
+function cleanPostal(country, postal) {
+  const c = typeof country === 'string' ? country.trim().toUpperCase() : '';
+  const p = typeof postal === 'string' ? postal.trim().toUpperCase() : '';
+  if (!/^[A-Z]{2}$/.test(c)) return null;
+  if (!/^[A-Z0-9][A-Z0-9 -]{1,11}$/.test(p)) return null;
+  return { country: c, postal: p };
+}
+
 /// A paid-for thing that holds a slot, a run or credits now needs a signed-in
 /// wallet (security fix 2026-10-29). Before, anyone could hold every free hour
 /// and the whole ad calendar without one, and a booking with no owner could be
@@ -333,6 +602,7 @@ const MONEY_ROUTES = new Set([
   '/api/booking/hold', '/api/bundle/hold', '/api/banner/hold',
   '/api/cart/checkout', '/api/points/buy', '/api/launch/create',
   '/api/onramp/moonpay', '/api/stake', '/api/cleanup/scan',
+  '/api/wishlist/claim', '/api/wishlist/pay',
   '/api/reflect/deposit', '/api/reflect/withdraw'
 ]);
 const PAUSED_MESSAGE = 'Payments and swaps are paused for a safety check. Nothing in your wallet is affected. Please try again later.';
@@ -537,6 +807,18 @@ const RATE_RULES = [
   { match: ['/api/swap/history'], name: 'swaphistory', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/swap/leaderboard'], name: 'swapboard', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/cleanup/scan'], name: 'cleanscan', by: 'ip', limit: 20, windowMs: 60000 },
+  // Signing up by email. Sending mail costs money and lands in somebody's
+  // inbox, so the per-address cap in MAX_CODES_PER_HOUR matters more than this
+  // one - but this stops a single caller working through a list of addresses.
+  { match: ['/api/profile/email/start'], name: 'emailstart', by: 'ip', limit: 10, windowMs: 600000 },
+  { match: ['/api/profile/email/verify'], name: 'emailverify', by: 'ip', limit: 20, windowMs: 600000 },
+  { match: ['/api/wishlist'], name: 'wishlist', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/wishlist/claim'], name: 'wishclaim', by: 'wallet', limit: 10, windowMs: 60000 },
+  // The address form is reached from a link in an email, so it is capped by
+  // IP: a guessed claim id should not be worth grinding at.
+  { match: ['/api/wishlist/address'], name: 'wishaddr', by: 'ip', limit: 15, windowMs: 600000 },
+  { match: ['/api/wishlist/pay'], name: 'wishpay', by: 'wallet', limit: 20, windowMs: 60000 },
+  { match: ['/api/wishlist/paid'], name: 'wishpaid', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/cleanup/award'], name: 'cleanaward', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/swap/award'], name: 'swapaward', by: 'wallet', limit: 30, windowMs: 60000 },
   { match: ['/api/invite'], name: 'inviteread', by: 'wallet', limit: 60, windowMs: 60000 },
@@ -769,7 +1051,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'cleanup-fee-follows-the-storefront-2026-12-19';
+const BUILD = 'wishlist-buying-through-sp3nd-2026-12-20';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3033,6 +3315,13 @@ function siteOf(url, body) {
   const raw = (body && body.site) || url.searchParams.get('site') || '';
   const slug = String(raw).trim().toLowerCase();
   return /^[a-z0-9-]{3,32}$/.test(slug) ? slug : null;
+}
+
+/// Where a storefront lives, for a link in an email. Built from the slug and
+/// never from the request's Origin header, which the caller controls: a link
+/// we put in somebody's inbox must point at our own site.
+function siteOrigin(siteSlug) {
+  return siteSlug ? 'https://' + siteSlug + '.solquicks.com' : 'https://solquicks.com';
 }
 
 async function treasuryFor(env, siteSlug) {
@@ -5797,6 +6086,648 @@ export default {
       // limit. Running out of credits would break holder analytics and the
       // Ranger grid for everyone, so the ceiling fails closed with a clear
       // message rather than quietly draining.
+      // --- Profiles and the community wishlist ----------------------------
+
+      // Step one of signing up with an email: a code is sent to it. The reply
+      // never says whether the address is already a member, so this cannot be
+      // used to find out who has signed up.
+      if (path === '/api/profile/email/start' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const email = cleanEmail(body && body.email);
+        if (!email) return json(request, env, { error: "That does not look like an email address." }, 400);
+
+        const since = Date.now() - 3600000;
+        const recent = await env.DB.prepare(
+          'SELECT COUNT(*) AS n FROM email_codes WHERE email = ? AND created_at > ?'
+        ).bind(email, since).first();
+        if (recent && recent.n >= MAX_CODES_PER_HOUR) {
+          return json(request, env, {
+            error: 'That address has been sent several codes already. Try again in an hour.'
+          }, 429);
+        }
+
+        const code = newCode();
+        const now = Date.now();
+        await env.DB.prepare(
+          'INSERT INTO email_codes (id, email, code_hash, expires, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).bind(newId('c'), email, await hashCode(code), now + CODE_TTL_MS, now).run();
+
+        const out = await sendEmail(env, {
+          to: email,
+          subject: 'Your solquicks code: ' + code,
+          text: 'Your code is ' + code + '\n\nIt works for the next 15 minutes.\n\n' +
+            'If you did not ask to join solquicks, you can ignore this - nothing has been created.'
+        });
+        // A code that cannot be delivered is worse than no code: the member
+        // would wait for mail that is never coming. Said plainly, so this reads
+        // as "not switched on yet" rather than "something went wrong".
+        if (!out.sent) {
+          return json(request, env, {
+            error: out.reason === 'no-sender'
+              ? 'Signing up by email is not switched on yet. Connect a wallet for now.'
+              : 'That code could not be sent. Try again in a moment.',
+            emailDown: true
+          }, 503);
+        }
+        return json(request, env, { sent: true, email: email });
+      }
+
+      // Step two: the code proves the address. If a wallet is signed in, the
+      // address joins that profile instead of making a second one - the same
+      // person should not end up as two members with two allowances.
+      if (path === '/api/profile/email/verify' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const email = cleanEmail(body && body.email);
+        const code = typeof (body && body.code) === 'string' ? body.code.trim() : '';
+        if (!email || !/^[0-9]{6}$/.test(code)) {
+          return json(request, env, { error: 'Enter the six-digit code from the email.' }, 400);
+        }
+        const row = await env.DB.prepare(
+          'SELECT * FROM email_codes WHERE email = ? AND used = 0 AND expires > ? ' +
+          'ORDER BY created_at DESC LIMIT 1'
+        ).bind(email, Date.now()).first();
+        if (!row) return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
+        if (row.tries >= MAX_CODE_TRIES) {
+          return json(request, env, { error: 'Too many tries on that code. Ask for a new one.' }, 429);
+        }
+        if (row.code_hash !== await hashCode(code)) {
+          await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ?').bind(row.id).run();
+          return json(request, env, { error: 'That code is not right.' }, 400);
+        }
+        // Spent whatever happens next, so one code can never be replayed.
+        await env.DB.prepare('UPDATE email_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+
+        const now = Date.now();
+        const site = siteOf(url, body);
+        const signedIn = await getSession(request, env);
+        let profile = null;
+
+        if (signedIn) {
+          profile = await profileForWallet(env, signedIn, site);
+          const taken = await env.DB.prepare(
+            'SELECT id FROM profiles WHERE email = ? AND id != ?'
+          ).bind(email, profile.id).first();
+          if (taken) {
+            return json(request, env, {
+              error: 'That address already belongs to another profile here.'
+            }, 409);
+          }
+          await env.DB.prepare(
+            'UPDATE profiles SET email = ?, email_ok = 1, updated_at = ? WHERE id = ?'
+          ).bind(email, now, profile.id).run();
+        } else {
+          profile = await env.DB.prepare('SELECT * FROM profiles WHERE email = ?').bind(email).first();
+          if (!profile) {
+            const id = newId('p');
+            await env.DB.prepare(
+              'INSERT INTO profiles (id, email, email_ok, site_slug, created_at, updated_at) ' +
+              'VALUES (?, ?, 1, ?, ?, ?) ON CONFLICT(email) WHERE email IS NOT NULL DO NOTHING'
+            ).bind(id, email, site || null, now, now).run();
+            profile = await env.DB.prepare('SELECT * FROM profiles WHERE email = ?').bind(email).first();
+          } else if (!profile.email_ok) {
+            await env.DB.prepare(
+              'UPDATE profiles SET email_ok = 1, updated_at = ? WHERE id = ?'
+            ).bind(now, profile.id).run();
+          }
+        }
+        if (!profile) return json(request, env, { error: 'Could not make that profile.' }, 500);
+
+        // An email session, never a wallet one. It proves an inbox, so it can
+        // read and change a profile and keep a wishlist, and it can do nothing
+        // that moves money.
+        const token = randomToken();
+        await env.DB.prepare(
+          'INSERT INTO profile_sessions (token, profile_id, expires) VALUES (?, ?, ?)'
+        ).bind(token, profile.id, now + PROFILE_SESSION_TTL_MS).run();
+        return json(request, env, {
+          token: token,
+          expires: now + PROFILE_SESSION_TTL_MS,
+          profile: Object.assign(publicProfile(profile), { email: profile.email, emailOk: true })
+        });
+      }
+
+      // The profile of whoever is asking, with their own email on it. Nobody
+      // else's email is ever in a reply.
+      if (path === '/api/profile' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { profile: null });
+        const used = await wishlistUsed(env, profile.id, site);
+        return json(request, env, {
+          profile: Object.assign(publicProfile(profile), {
+            email: profile.email || null,
+            emailOk: !!profile.email_ok
+          }),
+          wishlist: {
+            used: used,
+            allowed: await wishlistAllowance(env, profile)
+          }
+        });
+      }
+
+      if (path === '/api/profile' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+
+        const fields = [];
+        const values = [];
+        if (typeof body.handle === 'string') {
+          const handle = body.handle.trim().toLowerCase();
+          if (!/^[a-z0-9_]{3,20}$/.test(handle)) {
+            return json(request, env, {
+              error: 'A handle is 3 to 20 characters: letters, numbers and underscores.'
+            }, 400);
+          }
+          const taken = await env.DB.prepare(
+            'SELECT id FROM profiles WHERE handle = ? AND id != ?'
+          ).bind(handle, profile.id).first();
+          if (taken) return json(request, env, { error: 'That handle is taken.' }, 409);
+          fields.push('handle = ?');
+          values.push(handle);
+        }
+        if (typeof body.display === 'string') {
+          fields.push('display = ?');
+          values.push(body.display.trim().slice(0, 60) || null);
+        }
+        if (typeof body.bio === 'string') {
+          fields.push('bio = ?');
+          values.push(body.bio.trim().slice(0, 280) || null);
+        }
+        if (!fields.length) return json(request, env, { error: 'Nothing to change.' }, 400);
+
+        fields.push('updated_at = ?');
+        values.push(Date.now(), profile.id);
+        await env.DB.prepare('UPDATE profiles SET ' + fields.join(', ') + ' WHERE id = ?')
+          .bind(...values).run();
+        const fresh = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(profile.id).first();
+        return json(request, env, {
+          profile: Object.assign(publicProfile(fresh), {
+            email: fresh.email || null,
+            emailOk: !!fresh.email_ok
+          })
+        });
+      }
+
+      // The community's list, and the storefront owner's own list beside it.
+      // Two lists on purpose: the community's comes first, and the owner's sits
+      // behind a smaller tab.
+      if (path === '/api/wishlist' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        const rows = await env.DB.prepare(
+          'SELECT w.id, w.kind, w.url, w.title, w.note, w.country, w.created_at, ' +
+          '       p.handle, p.display ' +
+          'FROM wishlist_items w JOIN profiles p ON p.id = w.profile_id ' +
+          'WHERE w.status = ? AND ((? IS NULL AND w.site_slug IS NULL) OR w.site_slug = ?) ' +
+          'ORDER BY w.created_at DESC LIMIT 200'
+        ).bind('open', site || null, site || null).all();
+        const list = (rows && rows.results) || [];
+        const shape = function (r) {
+          return {
+            id: r.id,
+            url: r.url,
+            title: r.title || null,
+            note: r.note || null,
+            // The country, never the postal code. A postal code narrows a
+            // stranger down to a few streets and the page has no use for it;
+            // only the worker needs it, to price the thing.
+            country: r.country,
+            by: r.display || r.handle || 'a member',
+            handle: r.handle || null,
+            added: r.created_at
+          };
+        };
+        return json(request, env, {
+          community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
+          owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
+          // Whether a Buy button can do anything at all. False until SP3ND is
+          // fully connected, so the page shows the list and says plainly that
+          // buying is not open rather than offering a button that cannot work.
+          buying: sp3ndReady(env)
+        });
+      }
+
+      if (path === '/api/wishlist' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+
+        // The whole feature rests on being able to reach this member when
+        // somebody buys for them. Without a verified address there is nobody to
+        // ask for a delivery address, so the item could never be fulfilled.
+        if (!profile.email || !profile.email_ok) {
+          return json(request, env, {
+            error: 'Confirm an email address first - it is how we reach you for ' +
+              'delivery details when somebody buys this.',
+            needsEmail: true
+          }, 400);
+        }
+
+        const itemUrl = cleanItemUrl(body && body.url);
+        if (!itemUrl) {
+          return json(request, env, {
+            error: 'Paste an Amazon or eBay link to the item you would like.'
+          }, 400);
+        }
+        const where = cleanPostal(body && body.country, body && body.postal);
+        if (!where) {
+          return json(request, env, {
+            error: 'Add the two-letter country and the postal code it would ship to.'
+          }, 400);
+        }
+
+        // The storefront's own owner keeps a separate list with no limit on it.
+        // Everybody else is on the community list.
+        // treasuryFor is the same rule the money follows: a storefront that is
+        // not live resolves to the main site, so one answer cannot disagree with
+        // the other about whose storefront this is.
+        const ownerWallet = await treasuryFor(env, site);
+        const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
+        const kind = isOwner ? 'owner' : 'community';
+
+        if (!isOwner) {
+          const allowed = await wishlistAllowance(env, profile);
+          const used = await wishlistUsed(env, profile.id, site);
+          if (used >= allowed) {
+            return json(request, env, {
+              error: allowed === WISHLIST_LIMIT.base
+                ? 'One item each on the community wishlist. Hold a Moon Ranger for three.'
+                : 'Three items is the most a Moon Ranger holder can have listed.',
+              allowed: allowed,
+              used: used
+            }, 409);
+          }
+        }
+
+        // The same link twice is the same wish, and it would let one member
+        // quietly take two of their own slots.
+        const already = await env.DB.prepare(
+          'SELECT id FROM wishlist_items WHERE profile_id = ? AND url = ? AND status = ?'
+        ).bind(profile.id, itemUrl, 'open').first();
+        if (already) return json(request, env, { error: 'That one is already on your list.' }, 409);
+
+        const now = Date.now();
+        const id = newId('w');
+        await env.DB.prepare(
+          'INSERT INTO wishlist_items ' +
+          '(id, profile_id, site_slug, kind, url, title, note, country, postal_code, status, created_at, updated_at) ' +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
+        ).bind(
+          id, profile.id, site || null, kind, itemUrl,
+          typeof body.title === 'string' ? body.title.trim().slice(0, 120) || null : null,
+          typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null,
+          where.country, where.postal, now, now
+        ).run();
+        return json(request, env, { id: id, kind: kind });
+      }
+
+      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const profile = await getProfile(request, env, siteOf(url, body));
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        const id = typeof (body && body.id) === 'string' ? body.id : '';
+        // Scoped to the asker's own profile, so an id belonging to somebody else
+        // simply does not match.
+        const gone = await env.DB.prepare(
+          "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
+        ).bind(Date.now(), id, profile.id).run();
+        const n = (gone && gone.meta && gone.meta.changes) || 0;
+        if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
+        return json(request, env, { removed: true });
+      }
+
+      // --- Buying something off the wishlist ------------------------------
+      //
+      // The order of events is the product decision, not an implementation
+      // detail. A buyer claims an item; the member it belongs to is asked by
+      // email for a delivery address; SP3ND prices it for real against that
+      // address; only then is the buyer asked to pay. So nobody is ever out of
+      // pocket for a parcel that turns out to be undeliverable, and this site
+      // never holds money it might have to hand back.
+
+      if (path === '/api/wishlist/claim' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        // Buying is a money path, so it asks for a wallet. getSession() reads
+        // only the wallet table, so an email login cannot reach this.
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, site);
+        if (!buyer.email || !buyer.email_ok) {
+          return json(request, env, {
+            error: 'Confirm an email first — it is how we tell you the final price before you pay.',
+            needsEmail: true
+          }, 400);
+        }
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const item = await env.DB.prepare(
+          "SELECT * FROM wishlist_items WHERE id = ? AND status = 'open'"
+        ).bind(typeof body.id === 'string' ? body.id : '').first();
+        if (!item) return json(request, env, { error: 'That item is no longer on the list.' }, 404);
+        if (item.profile_id === buyer.id) {
+          return json(request, env, { error: 'That one is yours.' }, 400);
+        }
+
+        const owner = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(item.profile_id).first();
+        if (!owner || !owner.email || !owner.email_ok) {
+          return json(request, env, {
+            error: 'We cannot reach whoever listed this, so it cannot be bought.'
+          }, 409);
+        }
+
+        const now = Date.now();
+        const claimId = newId('wc');
+        const askToken = randomToken();
+        // A week. Long enough that somebody on holiday is not punished for it,
+        // short enough that an item does not sit claimed for ever.
+        const askExpires = now + 7 * 24 * 60 * 60 * 1000;
+        try {
+          await env.DB.prepare(
+            'INSERT INTO wishlist_claims (id, item_id, site_slug, buyer_profile, buyer_wallet, ' +
+            "status, ask_hash, ask_expires, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'asking', ?, ?, ?, ?)"
+          ).bind(claimId, item.id, item.site_slug, buyer.id, buyerWallet, await hashCode(askToken), askExpires, now, now).run();
+        } catch (e) {
+          // The unique index over the live states is what makes this safe:
+          // two buyers cannot both be told an item is theirs.
+          return json(request, env, { error: 'Somebody is already buying that one.' }, 409);
+        }
+        await env.DB.prepare(
+          "UPDATE wishlist_items SET status = 'claimed', updated_at = ? WHERE id = ?"
+        ).bind(now, item.id).run();
+
+        const where = siteOrigin(item.site_slug);
+        const ask = where + '/#wishlist?claim=' + claimId + '&t=' + askToken;
+        const sent = await sendEmail(env, {
+          to: owner.email,
+          subject: 'Somebody wants to buy something from your wishlist',
+          text: 'Good news — somebody would like to buy this for you:\n\n' +
+            (item.title || item.url) + '\n' + item.url + '\n\n' +
+            'We need a delivery address before they pay. Add it here:\n' + ask + '\n\n' +
+            'The person buying never sees your address. We pass it straight to the shop and ' +
+            'do not keep it.\n\nThis link works for the next seven days.'
+        });
+        if (!sent.sent) {
+          // Nothing has been charged, so the cleanest thing is to put the item
+          // back rather than leave it claimed for a message nobody received.
+          await env.DB.prepare("UPDATE wishlist_claims SET status = 'failed', failure = ?, updated_at = ? WHERE id = ?")
+            .bind('could not email the recipient', Date.now(), claimId).run();
+          await env.DB.prepare("UPDATE wishlist_items SET status = 'open', updated_at = ? WHERE id = ?")
+            .bind(Date.now(), item.id).run();
+          return json(request, env, { error: 'We could not reach them just now. Try again shortly.' }, 503);
+        }
+        return json(request, env, { claim: claimId, status: 'asking' });
+      }
+
+      // The member fills in where it should go. This is the only moment a
+      // street address exists here: it is passed straight to SP3ND in this
+      // same request and never written to the database.
+      if (path === '/api/wishlist/address' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const token = typeof body.token === 'string' ? body.token : '';
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND status = 'asking'"
+        ).bind(typeof body.claim === 'string' ? body.claim : '').first();
+        if (!claim || !token || claim.ask_hash !== await hashCode(token)) {
+          return json(request, env, { error: 'That link is not valid.' }, 404);
+        }
+        if (claim.ask_expires < Date.now()) {
+          return json(request, env, { error: 'That link has expired.' }, 410);
+        }
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const need = ['name', 'address1', 'city', 'country', 'postalCode'];
+        for (const f of need) {
+          if (typeof body[f] !== 'string' || !body[f].trim()) {
+            return json(request, env, { error: 'Fill in ' + f + '.' }, 400);
+          }
+        }
+        const address = {
+          name: body.name.trim().slice(0, 100),
+          recipient: body.name.trim().slice(0, 100),
+          address1: body.address1.trim().slice(0, 200),
+          address2: typeof body.address2 === 'string' ? body.address2.trim().slice(0, 200) : '',
+          city: body.city.trim().slice(0, 100),
+          state: typeof body.state === 'string' ? body.state.trim().slice(0, 100) : '',
+          postalCode: body.postalCode.trim().slice(0, 20),
+          country: body.country.trim().slice(0, 60),
+          phone: typeof body.phone === 'string' ? body.phone.trim().slice(0, 30) : ''
+        };
+
+        const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
+        const buyer = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(claim.buyer_profile).first();
+        if (!item || !buyer) return json(request, env, { error: 'That order has gone.' }, 404);
+
+        const giveUp = async function (why) {
+          await env.DB.prepare(
+            "UPDATE wishlist_claims SET status = 'failed', failure = ?, updated_at = ? WHERE id = ?"
+          ).bind(String(why).slice(0, 200), Date.now(), claim.id).run();
+          await env.DB.prepare("UPDATE wishlist_items SET status = 'open', updated_at = ? WHERE id = ?")
+            .bind(Date.now(), item.id).run();
+        };
+
+        const cart = await sp3nd(env, 'createPartnerCart', {
+          method: 'POST',
+          body: {
+            items: [{ product_url: item.url, quantity: 1 }],
+            ship_to_country: address.country,
+            ship_to_postal_code: address.postalCode
+          }
+        });
+        if (!cart.ok || !cart.data.cart_id) {
+          await giveUp(cart.error || 'cart refused');
+          return json(request, env, {
+            error: 'That shop will not ship this to that address. Nobody has been charged.'
+          }, 409);
+        }
+
+        const order = await sp3nd(env, 'createPartnerOrder', {
+          method: 'POST',
+          idempotencyKey: claim.id,
+          body: { cart_id: cart.data.cart_id, customer_email: buyer.email, shipping_address: address }
+        });
+        if (!order.ok || !order.data.order_id) {
+          await giveUp(order.error || 'order refused');
+          return json(request, env, {
+            error: 'That could not be ordered. Nobody has been charged.'
+          }, 409);
+        }
+
+        // `payment_ready` is the only thing that authorises asking for money.
+        // Anything else is a normal, resumable state - SP3ND's team quoting by
+        // hand, or a shipping option still to be picked - not a failure.
+        const d = order.data;
+        const ready = d.payment_ready === true;
+        const cents = ready ? centsFrom(d.total != null ? d.total : d.amount) : null;
+        if (ready && cents === null) {
+          await giveUp('a total we could not read: ' + JSON.stringify(d.total));
+          return json(request, env, { error: 'That price could not be read. Nobody has been charged.' }, 502);
+        }
+        const now = Date.now();
+        await env.DB.prepare(
+          'UPDATE wishlist_claims SET status = ?, cart_id = ?, order_id = ?, order_number = ?, ' +
+          'total_cents = ?, fee_cents = ?, currency = ?, updated_at = ? WHERE id = ?'
+        ).bind(
+          ready ? 'quoted' : 'reviewing', cart.data.cart_id, d.order_id, d.order_number || null,
+          cents, cents === null ? null : wishlistFeeCents(cents), d.currency || 'USDC', now, claim.id
+        ).run();
+
+        if (ready) {
+          await sendEmail(env, {
+            to: buyer.email,
+            subject: 'Your wishlist order is ready to pay',
+            text: 'The delivery address is confirmed, so this can go ahead:\n\n' +
+              (item.title || item.url) + '\n\n' +
+              'Total: ' + (cents / 100).toFixed(2) + ' ' + (d.currency || 'USDC') + '\n\n' +
+              'Pay it here: ' + siteOrigin(item.site_slug) + '/#wishlist\n\n' +
+              'Nothing has been taken yet. You pay when you are ready.'
+          });
+        }
+        return json(request, env, { status: ready ? 'quoted' : 'reviewing' });
+      }
+
+      // What the buyer sees while they wait, and after.
+      if (path === '/api/wishlist/claim' && request.method === 'GET') {
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, null));
+        const rows = await env.DB.prepare(
+          'SELECT c.id, c.status, c.total_cents, c.fee_cents, c.currency, c.order_number, c.failure, ' +
+          '       i.title, i.url FROM wishlist_claims c JOIN wishlist_items i ON i.id = c.item_id ' +
+          'WHERE c.buyer_profile = ? ORDER BY c.created_at DESC LIMIT 20'
+        ).bind(buyer.id).all();
+        return json(request, env, {
+          claims: ((rows && rows.results) || []).map(function (r) {
+            return {
+              id: r.id, status: r.status, title: r.title || r.url, url: r.url,
+              // Shown to the penny, from SP3ND's own figure. The fee is ours
+              // and is named rather than folded into the total.
+              total: r.total_cents === null ? null : (r.total_cents / 100).toFixed(2),
+              fee: r.fee_cents === null ? null : (r.fee_cents / 100).toFixed(2),
+              currency: r.currency || 'USDC',
+              order: r.order_number || null,
+              why: r.failure || null
+            };
+          })
+        });
+      }
+
+      // What to pay and where. Two transfers in one transaction: SP3ND's exact
+      // amount to SP3ND, and this site's one percent to whoever's storefront
+      // the item was listed on. SP3ND owns its own total, so the cut cannot be
+      // folded into it - "values you send are never payment authority".
+      if (path === '/api/wishlist/pay' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, body));
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND buyer_profile = ? AND status = 'quoted'"
+        ).bind(typeof body.claim === 'string' ? body.claim : '', buyer.id).first();
+        if (!claim) return json(request, env, { error: 'That order is not ready to pay.' }, 404);
+        if (!sp3ndReady(env)) {
+          return json(request, env, { error: 'Buying is not switched on yet.', buying: false }, 503);
+        }
+
+        const tx = await sp3nd(env, 'createPartnerTransaction', {
+          method: 'POST',
+          idempotencyKey: claim.id + '-pay',
+          body: { order_id: claim.order_id }
+        });
+        if (!tx.ok || !tx.data.recipient_address) {
+          return json(request, env, { error: tx.error || 'That payment could not be prepared.' }, 502);
+        }
+        // SP3ND's figure, not the one stored when it was quoted. If the price
+        // moved, the buyer is asked for what is owed now, and the record is
+        // brought in line before they are shown it.
+        const cents = centsFrom(tx.data.amount);
+        if (cents === null) return json(request, env, { error: 'That price could not be read.' }, 502);
+        const fee = wishlistFeeCents(cents);
+        const treasury = await treasuryFor(env, claim.site_slug);
+        await env.DB.prepare(
+          'UPDATE wishlist_claims SET total_cents = ?, fee_cents = ?, pay_to = ?, memo = ?, ' +
+          'currency = ?, updated_at = ? WHERE id = ?'
+        ).bind(cents, fee, tx.data.recipient_address, tx.data.memo || null,
+          tx.data.currency || 'USDC', Date.now(), claim.id).run();
+
+        return json(request, env, {
+          claim: claim.id,
+          payTo: tx.data.recipient_address,
+          amount: usdcBaseUnits(cents),
+          total: (cents / 100).toFixed(2),
+          memo: tx.data.memo || null,
+          currency: tx.data.currency || 'USDC',
+          // No treasury means no fee instruction at all, rather than a cut
+          // quietly going to the main site off a creator's storefront.
+          fee: treasury && fee > 0
+            ? { to: treasury, amount: usdcBaseUnits(fee), shown: (fee / 100).toFixed(2) }
+            : null
+        });
+      }
+
+      // The buyer has sent it. Checked on chain before SP3ND is told anything:
+      // the amount SP3ND asked for must have reached SP3ND's own address.
+      if (path === '/api/wishlist/paid' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const buyerWallet = await getSession(request, env);
+        if (!buyerWallet) return signInFirst(request, env);
+        const buyer = await profileForWallet(env, buyerWallet, siteOf(url, body));
+        const signature = typeof body.signature === 'string' ? body.signature : '';
+        if (!signature) return json(request, env, { error: 'Which payment?' }, 400);
+        const claim = await env.DB.prepare(
+          "SELECT * FROM wishlist_claims WHERE id = ? AND buyer_profile = ? AND status IN ('quoted', 'paid')"
+        ).bind(typeof body.claim === 'string' ? body.claim : '', buyer.id).first();
+        if (!claim) return json(request, env, { error: 'That order is not waiting on a payment.' }, 404);
+        if (claim.status === 'paid') return json(request, env, { status: 'paid', order: claim.order_number });
+        if (!claim.pay_to) return json(request, env, { error: 'Ask for the payment details first.' }, 409);
+
+        const seen = await inspectPayment(env, signature, claim.pay_to);
+        if (!seen.found || seen.error) {
+          return json(request, env, { error: seen.error || 'That payment has not arrived yet.' }, 409);
+        }
+        // Exactly what was asked for, or more. Less is not a payment for this.
+        const wanted = claim.total_cents * 10000;
+        if (seen.usdc < wanted) {
+          return json(request, env, {
+            error: 'That payment is short. Nothing has been sent to the shop.'
+          }, 409);
+        }
+
+        const told = await sp3nd(env, 'getPartnerOrder', { query: { order_id: claim.order_id } });
+        await env.DB.prepare(
+          "UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?"
+        ).bind(signature, Date.now(), claim.id).run();
+        await env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
+          .bind(Date.now(), claim.item_id).run();
+
+        const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
+        const owner = item && await env.DB.prepare('SELECT email FROM profiles WHERE id = ?').bind(item.profile_id).first();
+        if (owner && owner.email) {
+          await sendEmail(env, {
+            to: owner.email,
+            subject: 'Somebody bought this for you',
+            text: 'It is paid for and on its way:\n\n' + ((item && (item.title || item.url)) || '') +
+              '\n\nIt will arrive at the address you gave. Nothing else is needed from you.'
+          });
+        }
+        await alert(env, '🎁 Wishlist bought — ' + (claim.order_number || claim.order_id) +
+          ' — ' + (claim.total_cents / 100).toFixed(2) + ' ' + (claim.currency || 'USDC') +
+          ', fee ' + ((claim.fee_cents || 0) / 100).toFixed(2) + '\nsignature ' + signature);
+        return json(request, env, {
+          status: 'paid',
+          order: claim.order_number || null,
+          // Reported rather than trusted: the order read is only for showing
+          // where SP3ND has got to, and the payment stands either way.
+          sp3nd: told.ok ? (told.data.status || null) : null
+        });
+      }
+
       if (path === '/api/cleanup/scan' && request.method === 'GET') {
         const who = url.searchParams.get('wallet');
         if (!isWallet(who)) return json(request, env, { error: 'not a wallet address' }, 400);
