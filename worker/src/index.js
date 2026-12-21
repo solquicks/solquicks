@@ -185,26 +185,79 @@ const PROFILE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /// post mail to somebody who never asked for it.
 const MAX_CODES_PER_HOUR = 5;
 
-/// All sending goes through here, so the rest of the code never knows which
-/// service carries the mail. Cloudflare's own Email Sending needs the domain's
-/// DNS to be on Cloudflare; until that is so there is no binding, and this says
-/// nothing was sent rather than pretending a message went out. Tests pass a
-/// stand-in binding and read what would have been sent.
+/// Sending mail without moving the domain.
+///
+/// Cloudflare Email Service needs solquicks.com on Cloudflare's own
+/// nameservers, which is not happening, so the first route here is an ordinary
+/// HTTPS API instead: Resend. That needs no nameserver change at all. With
+/// nothing but a key it will send from the provider's own test address, which
+/// is enough to try the whole flow end to end; to send as solquicks.com you
+/// add three records at whatever registrar the domain already uses, and
+/// nothing else moves.
+///
+/// The Cloudflare binding is kept as a second route, so if the domain ever
+/// does land there this keeps working with one setting removed.
+///
+/// Whichever route is used, a failure is reported rather than swallowed: the
+/// caller turns that into "we could not reach them just now", and a sign-in
+/// code is never silently lost.
+const RESEND_API = 'https://api.resend.com/emails';
+
+/// What the "from" line says. A provider that has not verified the domain
+/// rejects anything but its own test sender, so the fallback is that sender
+/// rather than a failure nobody can act on.
+function senderFor(env) {
+  if (env.EMAIL_FROM_VERIFIED === 'false') return 'onboarding@resend.dev';
+  return env.EMAIL_FROM || 'hello@solquicks.com';
+}
+
 async function sendEmail(env, msg) {
-  if (!env.EMAIL || typeof env.EMAIL.send !== 'function') return { sent: false, reason: 'no-sender' };
-  try {
-    await env.EMAIL.send({
-      to: msg.to,
-      from: { email: env.EMAIL_FROM || 'hello@solquicks.com', name: msg.fromName || 'solquicks' },
-      subject: msg.subject,
-      text: msg.text,
-      html: '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>'
-    });
-    return { sent: true };
-  } catch (e) {
-    await logError(env, 'email.send', (e && e.message) || e);
-    return { sent: false, reason: 'send-failed' };
+  const html = '<p>' + escapeHtml(msg.text).replace(/\n/g, '<br>') + '</p>';
+  const name = msg.fromName || 'solquicks';
+
+  if (env.RESEND_API_KEY) {
+    try {
+      const res = await fetch(RESEND_API, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + env.RESEND_API_KEY
+        },
+        body: JSON.stringify({
+          from: name + ' <' + senderFor(env) + '>',
+          to: [msg.to],
+          subject: msg.subject,
+          text: msg.text,
+          html: html
+        })
+      });
+      if (res.ok) return { sent: true, via: 'resend' };
+      const why = await res.text().catch(function () { return ''; });
+      await logError(env, 'email.resend', res.status + ' ' + why.slice(0, 200));
+      return { sent: false, reason: 'send-failed' };
+    } catch (e) {
+      await logError(env, 'email.resend', (e && e.message) || e);
+      return { sent: false, reason: 'send-failed' };
+    }
   }
+
+  if (env.EMAIL && typeof env.EMAIL.send === 'function') {
+    try {
+      await env.EMAIL.send({
+        to: msg.to,
+        from: { email: senderFor(env), name: name },
+        subject: msg.subject,
+        text: msg.text,
+        html: html
+      });
+      return { sent: true, via: 'cloudflare' };
+    } catch (e) {
+      await logError(env, 'email.send', (e && e.message) || e);
+      return { sent: false, reason: 'send-failed' };
+    }
+  }
+
+  return { sent: false, reason: 'no-sender' };
 }
 
 /// The profile a wallet owns, made the first time it is seen. A wallet that has
