@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Profile page — three directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #D9E4EB; --bg-deep: #C6D7E1; --card: #FFFFFF; --cream: #FBF7EF;
+    --ink: #2E2440; --ink-soft: #55486B; --muted: #8B819D;
+    --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4;
+    --pink: #F6A9BC; --pink-soft: #FCE3EA; --crimson: #D64570;
+    --green: #2FA463; --blue: #4A90D9;
+    --radius: 18px; --line: 2.5px solid var(--ink);
+    --pop: 4px 5px 0 rgba(46,36,64,0.16); --pop-big: 7px 9px 0 rgba(46,36,64,0.16);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); font-family: 'Nunito', sans-serif; color: var(--ink); padding: 32px 20px 80px; }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  .banner { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 0.78rem;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-soft);
+    background: var(--orange-soft); border: var(--line); border-radius: 999px;
+    padding: 7px 16px; display: inline-block; margin: 40px 0 14px; box-shadow: var(--pop); }
+  .banner:first-child { margin-top: 0; }
+  .why { font-size: 0.85rem; color: var(--ink-soft); line-height: 1.55; max-width: 60ch; margin-bottom: 18px; }
+
+  .lead { font-family: 'Baloo 2', sans-serif; font-size: 1.5rem; font-weight: 800; }
+  .sub { font-size: 0.9rem; color: var(--ink-soft); line-height: 1.5; }
+  .mini { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .card { background: var(--card); border: var(--line); border-radius: var(--radius); box-shadow: var(--pop); padding: 16px; }
+
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+  .tab { font-family: 'Baloo 2', sans-serif; font-weight: 700; font-size: 0.85rem;
+    background: var(--card); border: var(--line); border-radius: 999px; padding: 7px 15px; box-shadow: var(--pop); }
+  .tab.on { background: var(--ink); color: var(--cream); }
+  .tab .dot { display: inline-block; background: var(--crimson); color: #fff; border-radius: 999px;
+    font-size: 0.65rem; padding: 1px 6px; margin-left: 6px; font-weight: 800; }
+
+  .pfp { width: 92px; height: 92px; border-radius: 22px; border: var(--line); box-shadow: var(--pop);
+    background: var(--pink-soft); display: grid; place-items: center; font-family: 'Baloo 2', sans-serif;
+    font-size: 2rem; font-weight: 800; flex: none; overflow: hidden; }
+  .pfp.ranger { background: linear-gradient(0deg, #2E2440, #2E2440); color: var(--orange); }
+  .badge { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+    border: 2px solid var(--ink); border-radius: 999px; padding: 3px 9px; display: inline-block; }
+  .badge.ranger { background: var(--orange-soft); }
+  .badge.live { background: #D7F2E2; }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .link { font-size: 0.78rem; font-weight: 700; border: 2px solid var(--ink); border-radius: 999px;
+    padding: 3px 10px; background: var(--cream); }
+  .btn { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 0.9rem; background: var(--orange);
+    color: #fff; border: var(--line); border-radius: 999px; padding: 9px 18px; box-shadow: var(--pop); display: inline-block; }
+  .btn.ghost { background: var(--card); color: var(--ink); }
+  .field { margin-bottom: 12px; }
+  .input { width: 100%; border: var(--line); border-radius: 12px; padding: 9px 12px; background: var(--cream);
+    font-family: 'Nunito', sans-serif; font-size: 0.9rem; color: var(--ink-soft); }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .tile { background: var(--cream); border: var(--line); border-radius: 14px; padding: 12px 14px; }
+  .tile .n { font-family: 'Baloo 2', sans-serif; font-size: 1.6rem; font-weight: 800; line-height: 1.1; }
+  .check { display: flex; gap: 10px; align-items: flex-start; background: var(--orange-soft);
+    border: var(--line); border-radius: 14px; padding: 11px 13px; margin-top: 4px; }
+  .box { width: 20px; height: 20px; border: var(--line); border-radius: 6px; background: var(--card); flex: none;
+    display: grid; place-items: center; font-weight: 800; font-size: 0.8rem; }
+  .msg { border: var(--line); border-radius: 14px; padding: 11px 13px; background: var(--cream); margin-bottom: 10px; }
+  .msg.unread { background: var(--pink-soft); }
+  .msg .from { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-soft); }
+  .side { display: grid; grid-template-columns: 230px 1fr; gap: 14px; align-items: start; }
+  hr.sep { border: none; border-top: 2.5px solid rgba(46,36,64,0.12); margin: 14px 0; }
+  @media (max-width: 620px) {
+    .side { grid-template-columns: 1fr; }
+    .row2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <span class="banner">A — identity banner, then tabs</span>
+  <p class="why">The profile leads with who they are, then the tabs sit under it. Closest to how Savings reads: one strong card, then rhythm. The picture, name and links are always visible whichever tab is open.</p>
+
+  <div class="card" style="box-shadow: var(--pop-big);">
+    <div style="display: flex; gap: 16px; align-items: flex-start;">
+      <div class="pfp ranger">🚀</div>
+      <div style="flex: 1; min-width: 0;">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <span class="lead">nickm</span>
+          <span class="badge ranger">Ranger · +10/day</span>
+        </div>
+        <p class="sub" style="margin-top: 2px;">Building things on Solana and telling people about it.</p>
+        <div class="links">
+          <span class="link">𝕏 @nickm</span>
+          <span class="link">nickm.xyz</span>
+          <span class="link">7xKq…9fТa</span>
+        </div>
+      </div>
+      <span class="btn ghost">Edit</span>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <span class="tab on">Profile</span>
+    <span class="tab">Fox Points</span>
+    <span class="tab">Wallet manager</span>
+    <span class="tab">Wishlist</span>
+    <span class="tab">Inbox <span class="dot">2</span></span>
+  </div>
+
+  <div class="card">
+    <p class="mini" style="margin-bottom: 10px;">Your details</p>
+    <div class="row2">
+      <div class="field"><p class="mini" style="margin-bottom: 4px;">Username</p><div class="input">nickm</div></div>
+      <div class="field"><p class="mini" style="margin-bottom: 4px;">Email</p><div class="input">nick@example.com ✓</div></div>
+    </div>
+    <div class="field"><p class="mini" style="margin-bottom: 4px;">Bio</p><div class="input">Building things on Solana and telling people about it.</div></div>
+    <div class="row2">
+      <div class="field"><p class="mini" style="margin-bottom: 4px;">X</p><div class="input">@nickm</div></div>
+      <div class="field"><p class="mini" style="margin-bottom: 4px;">Website</p><div class="input">nickm.xyz</div></div>
+    </div>
+    <div class="check">
+      <span class="box">✓</span>
+      <div><p style="font-weight: 800; font-size: 0.88rem;">Send me news and deals</p>
+      <p class="sub" style="font-size: 0.8rem;">Announcements from this site, by email. Leave it off and you will still see them in your inbox here.</p></div>
+    </div>
+    <hr class="sep">
+    <p class="mini" style="margin-bottom: 8px;">Profile picture</p>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <span class="btn ghost">Choose an NFT</span>
+      <span class="btn ghost">Upload a photo</span>
+      <span class="sub" style="font-size: 0.8rem;">A Moon Ranger earns 10 points a day.</span>
+    </div>
+  </div>
+
+  <span class="banner">B — identity down the side</span>
+  <p class="why">The identity card stays put on the left while the tabs change on the right. More room for Points, Wallet manager and the inbox, which are each a screen of their own. Stacks to A on a phone.</p>
+
+  <div class="side">
+    <div class="card">
+      <div class="pfp ranger" style="margin-bottom: 10px;">🚀</div>
+      <p class="lead" style="font-size: 1.2rem;">nickm</p>
+      <p class="sub" style="font-size: 0.82rem;">Building things on Solana.</p>
+      <div class="links" style="margin-top: 10px;">
+        <span class="link">𝕏 @nickm</span>
+        <span class="link">nickm.xyz</span>
+      </div>
+      <hr class="sep">
+      <span class="badge ranger" style="margin-bottom: 8px;">Ranger · +10/day</span>
+      <p class="sub" style="font-size: 0.78rem; margin-top: 8px;">7xKq…9fТa</p>
+      <span class="btn ghost" style="margin-top: 12px; width: 100%; text-align: center;">Edit</span>
+    </div>
+    <div>
+      <div class="tabs" style="margin-top: 0;">
+        <span class="tab">Profile</span>
+        <span class="tab on">Fox Points</span>
+        <span class="tab">Wallet</span>
+        <span class="tab">Wishlist</span>
+        <span class="tab">Inbox <span class="dot">2</span></span>
+      </div>
+      <div class="card">
+        <div class="row2" style="margin-bottom: 12px;">
+          <div class="tile"><p class="mini">Balance</p><p class="n">4,820</p></div>
+          <div class="tile"><p class="mini">Earning</p><p class="n">110<span style="font-size: 0.8rem;">/day</span></p></div>
+        </div>
+        <p class="mini" style="margin-bottom: 8px;">Where it comes from</p>
+        <div class="msg"><span class="from">Staked Ranger</span><p class="sub" style="font-size: 0.85rem;">100 a day, 3 Rangers staked</p></div>
+        <div class="msg"><span class="from">Ranger as your picture</span><p class="sub" style="font-size: 0.85rem;">10 a day, while you hold it</p></div>
+      </div>
+    </div>
+  </div>
+
+  <span class="banner">C — the inbox, as the owner sends it</span>
+  <p class="why">What the community actually sees when you post news, a promo or a deal. This is the part you called a selling feature, so it is worth seeing on its own.</p>
+
+  <div>
+    <div class="tabs" style="margin-top: 0;">
+      <span class="tab">Profile</span>
+      <span class="tab">Fox Points</span>
+      <span class="tab">Wallet</span>
+      <span class="tab">Wishlist</span>
+      <span class="tab on">Inbox <span class="dot">2</span></span>
+    </div>
+    <div class="card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+        <p class="mini">From solquicks</p>
+        <span class="link">Mark all read</span>
+      </div>
+      <div class="msg unread">
+        <span class="from">Deal · today</span>
+        <p style="font-weight: 800; font-size: 0.95rem;">Ranger holders get the swap fee halved</p>
+        <p class="sub" style="font-size: 0.85rem;">Already on. Hold or stake a Ranger and every swap is 10 bps instead of 20.</p>
+      </div>
+      <div class="msg unread">
+        <span class="from">News · 2 days ago</span>
+        <p style="font-weight: 800; font-size: 0.95rem;">The wishlist is open</p>
+        <p class="sub" style="font-size: 0.85rem;">Post something you would like, and anyone can buy it for you straight from a wallet.</p>
+      </div>
+      <div class="msg">
+        <span class="from">Announcement · last week</span>
+        <p style="font-weight: 800; font-size: 0.95rem;">Quarterly mission one is live</p>
+        <p class="sub" style="font-size: 0.85rem;">Ranger-days and your streak both count toward the draw.</p>
+      </div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

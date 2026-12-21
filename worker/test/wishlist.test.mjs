@@ -222,6 +222,8 @@ try {
   {
     const env = envWithMail();
     const token = await joinByEmail(env, 'ivy@example.com');
+    // One name, not two. A `display` sent by an old client is ignored rather
+    // than quietly becoming a second name nobody can see or edit.
     await call(env, 'POST', '/api/profile', { token, body: { handle: 'ivy', display: 'Ivy' } });
     await call(env, 'POST', '/api/wishlist', { token, body: Object.assign({ url: AMZN, title: 'A kettle' }, HERE) });
 
@@ -238,7 +240,7 @@ try {
 
     const list = await call(env, 'GET', '/api/wishlist');
     eq('the community list has the member on it', list.body.community.length, 1);
-    eq('named as they chose', list.body.community[0].by, 'Ivy');
+    eq('named by their one username', list.body.community[0].by, 'ivy');
     eq("the owner's list is separate", list.body.owner.length, 3);
     eq('and buying is honestly reported as not ready', list.body.buying, false);
 

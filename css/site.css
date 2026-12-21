@@ -1412,6 +1412,65 @@
       background: var(--orange); color: #fff; box-shadow: var(--pop); }
     .acct button:disabled { opacity: 0.5; cursor: default; }
     .acct-msg { margin-top: 10px; color: var(--ink-soft); }
+
+/* The profile hub. The identity banner stays put whichever tab is open,
+   because it is the answer to "whose page is this". */
+.acct-hero { display: flex; gap: 16px; align-items: flex-start;
+  background: var(--card); border: var(--line); border-radius: var(--radius);
+  box-shadow: var(--pop-big); padding: 16px; margin-bottom: 14px; }
+.acct-hero-who { flex: 1; min-width: 0; }
+.acct-pfp { position: relative; width: 92px; height: 92px; flex: none; padding: 0;
+  margin: 0; border: var(--line); border-radius: 22px; box-shadow: var(--pop);
+  background: var(--pink-soft); overflow: hidden; cursor: pointer; display: block; }
+.acct-pfp img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.acct-pfp-letter { display: grid; place-items: center; width: 100%; height: 100%;
+  font-size: 2rem; font-weight: 900; color: var(--ink); }
+.acct-pfp-edit { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 0;
+  font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em;
+  background: rgba(46,36,64,0.78); color: #fff; }
+.acct-badge-earn { background: var(--orange-soft); }
+.acct-bio-line { color: var(--ink-soft); margin: 4px 0 0; }
+.acct-links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.acct-link { font-size: 0.82em; font-weight: 700; border: 2px solid var(--ink);
+  border-radius: 999px; padding: 3px 10px; background: var(--cream);
+  color: var(--ink); text-decoration: none; }
+.acct-edit { flex: none; margin-top: 0 !important; }
+
+.acct-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.acct-tab { font-weight: 800; font-size: 0.9em; cursor: pointer; margin-top: 0 !important;
+  background: var(--card); border: var(--line); border-radius: 999px;
+  padding: 7px 15px; box-shadow: var(--pop); color: var(--ink); }
+.acct-tab.on { background: var(--ink); color: var(--cream); }
+.acct-pane { margin-top: 4px; }
+
+/* Picking a picture: an NFT they hold, or a photo from their device. */
+.acct-pick-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.acct-upload { position: relative; overflow: hidden; display: inline-block; }
+.acct-upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.acct-ghost { background: var(--card) !important; color: var(--ink) !important; }
+.acct-nfts { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 10px; margin-top: 12px; }
+.acct-nft { position: relative; padding: 0 !important; margin: 0 !important;
+  aspect-ratio: 1; border: var(--line); border-radius: 14px; overflow: hidden;
+  cursor: pointer; background: var(--cream); }
+.acct-nft img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.acct-nft.is-ranger { box-shadow: 0 0 0 3px var(--orange); }
+.acct-nft-tag { position: absolute; right: 3px; bottom: 3px; font-size: 0.65rem;
+  font-weight: 800; background: var(--orange); color: #fff;
+  border-radius: 999px; padding: 1px 6px; }
+
+.acct-check { display: flex; gap: 10px; align-items: flex-start; margin-top: 10px;
+  background: var(--orange-soft); border: var(--line); border-radius: 14px; padding: 11px 13px; }
+.acct-check input { width: 20px !important; height: 20px; flex: none; margin: 1px 0 0;
+  padding: 0 !important; accent-color: var(--orange); }
+.acct-check b { display: block; font-size: 0.92em; }
+.acct-check em { display: block; font-style: normal; font-size: 0.84em; color: var(--ink-soft); }
+.acct-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) {
+  .acct-two { grid-template-columns: 1fr; }
+  .acct-hero { flex-wrap: wrap; }
+}
+
     .wl-ask, .wl-orders { background: var(--card); border: var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
     .wl-ask h3, .wl-orders h3 { margin: 0 0 8px; }
     .wl-ask input { width: 100%; font: inherit; padding: 10px 12px; margin-bottom: 8px;

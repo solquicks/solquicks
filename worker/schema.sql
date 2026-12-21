@@ -383,8 +383,22 @@ CREATE TABLE IF NOT EXISTS profiles (
   email       TEXT,
   email_ok    INTEGER NOT NULL DEFAULT 0,
   handle      TEXT,
+  -- Superseded by `handle` and no longer written (migrations/012). A member
+  -- needs one name, not two.
   display     TEXT,
   bio         TEXT,
+  -- The picture, and where it came from: 'nft' or 'upload' (migrations/012).
+  -- avatar_mint is kept for an NFT so holding can be re-checked daily — without
+  -- it the Moon Ranger bonus would keep paying after the Ranger was sold.
+  avatar      TEXT,
+  avatar_kind TEXT,
+  avatar_mint TEXT,
+  x_handle    TEXT,
+  website     TEXT,
+  -- Consent to be emailed, captured with the address itself. Nothing bulk may
+  -- be sent to a 0.
+  newsletter    INTEGER NOT NULL DEFAULT 0,
+  newsletter_at INTEGER,
   site_slug   TEXT,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
@@ -394,6 +408,16 @@ CREATE TABLE IF NOT EXISTS profiles (
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_wallet ON profiles(wallet) WHERE wallet IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_email  ON profiles(email)  WHERE email  IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS profiles_handle ON profiles(handle) WHERE handle IS NOT NULL;
+-- Rewarding a Moon Ranger used as a profile picture: 10 points a day on top of
+-- the 100 a staked Ranger already earns. One row per profile per day, so a job
+-- that runs twice cannot pay twice.
+CREATE TABLE IF NOT EXISTS avatar_bonus_days (
+  profile_id TEXT NOT NULL,
+  day        TEXT NOT NULL,
+  mint       TEXT NOT NULL,
+  points     INTEGER NOT NULL,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (profile_id, day));
 
 -- Sign-in by email, kept apart from the wallet `sessions` table on purpose.
 -- An email session proves an inbox, not a key, so it must never be able to
