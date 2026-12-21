@@ -3192,9 +3192,13 @@ function resetCleanup() {
 function clEmptyAccounts() {
   return clScan.accounts.filter(function (a) { return a.empty && !a.frozen; });
 }
+// Everything that may be selected and burned. `keep` marks a liquidity
+// position or a deposit receipt, which the Worker recognises: burning one
+// destroys what is in it, so it never reaches this list and the burn loop
+// reads the same list.
 function clHeldAccounts() {
   return clScan.accounts.filter(function (a) {
-    return !a.empty && !a.frozen && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
+    return !a.empty && !a.frozen && !a.keep && a.mint !== WSOL_MINT && USDC_PLUS_MINTS.indexOf(a.mint) === -1;
   });
 }
 
@@ -3329,11 +3333,16 @@ function renderCleanup() {
 function clRow(a) {
   const label = a.name || a.symbol || (a.mint.slice(0, 6) + '…' + a.mint.slice(-4));
   const tags = [];
-  if (a.nft) tags.push('<span class="cl-tag-nft">Collectible</span>');
-  if (!a.priced) tags.push('<span class="cl-tag-unpriced">No price found — that does not mean worthless</span>');
-  const checked = clSelected[a.account] ? ' checked' : '';
-  return '<label class="cl-row' + (clSelected[a.account] ? ' on' : '') + '" data-acct="' + a.account + '">' +
-    '<input type="checkbox"' + checked + ' onchange="toggleBurn(this,\'' + a.account + '\')">' +
+  if (a.keep) {
+    tags.push('<span class="cl-tag-keep">Not burnable</span>');
+    tags.push('<span class="cl-keep-why">' + escapeHtml(a.keepWhy || '') + '</span>');
+  } else {
+    if (a.nft) tags.push('<span class="cl-tag-nft">Collectible</span>');
+    if (!a.priced) tags.push('<span class="cl-tag-unpriced">No price found — that does not mean worthless</span>');
+  }
+  const checked = !a.keep && clSelected[a.account] ? ' checked' : '';
+  return '<label class="cl-row' + (clSelected[a.account] ? ' on' : '') + (a.keep ? ' cl-kept' : '') + '" data-acct="' + a.account + '">' +
+    '<input type="checkbox"' + checked + (a.keep ? ' disabled' : '') + ' onchange="toggleBurn(this,\'' + a.account + '\')">' +
     (a.image ? '<img src="' + escapeHtml(a.image) + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img alt="">') +
     '<span class="cl-body"><span class="cl-name">' + escapeHtml(label) + '</span>' +
     '<span class="cl-sub">' + a.amount.toLocaleString(undefined, { maximumFractionDigits: 6 }) +
@@ -3422,11 +3431,22 @@ function paintBurnConfirm() {
   }
   document.getElementById('cl-confirm-note').innerHTML = note;
 
+  // A failed price lookup and a genuinely worthless token look the same on
+  // this page, so burning waits rather than going ahead on a dash that only
+  // means "we could not ask".
+  const blind = clScan.pricesOk === false;
+  if (blind) {
+    document.getElementById('cl-confirm-note').innerHTML =
+      'Prices could not be loaded just now, so we cannot tell you what any of this is worth. ' +
+      'Burning is off until they are back — a missing price is not the same as no value.';
+  }
+
   const input = document.getElementById('cl-confirm-input');
   const btn = document.getElementById('cl-burn-btn');
-  btn.disabled = input.value.trim().toUpperCase() !== 'BURN';
+  input.disabled = blind;
+  btn.disabled = blind || input.value.trim().toUpperCase() !== 'BURN';
   input.oninput = function () {
-    btn.disabled = input.value.trim().toUpperCase() !== 'BURN';
+    btn.disabled = blind || input.value.trim().toUpperCase() !== 'BURN';
   };
 }
 

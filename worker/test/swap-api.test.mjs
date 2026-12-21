@@ -883,6 +883,126 @@ section('cleanup scan after closing accounts');
 
 // ═════════════════════════════════════════════════════════════════════════════
 
+// ═════════════════════════════════════════════════════════════════════════════
+
+section('a liquidity position is never offered for burning');
+// These three sections stub chain heavily. What they set is put back
+// afterwards, so a later section still sees the harness it was written
+// against rather than this one's leftovers.
+const chainWas = { accounts: chain.rpc.getTokenAccountsByOwner, assets: chain.rpc.getAssetBatch, jup: chain.jup };
+{
+  // The dangerous case this feature always had. A position on Orca, Raydium or
+  // Meteora is held as an NFT - one unit, no decimals, no price anywhere - so
+  // it has exactly the shape of a spam airdrop. Burning it destroys the
+  // position and everything deposited in it, and there is no way back.
+  const owner = wallet(11);
+  const held = [
+    ['pos_orca', 'MintOrca1111111111111111111111111111111111', 'Orca Whirlpool Position', 'OWP'],
+    ['pos_ray', 'MintRay11111111111111111111111111111111111', 'Raydium Concentrated Liquidity', 'RCL'],
+    ['pos_met', 'MintMet11111111111111111111111111111111111', 'Meteora Position', null],
+    ['rcpt_kam', 'MintKam11111111111111111111111111111111111', 'Kamino Vault Receipt', null],
+    ['junk', 'MintJunk1111111111111111111111111111111111', 'FREE AIRDROP CLAIM NOW', 'SCAM']
+  ];
+  chain.rpc.getTokenAccountsByOwner = ([who, filter]) => {
+    if (filter.programId === TOKEN22) return { value: [] };
+    return { value: held.map(([pubkey, mint]) => ({
+      pubkey,
+      account: { lamports: 2039280, data: { parsed: { info: { mint, owner: who, state: 'initialized', tokenAmount: { amount: '1', decimals: 0, uiAmount: 1 } } } } }
+    })) };
+  };
+  chain.rpc.getAssetBatch = () => held.map(([, mint, name, symbol]) => ({
+    id: mint, content: { metadata: { name, symbol } }
+  }));
+  const env = freshEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+  // Priced, so nothing here is held back for the separate reason of a failed
+  // lookup: this section is only about what the thing is.
+  chain.jup = async () => Object.fromEntries(held.map(([, mint]) => [mint, { usdPrice: 0 }]));
+
+  const r = await call(env, 'GET', '/api/cleanup/scan?wallet=' + owner);
+  const by = Object.fromEntries((r.body.accounts || []).map((a) => [a.account, a]));
+
+  eq('an Orca position is kept', by.pos_orca.keep, true);
+  eq('a Raydium position is kept', by.pos_ray.keep, true);
+  eq('a Meteora position is kept', by.pos_met.keep, true);
+  eq('a vault receipt is kept', by.rcpt_kam.keep, true);
+  ok('and each one says why, in words somebody can act on',
+    /close or withdraw it where you opened it/i.test(by.pos_orca.keepWhy || ''), by.pos_orca.keepWhy);
+
+  // The feature still has to do its job.
+  eq('an actual spam airdrop is still burnable', by.junk.keep, false);
+  eq('and carries no warning it does not need', by.junk.keepWhy, null);
+}
+
+section('an empty account is closable whatever it once held');
+{
+  // Closing an empty account destroys nothing, so the position check must not
+  // leave somebody unable to reclaim the rent from a position they have
+  // already closed properly.
+  const owner = wallet(12);
+  chain.rpc.getTokenAccountsByOwner = ([who, filter]) => {
+    if (filter.programId === TOKEN22) return { value: [] };
+    return { value: [{
+      pubkey: 'spent_pos',
+      account: { lamports: 2039280, data: { parsed: { info: { mint: 'MintOrca1111111111111111111111111111111111', owner: who, state: 'initialized', tokenAmount: { amount: '0', decimals: 0, uiAmount: 0 } } } } }
+    }] };
+  };
+  chain.rpc.getAssetBatch = () => [{ id: 'MintOrca1111111111111111111111111111111111', content: { metadata: { name: 'Orca Whirlpool Position', symbol: 'OWP' } } }];
+  const env = freshEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+
+  const r = await call(env, 'GET', '/api/cleanup/scan?wallet=' + owner);
+  const a = (r.body.accounts || [])[0];
+  eq('the emptied position account is not held back', a.keep, false);
+  eq('its rent counts towards what can be reclaimed', r.body.emptyRentLamports, 2039280);
+}
+
+section('a price lookup that failed is not a price of zero');
+{
+  // Before this, every mint past the fiftieth went unpriced, and a lookup that
+  // failed outright looked the same as a token with no market. Both read on
+  // the page as a dash, which reads as "worthless".
+  const owner = wallet(13);
+  const many = Array.from({ length: 120 }, (_, i) => 'Mint' + String(i).padStart(40, '0'));
+  chain.rpc.getTokenAccountsByOwner = ([who, filter]) => {
+    if (filter.programId === TOKEN22) return { value: [] };
+    return { value: many.map((mint, i) => ({
+      pubkey: 'acct' + i,
+      account: { lamports: 2039280, data: { parsed: { info: { mint, owner: who, state: 'initialized', tokenAmount: { amount: '1000000', decimals: 6, uiAmount: 1 } } } } }
+    })) };
+  };
+  chain.rpc.getAssetBatch = () => [];
+  const env = freshEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+
+  const pages = [];
+  chain.jup = async (u) => {
+    const ids = (u.searchParams.get('ids') || '').split(',').filter(Boolean);
+    pages.push(ids.length);
+    return Object.fromEntries(ids.map((m) => [m, { usdPrice: 2 }]));
+  };
+  const r = await call(env, 'GET', '/api/cleanup/scan?wallet=' + owner);
+  ok('every mint is priced, not just the first fifty',
+    (r.body.accounts || []).every((a) => a.priced), (r.body.accounts || []).filter((a) => !a.priced).length + ' unpriced');
+  ok('asked for in pages of fifty', pages.length === 3 && pages[0] === 50, JSON.stringify(pages));
+  eq('and the page is told the prices are good', r.body.pricesOk, true);
+
+  // Now the lookup falls over.
+  chain.jup = async () => new Response('nope', { status: 500 });
+  const r2 = await call(env, 'GET', '/api/cleanup/scan?wallet=' + owner + '&fresh=1');
+  eq('a failed lookup is reported as such, not as no value', r2.body.pricesOk, false);
+  ok('and nothing claims a price it does not have',
+    (r2.body.accounts || []).every((a) => a.priced === false && a.usd === null), 'a price was invented');
+}
+
+chain.rpc.getTokenAccountsByOwner = chainWas.accounts;
+chain.rpc.getAssetBatch = chainWas.assets;
+chain.jup = chainWas.jup;
+if (!chainWas.accounts) delete chain.rpc.getTokenAccountsByOwner;
+if (!chainWas.assets) delete chain.rpc.getAssetBatch;
+
+// ═════════════════════════════════════════════════════════════════════════════
+
 section('the cleanup fee belongs to whoever\'s storefront reclaimed it');
 {
   // One build serves every creator. A creator helping their own audience

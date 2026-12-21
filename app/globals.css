@@ -1623,6 +1623,14 @@
     .cl-tagline > span { display: inline-block; }
     .cl-tag-nft { background: #FCE3EA; padding: 1px 6px; border-radius: 4px; margin-right: 4px; }
     .cl-tag-unpriced { background: #F8F0DE; padding: 1px 6px; border-radius: 4px; }
+
+    /* A liquidity position or a deposit receipt: shown, never burnable. */
+    .cl-row.cl-kept { opacity: 0.85; }
+    .cl-tag-keep { font-size: 0.72em; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+      background: var(--orange); color: #fff; }
+    .cl-keep-why { display: block; font-size: 0.8em; color: var(--ink-soft); margin-top: 3px; }
+    .cl-blind { color: var(--ink-soft); background: var(--card); border: var(--line);
+      border-radius: 12px; padding: 11px 13px; margin: 10px 0; }
     .cl-tag-nft { color: var(--crimson); }
     .cl-tag-unpriced { color: #B5821F; }
     .cl-worth { font-weight: 800; font-size: 0.84rem; flex-shrink: 0; font-variant-numeric: tabular-nums; }

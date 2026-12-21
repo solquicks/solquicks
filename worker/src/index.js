@@ -1051,7 +1051,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'game-shop-ranked-tickets-2026-12-21';
+const BUILD = 'cleanup-never-burns-a-position-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3198,6 +3198,64 @@ async function awardWeeklySwapPrizes(env) {
 /// rule every other paid thing on a site follows (treasuryFor). A site that is
 /// not live resolves to no treasury, and no treasury means no fee is added at
 /// all, so the holder simply keeps the whole of their rent.
+/// Things that look like junk and are not.
+///
+/// A liquidity position on Orca, Raydium or Meteora is held as an NFT: one
+/// unit, no decimals, usually no price anywhere. To this scanner that is the
+/// exact shape of a spam airdrop - and burning it destroys the position and
+/// everything deposited in it, with no way back. The same goes for the receipt
+/// a vault or lending market hands you for a deposit.
+///
+/// So these are recognised by what their metadata says they are and taken off
+/// the table entirely: shown, named, never offered for burning. The test is
+/// deliberately broad, because the cost of wrongly keeping a worthless token
+/// is that it stays in the wallet, and the cost of wrongly burning a position
+/// is somebody's money.
+const KEEP_WORDS = [
+  'whirlpool', 'position', 'liquidity', 'concentrated',
+  'vault', 'receipt', 'deposit', 'staked', 'stake account',
+  'kamino', 'marginfi', 'solend', 'meteora', 'orca', 'raydium', 'drift', 'lifinity'
+];
+const KEEP_SYMBOLS = ['owp', 'rcl', 'lp', 'mlp', 'kt'];
+
+function looksLikePosition(meta) {
+  const name = String((meta && meta.name) || '').toLowerCase();
+  const symbol = String((meta && meta.symbol) || '').toLowerCase();
+  if (!name && !symbol) return null;
+  if (KEEP_SYMBOLS.indexOf(symbol) >= 0) return 'symbol';
+  // "…-LP" and "LP-…" are the usual shape of a pool token's symbol.
+  if (/(^|[^a-z])lp([^a-z]|$)/.test(symbol) || /(^|[^a-z])lp([^a-z]|$)/.test(name)) return 'lp';
+  for (const w of KEEP_WORDS) if (name.indexOf(w) >= 0 || symbol.indexOf(w) >= 0) return w;
+  return null;
+}
+
+/// Every mint priced, not just the first fifty, and an honest answer about
+/// whether the lookup worked at all.
+///
+/// Before this, a wallet holding more than fifty kinds of token had the rest
+/// reported as unpriced, which reads on the page as "worth nothing". A lookup
+/// that failed outright read the same way. Both are now told apart from a
+/// token that genuinely has no market.
+async function pricesForMints(env, mints) {
+  const out = {};
+  let ok = true;
+  for (let i = 0; i < mints.length; i += 50) {
+    const page = mints.slice(i, i + 50);
+    try {
+      const got = await jupPrices(env, page);
+      // jupPrices answers {} both for "nothing here has a price" and for a
+      // failed request. A page of mints that returns nothing at all is treated
+      // as a failure, because that is the reading that keeps money safe.
+      if (!got || (Object.keys(got).length === 0 && page.length > 0)) ok = false;
+      else Object.assign(out, got);
+    } catch (e) {
+      ok = false;
+      await logError(env, 'cleanup.prices', (e && e.message) || e);
+    }
+  }
+  return { prices: out, ok: ok };
+}
+
 async function scanWallet(env, wallet, siteSlug) {
   const rows = [];
   for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
@@ -3248,8 +3306,11 @@ async function scanWallet(env, wallet, siteSlug) {
   }
 
   let prices = {};
+  let pricesOk = true;
   if (mints.length) {
-    try { prices = await jupPrices(env, mints.slice(0, 50)); } catch (e) { /* unpriced is handled below */ }
+    const got = await pricesForMints(env, mints);
+    prices = got.prices;
+    pricesOk = got.ok;
   }
 
   let emptyRent = 0;
@@ -3258,6 +3319,9 @@ async function scanWallet(env, wallet, siteSlug) {
     const price = prices[r.mint] && Number(prices[r.mint].usdPrice);
     const usd = price ? r.amount * price : null;
     if (r.amountRaw === '0' && !r.frozen) emptyRent += r.rent;
+    // An empty account holds nothing, so there is nothing to destroy by
+    // closing it - the check only matters where something is still in there.
+    const keep = r.amountRaw === '0' ? null : looksLikePosition(meta);
     return {
       account: r.account,
       mint: r.mint,
@@ -3274,12 +3338,20 @@ async function scanWallet(env, wallet, siteSlug) {
       image: meta.image || null,
       collection: meta.collection || null,
       usd: usd === null ? null : Math.round(usd * 100) / 100,
-      priced: price ? true : false
+      priced: price ? true : false,
+      // Never offered for burning, whatever the page does with the rest.
+      keep: !!keep,
+      keepWhy: keep ? 'This looks like a liquidity position or a deposit receipt. Burning it would ' +
+        'destroy what is in it. Close or withdraw it where you opened it.' : null
     };
   });
 
   return {
     accounts: out,
+    // False means a price lookup failed, not that these tokens are worthless.
+    // The page refuses to burn anything while it is false, because the two
+    // look identical on screen and only one of them is safe.
+    pricesOk: pricesOk,
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
     feePct: CLEANUP_FEE_PCT,
