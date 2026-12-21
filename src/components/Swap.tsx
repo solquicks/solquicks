@@ -7,6 +7,7 @@ import { BOARD_OPENS_AT, POINTS_API } from '@/lib/config';
 import { errorText, sendVersionedTx, tokenBalance } from '@/lib/send';
 import { getState, setState, useSiteState } from '@/lib/store';
 import { sendProtectedSwap, swapWithFee, systemTransferIx } from '@/lib/swaptx';
+import { siteParam, withSite } from '@/lib/site';
 import TokenSafety from './TokenSafety';
 import Stocks from './Stocks';
 
@@ -670,7 +671,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
 
     try {
       const res = await fetch(
-        POINTS_API + '/api/swap/quote?in=' + tIn.mint + '&out=' + tOut.mint + '&amount=' + amount + '&slippage=' + m.slippage + (pubkey() ? '&wallet=' + pubkey() : ''),
+        POINTS_API + '/api/swap/quote?in=' + tIn.mint + '&out=' + tOut.mint + '&amount=' + amount + '&slippage=' + m.slippage + (pubkey() ? '&wallet=' + pubkey() : '') + siteParam('&'),
         abort ? { signal: abort.signal } : undefined,
       );
       const d = await res.json();
@@ -944,12 +945,20 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
   const openReceipt = () => openSwapReceipt(m.lastSwap);
 
   // ── sending ──
-  const feeInstructions = async (feeTransfer: Any) => {
-    if (!feeTransfer || !(feeTransfer.lamports > 0) || !feeTransfer.to) return [];
+  // On a creator's storefront the fee arrives as two transfers — the
+  // storefront's three quarters and our quarter. They are weighed against the
+  // balance together and included together: paying one and silently dropping
+  // the other would either rob the creator or waive our own cut.
+  const feeInstructions = async (feeTransfer: Any, creatorTransfer?: Any) => {
+    const wanted = [feeTransfer, creatorTransfer].filter(
+      (t: Any) => t && t.lamports > 0 && t.to,
+    );
+    if (!wanted.length) return [];
     const owner = pubkey() as string;
+    const total = wanted.reduce((n: number, t: Any) => n + Number(t.lamports), 0);
     const sol = await tokenBalance(owner, SOL_MINT).catch(() => null);
-    if (sol === null || sol * 1e9 < feeTransfer.lamports + SWAP_SOL_RESERVE_LAMPORTS) return [];
-    return [systemTransferIx(owner, feeTransfer.to, feeTransfer.lamports)];
+    if (sol === null || sol * 1e9 < total + SWAP_SOL_RESERVE_LAMPORTS) return [];
+    return wanted.map((t: Any) => systemTransferIx(owner, t.to, Number(t.lamports)));
   };
   const reportFailure = (e: unknown) => {
     const msg = errorText(e);
@@ -1055,7 +1064,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
       const res = await fetch(POINTS_API + '/api/swap/build', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ quote: m.quote, user: pubkey(), speed: m.speed }),
+        body: JSON.stringify(withSite({ quote: m.quote, user: pubkey(), speed: m.speed })),
       });
       const d = await res.json();
       if (d.requote) {
@@ -1073,7 +1082,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
       step('Check your wallet…');
       let sig: string;
       try {
-        const extras = await feeInstructions(d.feeTransfer);
+        const extras = await feeInstructions(d.feeTransfer, d.creatorTransfer);
         sig = m.protect
           ? await sendProtectedSwap(d.swapTransaction, d.lastValidBlockHeight, extras, step)
           : await sendVersionedTx(await swapWithFee(d.swapTransaction, extras), d.lastValidBlockHeight, step);
