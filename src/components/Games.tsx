@@ -42,8 +42,20 @@ export default function Games() {
             Play Now →
           </div>
         </a>
+        <a href="/games/going-postal/" style={{ display:'block', marginTop: 20, textDecoration:'none', background:'linear-gradient(135deg,#14202a,#292a29)', borderRadius:16, overflow:'hidden', border:'1.5px solid rgba(225,185,127,0.3)', boxShadow:'0 4px 24px rgba(0,0,0,0.3)' }}>
+          <img src="/games/going-postal/preview.webp" width={800} height={450} alt="In-game view of the Going Postal loading docks" style={{ display:'block', width:'100%', height:'auto', objectFit:'cover' }} />
+          <div style={{ padding:'18px 24px', color:'#f5efe5' }}>
+            <div style={{ fontFamily:"'Baloo 2',sans-serif", fontSize:'1.35rem', fontWeight:800 }}>Going Postal</div>
+            <div style={{ color:'#c5c5ba', fontSize:'0.88rem', fontWeight:700, lineHeight:1.5, marginTop:4 }}>Five-area third-person action prototype. Destructible environments and industrial spaces. Desktop keyboard and mouse. Mature fictional violence.</div>
+            <div style={{ display:'flex', gap:10, marginTop:12 }}>
+              <span style={chip}>Prototype</span>
+              <span style={chip}>Single player</span>
+            </div>
+          </div>
+          <div style={{ background:'#b77b42', color:'#fff', fontFamily:"'Baloo 2',sans-serif", fontSize:'1rem', fontWeight:800, textAlign:'center', padding:12 }}>Play Now →</div>
+        </a>
         <p style={{ marginTop: 16, color: 'var(--muted,#7A6E8A)', fontSize: '0.85rem', fontWeight: 700, textAlign: 'center' }}>
-          More games in development. Play early, earn Fox Points.
+          Earn Fox Points in Moon Rangers. Going Postal is a separate playtest.
         </p>
       </div>
     </>
