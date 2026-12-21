@@ -292,14 +292,56 @@ async function getProfile(request, env, siteSlug) {
 
 /// What the page is allowed to know about somebody else. A profile row carries
 /// an email, which is nobody else's business.
+/// A picture is either an NFT the member holds or a photo they uploaded.
+///
+/// The difference matters after the fact, not just when it is set: an uploaded
+/// photo cannot stop being theirs, but an NFT can be sold the minute after. So
+/// the mint is kept, and the daily job re-checks it before paying the bonus.
+/// A photo is resized to a square in the browser and arrives as a data URL,
+/// checked by avatarProblem — the same path a creator's own picture takes. No
+/// bucket, nothing to host, and SVG is refused there because it is a document
+/// that can carry script.
+
+/// Does this wallet hold this exact NFT right now, and is it a Moon Ranger?
+/// Asked of the chain, never of the client: a member naming a mint they do not
+/// own would otherwise wear somebody else's picture and collect the bonus for
+/// it. Returns null when it is not theirs, so the caller cannot half-succeed.
+async function heldNft(env, wallet, mint) {
+  if (!isWallet(wallet) || !isWallet(mint)) return null;
+  const asset = await rpcCall(env, 'getAsset', { id: mint }).catch(function () { return null; });
+  if (!asset || !asset.id) return null;
+  if (!asset.ownership || asset.ownership.owner !== wallet) return null;
+  const c = asset.content || {};
+  const image = (c.links && c.links.image) || ((c.files || [])[0] || {}).cdn_uri || ((c.files || [])[0] || {}).uri || null;
+  // Only https. An ipfs:// or data: picture would either not load or would be
+  // a payload the page renders from a string a member chose.
+  if (!image || !/^https:\/\//i.test(String(image))) return null;
+  const ranger = (asset.grouping || []).some(function (g) {
+    return g && g.group_key === 'collection' && g.group_value === env.MOON_RANGERS_COLLECTION;
+  });
+  return {
+    image: String(image).slice(0, 400),
+    name: (c.metadata && c.metadata.name) || null,
+    ranger: !!ranger
+  };
+}
+
 function publicProfile(row) {
   if (!row) return null;
   return {
     id: row.id,
     handle: row.handle || null,
+    // One name, not two. `display` is a column that is no longer written; it is
+    // still read so a profile saved before migrations/012 keeps the name its
+    // owner chose rather than appearing to have been renamed.
     display: row.display || row.handle || null,
     bio: row.bio || null,
     wallet: row.wallet || null,
+    avatar: row.avatar || null,
+    avatarKind: row.avatar_kind || null,
+    avatarMint: row.avatar_mint || null,
+    x: row.x_handle || null,
+    website: row.website || null,
     ranger: null
   };
 }
@@ -1104,7 +1146,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'cleanup-safety-and-named-refunds-2026-12-21';
+const BUILD = 'profile-hub-identity-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4429,6 +4471,58 @@ async function markCartPaid(env, ref, signature) {
   return refunded;
 }
 
+/// Ten points a day for wearing a Moon Ranger as your picture, on top of the
+/// hundred a staked Ranger already earns.
+///
+/// Re-checked against the chain every day rather than trusted from the moment
+/// it was set: an NFT can be sold the minute after, and a bonus that kept
+/// paying afterwards would be paying for a Ranger somebody else now owns.
+///
+/// One row per profile per day, with the day in the primary key, so a sweep
+/// that runs twice — or a retry after a half-finished pass — cannot pay twice.
+const AVATAR_RANGER_POINTS = 10;
+
+async function payAvatarBonus(env) {
+  const day = new Date().toISOString().slice(0, 10);
+  const wearers = await env.DB.prepare(
+    "SELECT id, wallet, avatar_mint FROM profiles " +
+    "WHERE avatar_kind = 'nft' AND avatar_mint IS NOT NULL AND wallet IS NOT NULL LIMIT 500"
+  ).all().catch(function () { return null; });
+  if (!wearers || !wearers.results) return { paid: 0, checked: 0 };
+
+  let paid = 0, checked = 0;
+  for (const p of wearers.results) {
+    const already = await env.DB.prepare(
+      'SELECT 1 FROM avatar_bonus_days WHERE profile_id = ? AND day = ?'
+    ).bind(p.id, day).first();
+    if (already) continue;
+    checked++;
+    // A lookup that fails is not a holding that failed: skip, and the next
+    // pass pays it. Paying on a failed read would pay for a sold Ranger.
+    const held = await heldNft(env, p.wallet, p.avatar_mint).catch(function () { return null; });
+    if (!held || !held.ranger) continue;
+    // The record of payment goes in first. If awarding then fails, the day is
+    // marked and nobody is paid twice; a missed ten points is recoverable,
+    // paying it repeatedly every five minutes is not.
+    try {
+      await env.DB.prepare(
+        'INSERT INTO avatar_bonus_days (profile_id, day, mint, points, at) VALUES (?, ?, ?, ?, ?)'
+      ).bind(p.id, day, p.avatar_mint, AVATAR_RANGER_POINTS, Date.now()).run();
+    } catch (e) {
+      continue; // the primary key did its job: another pass got there first
+    }
+    try {
+      await ensurePlayer(env, p.wallet);
+      await addPoints(env, p.wallet, 'ranger-pfp', AVATAR_RANGER_POINTS);
+    } catch (e) {
+      await logError(env, 'avatarBonus.award', (e && e.message) || e);
+      continue;
+    }
+    paid++;
+  }
+  return { paid: paid, checked: checked };
+}
+
 /// A paid bundle turns its held sessions into confirmed ones — they have
 /// nothing left to pay. Done after the bundle row is marked, never before: if
 /// this fails halfway the money is already recorded against the bundle and the
@@ -5315,6 +5409,11 @@ export default {
     // One gap reading per xStock, so the Stocks view can say what is normal.
     ctx.waitUntil(recordStockGaps(financeDeps(), env).catch(function (e) {
       return logError(env, 'stockGaps', e && e.message);
+    }));
+    // Ten points a day for wearing a Moon Ranger, re-checked against the chain
+    // each pass so a sold Ranger stops earning.
+    ctx.waitUntil(payAvatarBonus(env).catch(function (e) {
+      return logError(env, 'avatarBonus', e && e.message);
     }));
 
     const h = await healthCheck(env);
@@ -6370,6 +6469,7 @@ export default {
           profile: Object.assign(publicProfile(profile), {
             email: profile.email || null,
             emailOk: !!profile.email_ok,
+            newsletter: !!profile.newsletter,
             // Reported from the allowance rather than checked twice, so the
             // badge and what the member may actually post cannot disagree.
             ranger: allowed >= WISHLIST_LIMIT.ranger
@@ -6379,6 +6479,82 @@ export default {
             allowed: allowed
           }
         });
+      }
+
+      // A picture is set here rather than through /api/profile, because the
+      // two sources need different checks: a photo is validated as bytes, an
+      // NFT is validated against the chain.
+      if (path === '/api/profile/avatar' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+
+        let avatar = null, kind = null, mint = null, ranger = false;
+        if (body.clear === true) {
+          // Nothing more to do: all three columns go back to null together, so
+          // a cleared picture can never leave a stale mint earning the bonus.
+        } else if (typeof body.mint === 'string' && body.mint) {
+          if (!profile.wallet) {
+            return json(request, env, { error: 'Connect a wallet to use an NFT as your picture.' }, 400);
+          }
+          const held = await heldNft(env, profile.wallet, body.mint.trim());
+          if (!held) return json(request, env, { error: 'That NFT is not in your wallet.' }, 403);
+          avatar = held.image; kind = 'nft'; mint = body.mint.trim(); ranger = held.ranger;
+        } else if (typeof body.photo === 'string' && body.photo) {
+          const problem = avatarProblem(body.photo);
+          if (problem) return json(request, env, { error: problem }, 400);
+          avatar = body.photo; kind = 'upload';
+        } else {
+          return json(request, env, { error: 'Send a photo or an NFT.' }, 400);
+        }
+
+        await env.DB.prepare(
+          'UPDATE profiles SET avatar = ?, avatar_kind = ?, avatar_mint = ?, updated_at = ? WHERE id = ?'
+        ).bind(avatar, kind, mint, Date.now(), profile.id).run();
+        // A picture that is no longer a Ranger stops earning the moment it
+        // changes, rather than waiting for the next nightly pass.
+        if (!ranger) {
+          await env.DB.prepare("DELETE FROM avatar_bonus_days WHERE profile_id = ? AND day = ?")
+            .bind(profile.id, new Date().toISOString().slice(0, 10)).run().catch(function () {});
+        }
+        const fresh = await env.DB.prepare('SELECT * FROM profiles WHERE id = ?').bind(profile.id).first();
+        return json(request, env, {
+          profile: Object.assign(publicProfile(fresh), {
+            email: fresh.email || null, emailOk: !!fresh.email_ok, newsletter: !!fresh.newsletter
+          }),
+          rangerPfp: ranger
+        });
+      }
+
+      // The NFTs this member could use. Read from the chain each time rather
+      // than remembered: a picture list that outlives the holding is how
+      // somebody ends up choosing a token they have already sold.
+      if (path === '/api/profile/nfts' && request.method === 'GET') {
+        const profile = await getProfile(request, env, siteOf(url, null));
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        if (!profile.wallet) return json(request, env, { nfts: [] });
+        const owned = await searchAssets(env, {
+          ownerAddress: profile.wallet, burnt: false, page: 1, limit: 60
+        }).catch(function () { return null; });
+        if (!owned) return json(request, env, { nfts: [], unavailable: true });
+        const list = [];
+        for (const a of (owned.items || owned || [])) {
+          const c = (a && a.content) || {};
+          const image = (c.links && c.links.image) || ((c.files || [])[0] || {}).cdn_uri || null;
+          if (!a.id || !image || !/^https:\/\//i.test(String(image))) continue;
+          list.push({
+            mint: a.id,
+            image: String(image).slice(0, 400),
+            name: (c.metadata && c.metadata.name) || null,
+            ranger: (a.grouping || []).some(function (g) {
+              return g && g.group_key === 'collection' && g.group_value === env.MOON_RANGERS_COLLECTION;
+            })
+          });
+        }
+        // Rangers first: they are the ones worth 10 points a day.
+        list.sort(function (x, y) { return (y.ranger ? 1 : 0) - (x.ranger ? 1 : 0); });
+        return json(request, env, { nfts: list.slice(0, 48) });
       }
 
       if (path === '/api/profile' && request.method === 'POST') {
@@ -6403,13 +6579,45 @@ export default {
           fields.push('handle = ?');
           values.push(handle);
         }
-        if (typeof body.display === 'string') {
-          fields.push('display = ?');
-          values.push(body.display.trim().slice(0, 60) || null);
-        }
+        // `display` is no longer accepted. A member needs one name, and the
+        // handle above is it — two fields for the same thing was the first
+        // thing anybody asked about the old page.
         if (typeof body.bio === 'string') {
           fields.push('bio = ?');
           values.push(body.bio.trim().slice(0, 280) || null);
+        }
+        if (typeof body.x === 'string') {
+          // Stored as the handle, never as a URL built from it: what somebody
+          // types here is as likely to be "@me", "x.com/me" or a full link, and
+          // the page decides how to render one handle rather than storing three
+          // shapes of the same thing.
+          const x = body.x.trim().replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, '').replace(/^@/, '').replace(/\/.*$/, '');
+          if (x && !/^[A-Za-z0-9_]{1,15}$/.test(x)) {
+            return json(request, env, { error: 'An X handle is up to 15 letters, numbers or underscores.' }, 400);
+          }
+          fields.push('x_handle = ?');
+          values.push(x || null);
+        }
+        if (typeof body.website === 'string') {
+          const raw = body.website.trim();
+          let site = null;
+          if (raw) {
+            // Only http(s), and only something that parses. A `javascript:`
+            // href saved here would run in every visitor's page the moment the
+            // profile was shown.
+            let u = null;
+            try { u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch (e) { u = null; }
+            if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname.includes('.')) {
+              return json(request, env, { error: 'That does not look like a web address.' }, 400);
+            }
+            site = u.toString().slice(0, 200);
+          }
+          fields.push('website = ?');
+          values.push(site);
+        }
+        if (typeof body.newsletter === 'boolean') {
+          fields.push('newsletter = ?', 'newsletter_at = ?');
+          values.push(body.newsletter ? 1 : 0, body.newsletter ? Date.now() : null);
         }
         if (!fields.length) return json(request, env, { error: 'Nothing to change.' }, 400);
 

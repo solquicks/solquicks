@@ -5,6 +5,9 @@ import { profileApi, signedIn } from '@/lib/profile';
 import { siteParam, withSite } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { short } from '@/lib/wallet/wallet';
+import FoxPoints from './FoxPoints';
+import WalletManager from './WalletManager';
+import Wishlist from './Wishlist';
 
 interface Me {
   id: string;
@@ -14,12 +17,25 @@ interface Me {
   wallet: string | null;
   email: string | null;
   emailOk: boolean;
+  newsletter: boolean;
   ranger: boolean;
+  avatar: string | null;
+  avatarKind: string | null;
+  avatarMint: string | null;
+  x: string | null;
+  website: string | null;
 }
 
 interface Allowance {
   used: number;
   allowed: number;
+}
+
+interface Nft {
+  mint: string;
+  image: string;
+  name: string | null;
+  ranger: boolean;
 }
 
 export interface AccountProps {
@@ -28,9 +44,38 @@ export interface AccountProps {
   onSwitch: (tab: string) => void;
 }
 
-// A member's own page. Everyone who signs in gets one, by wallet or by email,
-// because a community cannot be built only out of people who already hold a
-// Solana wallet.
+type Pane = 'profile' | 'points' | 'wallet' | 'wishlist';
+
+const PANES: { id: Pane; name: string }[] = [
+  { id: 'profile', name: 'Profile' },
+  { id: 'points', name: 'Fox Points' },
+  { id: 'wallet', name: 'Wallet manager' },
+  { id: 'wishlist', name: 'Wishlist' },
+];
+
+/**
+ * A photo, shrunk to a 256px square in the browser before it is sent. The
+ * worker only accepts a data URL of a raster image, and only a small one, so
+ * resizing here is what makes an ordinary phone photo acceptable at all.
+ * Never SVG: that is a document that can carry script.
+ */
+async function squarePhoto(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  if (!g) throw new Error('no canvas');
+  // Cover, not stretch: take the middle square of whatever shape they gave us.
+  const edge = Math.min(bitmap.width, bitmap.height);
+  g.drawImage(bitmap, (bitmap.width - edge) / 2, (bitmap.height - edge) / 2, edge, edge, 0, 0, size, size);
+  return canvas.toDataURL('image/webp', 0.85);
+}
+
+// A member's own page, and the hub the rest of their things hang off. Everyone
+// who signs in gets one, by wallet or by email, because a community cannot be
+// built only out of people who already hold a Solana wallet.
 export default function Account({ active, onConnect, onSwitch }: AccountProps) {
   const state = useSiteState();
   const wallet = state.wallet.pubkey;
@@ -41,16 +86,23 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
+  const [pane, setPane] = useState<Pane>('profile');
+  const [editing, setEditing] = useState(false);
+
+  // Choosing a picture.
+  const [picking, setPicking] = useState(false);
+  const [nfts, setNfts] = useState<Nft[] | null>(null);
 
   // The editable fields, kept apart from `me` so a half-typed handle is never
   // mistaken for what is saved.
-  const [draft, setDraft] = useState({ handle: '', display: '', bio: '' });
+  const [draft, setDraft] = useState({ handle: '', bio: '', x: '', website: '', newsletter: false });
   const [dirty, setDirty] = useState(false);
 
   // Adding an email to a wallet account, or signing in with one.
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [sent, setSent] = useState(false);
+  const [wantsMail, setWantsMail] = useState(true);
 
   const load = useCallback(async () => {
     const r = await profileApi<{ profile?: Me | null; wishlist?: Allowance }>('/api/profile' + siteParam('?'));
@@ -61,8 +113,10 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
       if (!dirty) {
         setDraft({
           handle: r.profile.handle || '',
-          display: r.profile.display || '',
           bio: r.profile.bio || '',
+          x: r.profile.x || '',
+          website: r.profile.website || '',
+          newsletter: !!r.profile.newsletter,
         });
       }
     } else {
@@ -86,10 +140,46 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
     setBusy(false);
     if (r && r.profile) {
       setDirty(false);
+      setEditing(false);
       setMsg('Saved.');
       await load();
     } else {
       setMsg((r && r.error) || 'That could not be saved.');
+    }
+  }
+
+  async function openPicker() {
+    setPicking(true);
+    if (nfts !== null) return;
+    const r = await profileApi<{ nfts?: Nft[] }>('/api/profile/nfts' + siteParam('?'));
+    setNfts((r && r.nfts) || []);
+  }
+
+  async function setPicture(body: Record<string, unknown>) {
+    setBusy(true);
+    setMsg('');
+    const r = await profileApi<{ profile?: Me; error?: string; rangerPfp?: boolean }>('/api/profile/avatar', {
+      method: 'POST',
+      body: withSite(body),
+    });
+    setBusy(false);
+    if (r && r.profile) {
+      setPicking(false);
+      setMsg(r.rangerPfp ? 'Picture set. That Ranger earns you 10 points a day.' : 'Picture set.');
+      await load();
+    } else {
+      setMsg((r && r.error) || 'That picture could not be set.');
+    }
+  }
+
+  async function onPhoto(file: File | null | undefined) {
+    if (!file) return;
+    setMsg('');
+    try {
+      const photo = await squarePhoto(file);
+      await setPicture({ photo });
+    } catch {
+      setMsg('That file could not be read as a picture.');
     }
   }
 
@@ -120,6 +210,10 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
     if (r && r.ok) {
       setSent(false);
       setCode('');
+      // Consent is recorded with the address, not asked for again later.
+      if (wantsMail) {
+        await profileApi('/api/profile', { method: 'POST', body: withSite({ newsletter: true }) });
+      }
       setMsg('Email confirmed.');
       await load();
     } else {
@@ -143,99 +237,251 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
 
   if (!loaded) return <div className="acct"><p className="acct-lead">Loading…</p></div>;
 
+  const name = me?.display || me?.handle || (wallet ? short(wallet) : 'Member');
+  const initial = (me?.handle || 'm').slice(0, 1).toUpperCase();
+
   return (
     <div className="acct">
-      <h2>Your profile</h2>
+      {/* The identity banner. It stays put whichever tab is open, because it is
+          the answer to "whose page is this". */}
+      <div className="acct-hero">
+        <button
+          type="button" className="acct-pfp" id="acct-pfp" onClick={openPicker}
+          aria-label="Change your picture"
+        >
+          {me?.avatar
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={me.avatar} alt="" />
+            : <span className="acct-pfp-letter">{initial}</span>}
+          <span className="acct-pfp-edit">Change</span>
+        </button>
 
-      <div className="acct-card">
-        <div className="acct-who">
-          <span className="acct-name" id="acct-name">
-            {me?.display || me?.handle || (wallet ? short(wallet) : 'Member')}
-          </span>
-          {me?.ranger && <span className="acct-badge" id="acct-ranger">Moon Ranger</span>}
+        <div className="acct-hero-who">
+          <div className="acct-who">
+            <span className="acct-name" id="acct-name">{name}</span>
+            {me?.ranger && <span className="acct-badge" id="acct-ranger">Moon Ranger</span>}
+            {me?.avatarKind === 'nft' && me?.ranger && (
+              <span className="acct-badge acct-badge-earn" id="acct-pfp-bonus">+10 / day</span>
+            )}
+          </div>
+          {me?.bio && <p className="acct-bio-line">{me.bio}</p>}
+          <div className="acct-links">
+            {me?.x && (
+              <a className="acct-link" href={'https://x.com/' + me.x} target="_blank" rel="noopener noreferrer">
+                𝕏 @{me.x}
+              </a>
+            )}
+            {me?.website && (
+              <a className="acct-link" href={me.website} target="_blank" rel="noopener noreferrer">
+                {me.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+              </a>
+            )}
+            {wallet && <span className="acct-link" id="acct-wallet">{short(wallet)}</span>}
+          </div>
         </div>
-        {wallet && <p className="acct-meta" id="acct-wallet">{short(wallet)}</p>}
-        <p className="acct-meta" id="acct-email">
-          {me?.email
-            ? me.emailOk
-              ? me.email + ' · confirmed'
-              : me.email + ' · not confirmed yet'
-            : 'No email yet'}
-        </p>
+
+        <button type="button" className="acct-edit" id="acct-edit" onClick={() => setEditing((e) => !e)}>
+          {editing ? 'Close' : 'Edit'}
+        </button>
       </div>
 
-      {/* An email is not required, but almost everything sociable needs a way
-          to reach somebody, so it is worth asking for plainly. */}
-      {!me?.emailOk && (
-        <div className="acct-card">
-          <h3>Add an email</h3>
+      {/* Picking a picture: what they hold, or a photo. */}
+      {picking && (
+        <div className="acct-card acct-picker" id="acct-picker">
+          <h3>Your picture</h3>
+          <div className="acct-pick-row">
+            <label className="acct-cta acct-upload">
+              Upload a photo
+              <input
+                type="file" id="acct-photo" accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => void onPhoto(e.target.files && e.target.files[0])}
+              />
+            </label>
+            {me?.avatar && (
+              <button type="button" className="acct-ghost" id="acct-pfp-clear" onClick={() => void setPicture({ clear: true })}>
+                Remove
+              </button>
+            )}
+            <button type="button" className="acct-ghost" onClick={() => setPicking(false)}>Cancel</button>
+          </div>
           <p className="acct-why">
-            It is how we tell you a wishlist item sold, or ask where a parcel should go. We never
-            show it to anyone else.
+            A Moon Ranger as your picture earns 10 points a day, for as long as you hold it.
           </p>
-          {!sent ? (
-            <>
-              <input
-                id="acct-email-in" type="email" placeholder="you@example.com"
-                value={email} onChange={(e) => setEmail(e.target.value)}
-              />
-              <button type="button" id="acct-send-code" disabled={busy || !email.includes('@')} onClick={sendCode}>
-                Send a code
-              </button>
-            </>
-          ) : (
-            <>
-              <input
-                id="acct-code" type="text" inputMode="numeric" placeholder="Six-digit code"
-                value={code} onChange={(e) => setCode(e.target.value)}
-              />
-              <button type="button" id="acct-confirm-code" disabled={busy || code.length < 6} onClick={confirmCode}>
-                Confirm
-              </button>
-            </>
+          {nfts === null && <p className="acct-meta">Looking in your wallet…</p>}
+          {nfts !== null && nfts.length === 0 && (
+            <p className="acct-meta" id="acct-no-nfts">
+              {wallet ? 'No NFTs in this wallet yet.' : 'Connect a wallet to use an NFT.'}
+            </p>
+          )}
+          {nfts !== null && nfts.length > 0 && (
+            <div className="acct-nfts" id="acct-nfts">
+              {nfts.map((n) => (
+                <button
+                  type="button" key={n.mint} className={'acct-nft' + (n.ranger ? ' is-ranger' : '')}
+                  disabled={busy} onClick={() => void setPicture({ mint: n.mint })}
+                  title={n.name || n.mint}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={n.image} alt={n.name || ''} loading="lazy" />
+                  {n.ranger && <span className="acct-nft-tag">+10</span>}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}
 
-      <div className="acct-card">
-        <h3>How you appear</h3>
-        <label className="acct-label" htmlFor="acct-handle">Handle</label>
-        <input
-          id="acct-handle" type="text" placeholder="foxfan" maxLength={24}
-          value={draft.handle}
-          onChange={(e) => { setDraft({ ...draft, handle: e.target.value }); setDirty(true); }}
-        />
-        <label className="acct-label" htmlFor="acct-display">Display name</label>
-        <input
-          id="acct-display" type="text" placeholder="Fox Fan" maxLength={48}
-          value={draft.display}
-          onChange={(e) => { setDraft({ ...draft, display: e.target.value }); setDirty(true); }}
-        />
-        <label className="acct-label" htmlFor="acct-bio">About you</label>
-        <textarea
-          id="acct-bio" rows={3} maxLength={280} placeholder="A line or two."
-          value={draft.bio}
-          onChange={(e) => { setDraft({ ...draft, bio: e.target.value }); setDirty(true); }}
-        />
-        <button type="button" id="acct-save" disabled={busy || !dirty} onClick={save}>
-          {dirty ? 'Save' : 'Saved'}
-        </button>
+      <div className="acct-tabs" role="tablist" id="acct-tabs">
+        {PANES.map((p) => (
+          <button
+            type="button" key={p.id} role="tab" aria-selected={pane === p.id}
+            id={'acct-tab-' + p.id}
+            className={'acct-tab' + (pane === p.id ? ' on' : '')}
+            onClick={() => setPane(p.id)}
+          >
+            {p.name}
+          </button>
+        ))}
       </div>
 
-      {allowance && (
-        <div className="acct-card">
-          <h3>Community wishlist</h3>
-          <p className="acct-meta" id="acct-allowance">
-            {allowance.used} of {allowance.allowed} {allowance.allowed === 1 ? 'item' : 'items'} posted
-          </p>
-          <p className="acct-why">
-            {me?.ranger
-              ? 'Holding a Moon Ranger, so you can list three.'
-              : 'Hold a Moon Ranger and you can list three instead of one.'}
-          </p>
-          <button type="button" className="acct-cta" id="acct-to-wishlist" onClick={() => onSwitch('wishlist')}>
-            Go to the wishlist
-          </button>
+      {pane === 'profile' && (
+        <>
+          {/* An email is not required, but almost everything sociable needs a
+              way to reach somebody, so it is worth asking for plainly. */}
+          {!me?.emailOk && (
+            <div className="acct-card">
+              <h3>Add an email</h3>
+              <p className="acct-why">
+                It is how we tell you a wishlist item sold, or ask where a parcel should go. We never
+                show it to anyone else.
+              </p>
+              {!sent ? (
+                <>
+                  <input
+                    id="acct-email-in" type="email" placeholder="you@example.com"
+                    value={email} onChange={(e) => setEmail(e.target.value)}
+                  />
+                  <button type="button" id="acct-send-code" disabled={busy || !email.includes('@')} onClick={sendCode}>
+                    Send a code
+                  </button>
+                </>
+              ) : (
+                <>
+                  <input
+                    id="acct-code" type="text" inputMode="numeric" placeholder="Six-digit code"
+                    value={code} onChange={(e) => setCode(e.target.value)}
+                  />
+                  {/* Consent is taken with the address rather than asked for
+                      later, so the list is honest from the first member. */}
+                  <label className="acct-check" htmlFor="acct-mail-opt">
+                    <input
+                      id="acct-mail-opt" type="checkbox" checked={wantsMail}
+                      onChange={(e) => setWantsMail(e.target.checked)}
+                    />
+                    <span>
+                      <b>Send me news and deals</b>
+                      <em>Announcements by email. Leave it off and you will still see them here.</em>
+                    </span>
+                  </label>
+                  <button type="button" id="acct-confirm-code" disabled={busy || code.length < 6} onClick={confirmCode}>
+                    Confirm
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="acct-card">
+            <h3>Your details</h3>
+            <p className="acct-meta" id="acct-email">
+              {me?.email
+                ? me.emailOk
+                  ? me.email + ' · confirmed'
+                  : me.email + ' · not confirmed yet'
+                : 'No email yet'}
+            </p>
+
+            <label className="acct-label" htmlFor="acct-handle">Username</label>
+            <input
+              id="acct-handle" type="text" placeholder="foxfan" maxLength={24}
+              value={draft.handle}
+              onChange={(e) => { setDraft({ ...draft, handle: e.target.value }); setDirty(true); }}
+            />
+
+            <label className="acct-label" htmlFor="acct-bio">About you</label>
+            <textarea
+              id="acct-bio" rows={3} maxLength={280} placeholder="A line or two."
+              value={draft.bio}
+              onChange={(e) => { setDraft({ ...draft, bio: e.target.value }); setDirty(true); }}
+            />
+
+            <div className="acct-two">
+              <div>
+                <label className="acct-label" htmlFor="acct-x">X</label>
+                <input
+                  id="acct-x" type="text" placeholder="@you" maxLength={40}
+                  value={draft.x}
+                  onChange={(e) => { setDraft({ ...draft, x: e.target.value }); setDirty(true); }}
+                />
+              </div>
+              <div>
+                <label className="acct-label" htmlFor="acct-website">Website</label>
+                <input
+                  id="acct-website" type="text" placeholder="you.com" maxLength={200}
+                  value={draft.website}
+                  onChange={(e) => { setDraft({ ...draft, website: e.target.value }); setDirty(true); }}
+                />
+              </div>
+            </div>
+
+            {me?.emailOk && (
+              <label className="acct-check" htmlFor="acct-newsletter">
+                <input
+                  id="acct-newsletter" type="checkbox" checked={draft.newsletter}
+                  onChange={(e) => { setDraft({ ...draft, newsletter: e.target.checked }); setDirty(true); }}
+                />
+                <span>
+                  <b>Send me news and deals</b>
+                  <em>Announcements by email. Leave it off and you will still see them here.</em>
+                </span>
+              </label>
+            )}
+
+            <button type="button" id="acct-save" disabled={busy || !dirty} onClick={save}>
+              {dirty ? 'Save' : 'Saved'}
+            </button>
+          </div>
+
+          {allowance && (
+            <div className="acct-card">
+              <h3>Community wishlist</h3>
+              <p className="acct-meta" id="acct-allowance">
+                {allowance.used} of {allowance.allowed} {allowance.allowed === 1 ? 'item' : 'items'} posted
+              </p>
+              <p className="acct-why">
+                {me?.ranger
+                  ? 'Holding a Moon Ranger, so you can list three.'
+                  : 'Hold a Moon Ranger and you can list three instead of one.'}
+              </p>
+              <button type="button" className="acct-cta" id="acct-to-wishlist" onClick={() => setPane('wishlist')}>
+                Go to the wishlist
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Points and the wallet tools moved in here to take two tabs off the
+          main nav. They are the same components, not copies of them. */}
+      {pane === 'points' && <div className="acct-pane" id="acct-pane-points"><FoxPoints /></div>}
+      {pane === 'wallet' && (
+        <div className="acct-pane" id="acct-pane-wallet">
+          <WalletManager side="cleanup" both active onConnect={async () => onConnect()} onSwitch={onSwitch} />
+        </div>
+      )}
+      {pane === 'wishlist' && (
+        <div className="acct-pane" id="acct-pane-wishlist">
+          <Wishlist active onConnect={onConnect} />
         </div>
       )}
 
