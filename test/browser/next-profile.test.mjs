@@ -9,6 +9,20 @@
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
 
+// Two from the owner, one of them unread.
+const NOTES = {
+  announcements: [
+    { id: 'a2', kind: 'deal', title: 'Half price today', body: 'On everything.',
+      at: Date.now() - 3600000, unread: true },
+    { id: 'a1', kind: 'news', title: 'The wishlist is open', body: 'Post something you would like.',
+      at: Date.now() - 5 * 86400000, unread: false },
+  ],
+  unread: 1,
+  signedIn: true,
+  // An ordinary member: no compose box.
+  owner: false,
+};
+
 const env = await start();
 
 const ME = {
@@ -22,7 +36,10 @@ const ME = {
 try {
   const b = await open(env, env.NEW, '/', {
     wallet: true, signedIn: true,
-    worker: (p) => (p === '/api/profile' ? ME : p === '/api/logout' ? { ok: true } : undefined),
+    worker: (p) => (p === '/api/profile' ? ME
+      : p === '/api/announcements' ? NOTES
+      : p === '/api/announcements/seen' ? { ok: true, unread: 0 }
+      : p === '/api/logout' ? { ok: true } : undefined),
   });
   await connect(b.page);
 
@@ -60,6 +77,31 @@ try {
   eq('Save is off until something changes', await b.page.isDisabled('#acct-save'), true);
   await b.page.fill('#acct-bio', 'Here for the rangers and the kettle.');
   eq('and on once it has', await b.page.isDisabled('#acct-save'), false);
+
+  // ── the tabs, and the owner's inbox ──
+  eq('the moved tabs are here', await b.page.isVisible('#acct-tab-points'), true);
+  eq('and the wallet manager with them', await b.page.isVisible('#acct-tab-wallet'), true);
+
+  // The badge is right before the tab has ever been opened, because the list
+  // is fetched with the profile rather than when the tab is clicked.
+  eq('unread is shown on the tab', (await b.page.textContent('#acct-unread')).trim(), '1');
+
+  await b.page.click('#acct-tab-inbox');
+  await b.page.waitForSelector('#acct-pane-inbox');
+  const inbox = await b.page.innerText('#acct-pane-inbox');
+  ok('the newest announcement is there', inbox.includes('Half price today'), inbox);
+  ok('and the older one too', inbox.includes('The wishlist is open'), inbox);
+  ok('labelled by what it is', inbox.includes('Deal'), inbox);
+  ok('and dated in words', /today|hours? ago|days ago/i.test(inbox), inbox);
+
+  eq('only the unread one is tinted',
+    await b.page.locator('.acct-note.unread').count(), 1);
+  // A member is not the owner, so nothing to post with.
+  eq('an ordinary member gets no compose box', await b.page.isVisible('#acct-compose'), false);
+
+  // Opening the tab clears the badge.
+  await b.page.waitForFunction(() => !document.querySelector('#acct-unread'));
+  eq('opening it clears the count', await b.page.isVisible('#acct-unread'), false);
 
   await b.close();
 } finally {
