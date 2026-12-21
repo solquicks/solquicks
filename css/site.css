@@ -1379,6 +1379,39 @@
       border: var(--line); border-radius: 999px; background: var(--orange); color: #fff;
     }
     .wl-empty { color: var(--ink-soft); padding: 14px 0; }
+
+    /* The wallet chip's own menu, and the member page behind it. */
+    .wallet-wrap { position: relative; display: inline-flex; }
+    .wallet-menu { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60;
+      min-width: 160px; background: var(--card); border: var(--line);
+      border-radius: 12px; box-shadow: var(--pop); overflow: hidden; }
+    .wallet-menu[hidden] { display: none; }
+    .wallet-item { display: block; width: 100%; text-align: left; font: inherit;
+      font-weight: 700; cursor: pointer; padding: 11px 14px; border: 0;
+      background: transparent; color: var(--ink); }
+    .wallet-item:hover { background: var(--bg); }
+    .wallet-item.danger { color: var(--orange); }
+
+    .acct { padding: 4px 0 8px; }
+    .acct-lead, .acct-or, .acct-why { color: var(--ink-soft); }
+    .acct-or { font-size: 0.92em; margin-top: 10px; }
+    .acct-card { background: var(--card); border: var(--line); border-radius: 14px;
+      padding: 14px; margin-bottom: 14px; }
+    .acct-card h3 { margin: 0 0 6px; }
+    .acct-who { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .acct-name { font-weight: 900; font-size: 1.15em; }
+    .acct-badge { font-size: 0.78em; font-weight: 800; padding: 3px 9px;
+      border-radius: 999px; background: var(--orange); color: #fff; }
+    .acct-meta { color: var(--ink-soft); margin: 6px 0 0; }
+    .acct-label { display: block; font-weight: 800; font-size: 0.88em; margin: 10px 0 4px; }
+    .acct input, .acct textarea { width: 100%; font: inherit; padding: 10px 12px;
+      border: var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); }
+    .acct textarea { resize: vertical; }
+    .acct button { font: inherit; font-weight: 800; cursor: pointer; margin-top: 10px;
+      padding: 10px 16px; border: var(--line); border-radius: 999px;
+      background: var(--orange); color: #fff; box-shadow: var(--pop); }
+    .acct button:disabled { opacity: 0.5; cursor: default; }
+    .acct-msg { margin-top: 10px; color: var(--ink-soft); }
     .wl-ask, .wl-orders { background: var(--card); border: var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
     .wl-ask h3, .wl-orders h3 { margin: 0 0 8px; }
     .wl-ask input { width: 100%; font: inherit; padding: 10px 12px; margin-bottom: 8px;

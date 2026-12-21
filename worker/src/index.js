@@ -1051,7 +1051,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'wishlist-buying-through-sp3nd-2026-12-20';
+const BUILD = 'member-profile-page-2026-12-20';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -6213,14 +6213,18 @@ export default {
         const profile = await getProfile(request, env, site);
         if (!profile) return json(request, env, { profile: null });
         const used = await wishlistUsed(env, profile.id, site);
+        const allowed = await wishlistAllowance(env, profile);
         return json(request, env, {
           profile: Object.assign(publicProfile(profile), {
             email: profile.email || null,
-            emailOk: !!profile.email_ok
+            emailOk: !!profile.email_ok,
+            // Reported from the allowance rather than checked twice, so the
+            // badge and what the member may actually post cannot disagree.
+            ranger: allowed >= WISHLIST_LIMIT.ranger
           }),
           wishlist: {
             used: used,
-            allowed: await wishlistAllowance(env, profile)
+            allowed: allowed
           }
         });
       }
