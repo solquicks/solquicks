@@ -1146,7 +1146,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'profile-hub-identity-2026-12-21';
+const BUILD = 'swap-splits-with-the-creator-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2679,7 +2679,7 @@ const LAUNCH_SOCIALS = [
 ];
 
 const LAUNCH_FEATURES = [
-  { id: 'swap',      name: 'Token Swap', earns: true, live: false, blurb: 'Every Solana token, routed by Jupiter. You take a fee on every swap.' },
+  { id: 'swap',      name: 'Token Swap', earns: true, live: true,  blurb: 'Every Solana token, routed by Jupiter. You keep three quarters of the fee on every swap, paid to your wallet as the swap lands.' },
   { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Sell merch or anything physical, paid in crypto.' },
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
   { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
@@ -3496,6 +3496,50 @@ async function treasuryFor(env, siteSlug) {
   const row = await env.DB.prepare("SELECT wallet FROM sites WHERE slug = ? AND status = 'live'")
     .bind(siteSlug).first();
   return row ? row.wallet : null;
+}
+
+/// A swap on a creator's storefront earns both of us.
+///
+/// Jupiter takes exactly one fee account per swap, and it must be a token
+/// account of a Jupiter referral account for that one mint, so Jupiter itself
+/// can never split a fee between two parties. Paying the creator in the
+/// swapped token is worse: it would mean creating a token account for every
+/// creator against every token anybody ever swaps, at about a third of a
+/// dollar of rent each, for ever.
+///
+/// So on a creator's storefront the fee does not go through Jupiter at all.
+/// It is charged in SOL instead — the same path this worker already takes for
+/// any pair Jupiter has no fee account for — and appended to the swapper's own
+/// transaction as two plain transfers: three quarters to the wallet the
+/// storefront is already paid at, one quarter to us. One signature, both paid
+/// the moment the swap lands, and nothing of the creator's is ever held here.
+///
+/// The swapper pays the same rate as on solquicks.com itself. A Moon Ranger
+/// still pays half.
+const CREATOR_SWAP_SHARE_PCT = 75;
+
+/// Floor our side, so the rounding of an odd total falls to the creator rather
+/// than to us.
+function splitLamports(lamports) {
+  const total = Number(lamports) || 0;
+  if (total <= 0) return { ours: 0, creator: 0 };
+  const ours = Math.floor((total * (100 - CREATOR_SWAP_SHARE_PCT)) / 100);
+  return { ours: ours, creator: total - ours };
+}
+
+/// The wallet a storefront's share of a swap fee is paid to, or null when
+/// there is nobody to pay — solquicks.com itself, a slug with no row, a
+/// storefront that is not live, or one with no wallet on it.
+///
+/// Returning null is what keeps the fee whole: everywhere this is null the
+/// swap keeps its ordinary single fee, all of it ours. A half-answer here —
+/// a creator share with nobody to send it to — would take Jupiter's cut away
+/// and pay the difference to no one, which is a discount we never agreed to.
+async function swapCreatorWallet(env, siteSlug) {
+  if (!siteSlug) return null;
+  const wallet = await treasuryFor(env, siteSlug).catch(function () { return null; });
+  if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
+  return wallet;
 }
 
 async function inspectPayment(env, signature, treasury) {
@@ -5374,7 +5418,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
+export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -7655,7 +7699,14 @@ export default {
         // failed would overcharge the very people owed the discount. Take no
         // platform fee at all rather than the wrong one.
         const holder = holderOrUnknown === UNKNOWN ? null : holderOrUnknown;
-        const fee = holderOrUnknown === UNKNOWN ? null : feeAccount;
+        // On a creator's storefront the fee skips Jupiter and is charged in SOL
+        // instead, so it can be split between the creator and us inside the
+        // swapper's own transaction. Deliberately before `fee` is settled: a
+        // fee account here would send the whole cut to us in the output token,
+        // where it cannot be divided.
+        const creatorPayTo = await swapCreatorWallet(env, siteOf(url, null))
+          .catch(function () { return null; });
+        const fee = holderOrUnknown === UNKNOWN || creatorPayTo ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
           inputMint: inputMint, outputMint: outputMint,
@@ -7692,6 +7743,9 @@ export default {
           ? 0
           : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
         const charged = fee || feeLamports > 0;
+        // What the creator's storefront earns of that, shown so the page can
+        // say so rather than leaving it as an unexplained SOL charge.
+        const creatorCut = creatorPayTo && feeLamports ? splitLamports(feeLamports).creator : 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
         return json(request, env, {
@@ -7702,6 +7756,8 @@ export default {
           holder: !!holder,
           tier: holder,
           feeMint: fee ? fee.mint : feeLamports ? SOL_MINT : null,
+          creatorLamports: creatorCut,
+          creatorSharePct: creatorCut ? CREATOR_SWAP_SHARE_PCT : 0,
           slippageBps: slippageBps,
           autoSlippage: auto,
           routeOptions: route.options,
@@ -7722,9 +7778,12 @@ export default {
         // quote now succeeds (see above) and this returned a 500: a price on
         // screen and a failure on Swap.
         const UNKNOWN_TIER = Symbol('holder unknown');
-        const [feeAccount, tierOrUnknown] = await Promise.all([
+        const [feeAccount, tierOrUnknown, creatorPayTo] = await Promise.all([
           swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
-          perkTier(env, user).catch(function () { return UNKNOWN_TIER; })
+          perkTier(env, user).catch(function () { return UNKNOWN_TIER; }),
+          // Resolved here and not taken from the body: the client naming its
+          // own payout wallet would be the client choosing where our fee goes.
+          swapCreatorWallet(env, siteOf(url, body)).catch(function () { return null; })
         ]);
         const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
@@ -7733,7 +7792,9 @@ export default {
         // signs, so quoting as a holder's address and swapping from another
         // wallet does not carry the discount across.
         const entitled = tierUnknown ? 0 : swapFeeBpsFor(tierOrUnknown);
-        const fee = tierUnknown ? null : feeAccount;
+        // Same rule as the quote: a creator's storefront takes no Jupiter fee,
+        // because a cut in the output token cannot be divided.
+        const fee = tierUnknown || creatorPayTo ? null : feeAccount;
         const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
         if (tierUnknown) {
           // Our own lookup failed, so which rate is owed is unknown and must
@@ -7752,6 +7813,10 @@ export default {
           }
         }
         const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
+        // Three quarters to the storefront, our quarter to the treasury. With
+        // no creator the whole thing stays ours, exactly as before.
+        const cut = creatorPayTo ? splitLamports(feeLamports) : { ours: feeLamports, creator: 0 };
+        const ourLamports = cut.ours;
 
         const payload = {
           quoteResponse: quote,
@@ -7786,7 +7851,10 @@ export default {
           swapTransaction: out.swapTransaction,
           lastValidBlockHeight: out.lastValidBlockHeight,
           prioritizationFeeLamports: out.prioritizationFeeLamports,
-          feeTransfer: feeLamports ? { to: env.TREASURY_WALLET, lamports: feeLamports } : null,
+          feeTransfer: ourLamports ? { to: env.TREASURY_WALLET, lamports: ourLamports } : null,
+          // Appended to the same transaction as the swap, so the storefront is
+          // paid on the swapper's one signature and we never hold their share.
+          creatorTransfer: cut.creator ? { to: creatorPayTo, lamports: cut.creator } : null,
           rent: await rentCheck
         });
       }
