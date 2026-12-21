@@ -46,7 +46,7 @@ export default function Games() {
           <img src="/games/going-postal/preview.webp" width={800} height={450} alt="In-game view of the Going Postal loading docks" style={{ display:'block', width:'100%', height:'auto', objectFit:'cover' }} />
           <div style={{ padding:'18px 24px', color:'#f5efe5' }}>
             <div style={{ fontFamily:"'Baloo 2',sans-serif", fontSize:'1.35rem', fontWeight:800 }}>Going Postal</div>
-            <div style={{ color:'#c5c5ba', fontSize:'0.88rem', fontWeight:700, lineHeight:1.5, marginTop:4 }}>Seven-area third-person action prototype. Explore the new Records Building and Kennels and Range. Desktop only. Mature fictional violence. Standalone playtest, no Fox Points rewards.</div>
+            <div style={{ color:'#c5c5ba', fontSize:'0.88rem', fontWeight:700, lineHeight:1.5, marginTop:4 }}>Eight-area third-person action prototype. Enter the Courtyard under a helicopter searchlight. Desktop only. Mature fictional violence. Standalone playtest, no Fox Points rewards.</div>
             <div style={{ display:'flex', gap:10, marginTop:12 }}>
               <span style={chip}>Prototype</span>
               <span style={chip}>Single player</span>
