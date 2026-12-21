@@ -1146,7 +1146,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'profile-hub-identity-2026-12-21';
+const BUILD = 'creator-brand-kits-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2711,6 +2711,93 @@ function avatarProblem(avatar) {
   if (/^https:\/\//i.test(avatar)) return null;
   if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar)) return null;
   return 'that is not a picture';
+}
+
+// ── a creator's brand, as the colours the stylesheet already reads ────────
+//
+// The whole site is written against CSS variables, so a site's own palette is
+// an override of six of them and nothing else has to change. The roles are the
+// ones a brand kit names: a background, a surface, a dark used for text and
+// borders, a softer version of it, and one bold accent for anything you click.
+//
+// A font is picked from a list rather than typed. A creator naming any
+// typeface would have us serving something we have no licence to serve.
+const BRAND_FONTS = [
+  { id: 'baloo', name: 'Baloo 2', stack: "'Baloo 2', system-ui, sans-serif" },
+  { id: 'nunito', name: 'Nunito', stack: "'Nunito', system-ui, sans-serif" },
+  { id: 'inter', name: 'Inter', stack: "'Inter', system-ui, sans-serif" },
+  { id: 'space', name: 'Space Grotesk', stack: "'Space Grotesk', system-ui, sans-serif" },
+  { id: 'dm', name: 'DM Sans', stack: "'DM Sans', system-ui, sans-serif" },
+  { id: 'fraunces', name: 'Fraunces', stack: "'Fraunces', Georgia, serif" },
+  { id: 'jet', name: 'JetBrains Mono', stack: "'JetBrains Mono', ui-monospace, monospace" }
+];
+
+const BRAND_ROLES = ['bg', 'bgDeep', 'card', 'ink', 'inkSoft', 'accent'];
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+
+/// Relative luminance, as WCAG defines it. Used only to keep a creator from
+/// choosing two colours that make their own text unreadable.
+function luminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const parts = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(function (v) {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+}
+
+function contrast(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+/// A palette sampled from a logo can easily be two mid-greys, which would
+/// leave a creator with a site they cannot read. These are the pairs that
+/// actually carry words, checked at the ordinary WCAG AA ratio; the accent is
+/// held to the large-text ratio because it only ever sits under a button
+/// label. Returns a sentence naming the pair, or null.
+function brandProblem(brand) {
+  if (!brand || typeof brand !== 'object') return 'that is not a palette';
+  for (const role of BRAND_ROLES) {
+    if (!HEX_RE.test(String(brand[role] || ''))) {
+      return 'every colour needs to be a hex code like #2E2440 (' + role + ')';
+    }
+  }
+  if (brand.font && !BRAND_FONTS.some(function (f) { return f.id === brand.font; })) {
+    return 'pick one of the typefaces on the list';
+  }
+  const pairs = [
+    ['ink', 'bg', 4.5, 'your text on the page background'],
+    ['ink', 'card', 4.5, 'your text on a card'],
+    ['inkSoft', 'card', 4.5, 'your softer text on a card']
+  ];
+  for (const [a, b, want, what] of pairs) {
+    const got = contrast(brand[a], brand[b]);
+    if (got < want) {
+      return what + ' would be too faint to read (' + got.toFixed(1) + ':1, needs ' + want + ':1)';
+    }
+  }
+  // A button's label is white or the dark, whichever the accent can carry, so
+  // the accent only fails when neither works.
+  const onAccent = Math.max(contrast('#ffffff', brand.accent), contrast(brand.ink, brand.accent));
+  if (onAccent < 3) {
+    return 'nothing readable fits on your accent colour (' + onAccent.toFixed(1) + ':1, needs 3:1)';
+  }
+  return null;
+}
+
+/// What gets stored. Built field by field rather than kept as sent, so a
+/// creator cannot smuggle anything extra into the row that the page will
+/// later put into a stylesheet.
+function cleanBrand(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const role of BRAND_ROLES) out[role] = String(raw[role]).toLowerCase();
+  out.font = BRAND_FONTS.some(function (f) { return f.id === raw.font; }) ? raw.font : 'baloo';
+  // Pixel art has to be scaled with hard edges or it turns to mush, and only
+  // the creator knows which theirs is.
+  out.pixel = !!raw.pixel;
+  return out;
 }
 
 /// The links a creator typed, turned into what the page will show. Anything
@@ -7303,6 +7390,14 @@ export default {
       // Everything here is public: a creator has no account until they have a
       // site, and the invite code is what stands in for one.
 
+      // The typefaces a site may use. Served rather than hardcoded in the
+      // setup page so the list cannot drift from what the worker accepts.
+      if (path === '/api/launch/fonts' && request.method === 'GET') {
+        return json(request, env, { fonts: BRAND_FONTS.map(function (f) {
+          return { id: f.id, name: f.name };
+        }) });
+      }
+
       if (path === '/api/launch/invite' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const code = String(body.code || '').trim().toUpperCase();
@@ -7390,6 +7485,14 @@ export default {
         if (badAvatar) return json(request, env, { error: badAvatar }, 400);
         const socials = cleanSocials(body.socials);
 
+        // A palette is optional: a site with none gets the house colours.
+        let brand = null;
+        if (body.brand) {
+          const badBrand = brandProblem(body.brand);
+          if (badBrand) return json(request, env, { error: badBrand }, 400);
+          brand = cleanBrand(body.brand);
+        }
+
         const domain = body.domain ? String(body.domain).trim().toLowerCase() : null;
         // Same shape /api/launch/domain checks against the registry, so a site
         // cannot carry a "domain" that is markup or a URL (M4).
@@ -7406,8 +7509,8 @@ export default {
 
         const made = await env.DB.prepare(
           'INSERT INTO sites (slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, ' +
-          'invite_code, usdc_pct, token_pct, platform_pct, created_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
+          'brand, invite_code, usdc_pct, token_pct, platform_pct, created_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
         ).bind(
           slug, wallet, name,
           String(body.handle || '').trim().slice(0, 40) || null,
@@ -7415,7 +7518,8 @@ export default {
           // their contact page.
           String(body.tagline || '').trim().slice(0, 300) || null,
           avatar || null,
-          JSON.stringify(top), JSON.stringify(more), JSON.stringify(socials), domain, code,
+          JSON.stringify(top), JSON.stringify(more), JSON.stringify(socials), domain,
+          brand ? JSON.stringify(brand) : null, code,
           usdc, token, LAUNCH_PLATFORM_PCT, Date.now()
         ).run();
         if (made.meta.changes !== 1) {
@@ -7440,7 +7544,7 @@ export default {
         const slug = String(url.searchParams.get('slug') || '').trim().toLowerCase();
         if (!slug) return json(request, env, { site: null });
         const row = await env.DB.prepare(
-          "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain FROM sites " +
+          "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
           "WHERE slug = ? AND status = 'live'"
         ).bind(slug).first();
         if (!row) return json(request, env, { site: null });
@@ -7454,7 +7558,10 @@ export default {
             topTabs: JSON.parse(row.top_tabs), moreTabs: JSON.parse(row.more_tabs),
             // Re-cleaned on the way out as well as in. A row written before a
             // platform was removed from the list should not still render one.
-            socials: cleanSocials(JSON.parse(row.socials || '[]'))
+            socials: cleanSocials(JSON.parse(row.socials || '[]')),
+            // Re-cleaned on the way out, like the socials above: a row written
+            // before a typeface left the list should not still name one.
+            brand: row.brand ? cleanBrand(JSON.parse(row.brand)) : null
           }
         });
       }
