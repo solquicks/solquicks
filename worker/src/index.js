@@ -2589,7 +2589,7 @@ const LAUNCH_FEATURES = [
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
   { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
   { id: 'gacha',     name: 'Gacha',     earns: true,  live: false, blurb: 'Pulls for something from your collection.' },
-  { id: 'wishlist',  name: 'Wishlist',  earns: true,  live: false, blurb: 'Your wishlist, paid straight from a wallet.' },
+  { id: 'wishlist',  name: 'Wishlist',  earns: true,  live: true,  blurb: 'Your wishlist, paid straight from a wallet.' },
   { id: 'defi',      name: 'Savings',   earns: true,  live: true,  blurb: 'Deposit USDC and earn on it.' },
   { id: 'mine',      name: 'Mine Bitcoin', earns: true, live: false, blurb: 'Your audience deposits USDC and earns Bitcoin, powered by Sat Rush.' },
   { id: 'travel',    name: 'Travel',    earns: true,  live: false, blurb: 'Flights and stays booked from a wallet, powered by Nomadz.' },
@@ -6314,16 +6314,12 @@ export default {
         const profile = await getProfile(request, env, site);
         if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
 
-        // The whole feature rests on being able to reach this member when
-        // somebody buys for them. Without a verified address there is nobody to
-        // ask for a delivery address, so the item could never be fulfilled.
-        if (!profile.email || !profile.email_ok) {
-          return json(request, env, {
-            error: 'Confirm an email address first - it is how we reach you for ' +
-              'delivery details when somebody buys this.',
-            needsEmail: true
-          }, 400);
-        }
+        // A confirmed email is wanted, not demanded. It is only needed at the
+        // moment somebody actually buys - that is when we have to ask where the
+        // parcel goes - and a claim on an item we cannot follow up is refused
+        // then, with the buyer told and nobody charged. Asking at posting time
+        // instead would shut out every member who has not got round to it, to
+        // guard against something that may never happen.
 
         const itemUrl = cleanItemUrl(body && body.url);
         if (!itemUrl) {
