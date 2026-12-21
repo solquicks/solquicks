@@ -6909,7 +6909,7 @@ function showBundleDone(d, sig) {
     '<p class="bk-sub">' + (d.bookLater
       ? d.qty + ' credits are yours. Book them whenever suits — keep the reference below, it is ' +
         'the only thing you need.'
-      : 'All ' + d.qty + ' sessions are paid for and in the diary. I\'ll be in touch to confirm the details.') +
+      : d.qty + ' sessions are paid for. I\'ll confirm each one — your bundle page shows where each stands.') +
     '</p>' +
     '<div class="bk-ref">' + escapeHtml(d.ref) + '</div>' +
     '<p class="bk-hint">Keep that reference.' +
@@ -6939,6 +6939,34 @@ async function findBundle(ref) {
   }
 }
 
+function bundleSessionLists(sessions) {
+  const all = sessions || [];
+  if (!all.length) return '';
+  const gone = ['returned', 'refund', 'expired'];
+  const booked = all.filter(function (b) { return gone.indexOf(b.status) === -1; });
+  const back = all.filter(function (b) { return gone.indexOf(b.status) >= 0; });
+  const list = function (rows) {
+    return '<ul class="bk-sessions">' + rows.map(function (b) {
+      return '<li><b>' + escapeHtml(b.ref) + '</b>' +
+        (b.startsAt
+          ? escapeHtml(new Date(b.startsAt).toLocaleString(undefined,
+              { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))
+          : 'no time needed') +
+        '<em>' + escapeHtml(b.status) + '</em></li>';
+    }).join('') + '</ul>';
+  };
+  let out = '';
+  if (booked.length) out += '<div class="bk-step">Booked</div>' + list(booked);
+  if (back.length) {
+    out += '<div class="bk-step">Back on your bundle</div>' +
+      '<p class="bk-hint" id="bk-returned-why">' +
+      (back.length === 1 ? 'This one' : 'These') + ' could not be confirmed — that time had gone. ' +
+      (back.length === 1 ? 'Its credit is' : 'Their credits are') +
+      ' back on the bundle to book again. No money is owed.</p>' + list(back);
+  }
+  return out;
+}
+
 function showBundle(d) {
   const flow = document.getElementById('bk-flow');
   const c = d.bundle.credits || { qty: d.bundle.qty, used: 0, left: 0 };
@@ -6964,16 +6992,10 @@ function showBundle(d) {
       : '<p class="bk-msg bad">This bundle is ' + escapeHtml(d.bundle.status) +
         ' — it has not been paid for, so there are no credits on it yet.</p>') +
     '<div class="bk-credits">' + pips.join('') + '</div>' +
-    (d.sessions && d.sessions.length
-      ? '<div class="bk-step">Booked</div><ul class="bk-sessions">' + d.sessions.map(function (b) {
-          return '<li><b>' + escapeHtml(b.ref) + '</b>' +
-            (b.startsAt
-              ? escapeHtml(new Date(b.startsAt).toLocaleString(undefined,
-                  { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))
-              : 'no time needed') +
-            '<em>' + escapeHtml(b.status) + '</em></li>';
-        }).join('') + '</ul>'
-      : '') +
+    // A returned session could not be honoured and its credit went back on the
+    // bundle. Listing it under "Booked" told people an hour was theirs when it
+    // was not.
+    bundleSessionLists(d.sessions) +
     (paid && c.left > 0 && !c.expired
       ? (d.mode === 'slot'
           ? '<button class="bk-go" onclick="redeemPick(\'' + escapeHtml(d.bundle.ref) + '\')">Book a session</button>'

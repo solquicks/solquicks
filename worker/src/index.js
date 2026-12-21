@@ -1051,7 +1051,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'cleanup-never-burns-a-position-2026-12-21';
+const BUILD = 'cleanup-safety-and-named-refunds-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4291,7 +4291,8 @@ async function refundUnhonourableLines(env, column, ref, signature) {
         'confirmed: that time had been taken or had passed.\nThe credit is back on the bundle, ' +
         'so it can be booked again. No money is owed.\nsignature ' + signature);
     }
-    return;
+    // Nothing is being refunded here: the credit went back on the bundle.
+    return [];
   }
 
   const bookings = await env.DB.prepare(
@@ -4299,7 +4300,20 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     'WHERE ' + column + " = ? AND status = 'expired' AND starts_at IS NOT NULL " +
     'AND NOT ' + STILL_FREE_BOOKING
   ).bind(signature, now, ref, now).run();
-  if (bookings.meta.changes) stuck.push(bookings.meta.changes + ' booking(s)');
+  // Which lines, not how many. A basket can hold several, and "2 booking(s)"
+  // tells neither the customer which of their slots fell through nor whoever
+  // has to send the money back which rows to look at.
+  const lines = [];
+  if (bookings.meta.changes) {
+    stuck.push(bookings.meta.changes + ' booking(s)');
+    const rows = await env.DB.prepare(
+      'SELECT ref, type_id, starts_at FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
+    ).bind(ref, now).all();
+    for (const r of (rows && rows.results) || []) {
+      const t = bookingType(r.type_id);
+      lines.push({ kind: 'booking', ref: r.ref, what: (t && t.name) || r.type_id || 'a booking', startsAt: r.starts_at || null });
+    }
+  }
 
   // Ad slots sit in a basket too, and have their own window.
   if (column === 'group_ref') {
@@ -4308,21 +4322,32 @@ async function refundUnhonourableLines(env, column, ref, signature) {
       "WHERE group_ref = ? AND status = 'expired' " +
       'AND NOT ' + STILL_FREE_BANNER
     ).bind(signature, now, ref, now).run();
-    if (banner.meta.changes) stuck.push(banner.meta.changes + ' ad slot(s)');
+    if (banner.meta.changes) {
+      stuck.push(banner.meta.changes + ' ad slot(s)');
+      const rows = await env.DB.prepare(
+        "SELECT ref, starts_at FROM banner_bookings WHERE group_ref = ? AND status = 'refund' AND paid_at = ?"
+      ).bind(ref, now).all();
+      for (const r of (rows && rows.results) || []) {
+        lines.push({ kind: 'banner', ref: r.ref, what: 'an ad slot', startsAt: r.starts_at || null });
+      }
+    }
   }
 
   if (stuck.length) {
     await alert(env, '💸 Refund needed — ' + ref + ' — ' + stuck.join(' and ') +
-      ' paid for but no longer available.\nPaid after the hold ended, and that time had been ' +
+      ' paid for but no longer available.\n' +
+      lines.map(function (l) { return '· ' + l.ref + ' — ' + l.what; }).join('\n') +
+      '\nPaid after the hold ended, and that time had been ' +
       'taken or had passed.\nsignature ' + signature);
   }
+  return lines;
 }
 
 async function markCartPaid(env, ref, signature) {
   const now = Date.now();
   // Before anything is marked paid: a line whose time has gone is refunded, so
   // the update below cannot hand out an hour somebody else already owns.
-  await refundUnhonourableLines(env, 'group_ref', ref, signature);
+  const refunded = await refundUnhonourableLines(env, 'group_ref', ref, signature);
   for (const table of ['bookings', 'banner_bookings']) {
     const stillFree = table === 'bookings' ? STILL_FREE_BOOKING : STILL_FREE_BANNER;
     // The same test again, not just in the refund pass above: a hold taken
@@ -4347,6 +4372,8 @@ async function markCartPaid(env, ref, signature) {
       if (it.kind !== 'banner' && row.starts_at) await calendarSync(env, 'booking', row.ref);
     }
   }
+  // Which lines could not be honoured, so the page can name them.
+  return refunded;
 }
 
 /// A paid bundle turns its held sessions into confirmed ones — they have
@@ -7965,8 +7992,13 @@ export default {
         const settled = await settlePayment(env, CHECKOUTS.cart, g, signature, payer);
         if (settled.status === 'unpaid') return json(request, env, { error: settled.error }, 402);
         if (settled.status === 'settling') return json(request, env, { pending: true }, 202);
-        if (settled.status === 'paid') await markCartPaid(env, ref, signature);
-        return json(request, env, { ok: true, items: await cartItems(env, ref) });
+        // A basket can part-succeed: most lines booked, one slot gone while the
+        // payment was in flight. Naming the lines that fell through is the
+        // difference between "a refund is owed" and knowing which of your own
+        // bookings to stop planning around.
+        let refunded = [];
+        if (settled.status === 'paid') refunded = (await markCartPaid(env, ref, signature)) || [];
+        return json(request, env, { ok: true, items: await cartItems(env, ref), refunded: refunded });
       }
 
       if (path === '/api/cart/watch' && request.method === 'GET') {

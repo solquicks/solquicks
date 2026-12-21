@@ -252,11 +252,20 @@ function Receipt({ sig, label = 'View receipt' }: { sig?: string; label?: string
 
 // ── Solana Pay ──
 
+/** A basket line that was paid for but could not be honoured. */
+interface RefundedLine {
+  kind: string;
+  ref: string;
+  what: string;
+  startsAt?: number | null;
+}
+
 interface PayCtx {
   d: Any;
   kind: 'booking' | 'ad' | 'cart' | 'bundle' | 'points';
   title: string;
-  onPaid: (sig?: string) => void;
+  /** `extra.refunded` lists basket lines the payment could not be honoured for. */
+  onPaid: (sig?: string, extra?: { refunded?: RefundedLine[] }) => void;
 }
 
 let qrLoading: Promise<void> | null = null;
@@ -513,7 +522,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       }
       stop();
       forgetSent(d.ref);
-      ctx.onPaid(sig);
+      ctx.onPaid(sig, { refunded: Array.isArray(r.refunded) ? r.refunded : [] });
     } catch (e) {
       setMsg(
         bad(
@@ -618,7 +627,7 @@ type Screen =
   | { k: 'pay'; ctx: PayCtx }
   | { k: 'booked'; d: Any; enquiry: boolean; sig?: string }
   | { k: 'cart' }
-  | { k: 'cart-done'; d: Any; sig?: string }
+  | { k: 'cart-done'; d: Any; sig?: string; refunded?: RefundedLine[] }
   | { k: 'found'; d: Any; ref: string }
   | {
       k: 'pack';
@@ -864,9 +873,9 @@ export default function Book({
           d,
           kind: 'cart',
           title: 'Your basket',
-          onPaid: (sig) => {
+          onPaid: (sig, extra) => {
             cartWrite([]);
-            go({ k: 'cart-done', d, sig });
+            go({ k: 'cart-done', d, sig, refunded: (extra && extra.refunded) || [] });
           },
         },
       });
@@ -1400,15 +1409,36 @@ export default function Book({
       case 'cart-done': {
         const { d, sig } = s;
         const ads = (d.items || []).filter((i: Any) => i.kind === 'banner');
+        // A basket can part-succeed: a slot can go while the payment is in
+        // flight. Saying "that is all booked" over the top of that is the
+        // thing somebody only finds out about when they turn up.
+        const lost = s.refunded || [];
         return (
           <div className="bk-flow">
             <div className="bk-done">
-              <div className="bk-done-tick">✓</div>
-              <div className="bk-step">That is all booked</div>
+              <div className="bk-done-tick">{lost.length ? '!' : '✓'}</div>
+              <div className="bk-step">{lost.length ? 'Booked, with one to sort out' : 'That is all booked'}</div>
               <p className="bk-hint">
                 Reference <strong>{d.ref}</strong> — {d.items.length} item
                 {d.items.length === 1 ? '' : 's'}, ${Number(d.total).toLocaleString()} paid. I will be in touch to confirm each one.
               </p>
+              {lost.length ? (
+                <div className="bk-lost" id="cart-refunded">
+                  <p>
+                    {lost.length === 1 ? 'This one could not be kept' : 'These could not be kept'} — the time
+                    went while your payment was on its way. {lost.length === 1 ? 'It is' : 'They are'} being
+                    refunded to the wallet that paid; nothing else is affected.
+                  </p>
+                  <ul>
+                    {lost.map((l) => (
+                      <li key={l.ref}>
+                        <b>{l.ref}</b> {l.what}
+                        {l.startsAt ? ' · ' + day(l.startsAt, DAY_SHORT) : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {sig ? <p className="bk-hint">Payment {String(sig).slice(0, 12)}…</p> : null}
               {ads.map((a: Any) => (
                 <button className="bk-go" key={a.ref} onClick={() => go({ k: 'ad-art', ref: a.ref }, null)}>
@@ -1627,7 +1657,7 @@ export default function Book({
             <p className="bk-sub">
               {d.bookLater
                 ? d.qty + ' credits are yours. Book them whenever suits — keep the reference below, it is the only thing you need.'
-                : 'All ' + d.qty + " sessions are paid for and in the diary. I'll be in touch to confirm the details."}
+                : d.qty + " sessions are paid for. I'll confirm each one — your bundle page shows where each stands."}
             </p>
             <div className="bk-ref">{d.ref}</div>
             <p className="bk-hint">
@@ -1677,11 +1707,17 @@ export default function Book({
                 </div>
               ))}
             </div>
-            {d.sessions && d.sessions.length ? (
-              <>
-                <div className="bk-step">Booked</div>
+            {/* A returned session is one that could not be honoured: its credit
+                went back on the bundle. Listing it under "Booked" told people
+                an hour was theirs when it was not. */}
+            {(() => {
+              const all = (d.sessions || []) as Any[];
+              const gone = ['returned', 'refund', 'expired'];
+              const booked = all.filter((b) => gone.indexOf(b.status) === -1);
+              const back = all.filter((b) => gone.indexOf(b.status) >= 0);
+              const list = (rows: Any[]) => (
                 <ul className="bk-sessions">
-                  {d.sessions.map((b: Any) => (
+                  {rows.map((b) => (
                     <li key={b.ref}>
                       <b>{b.ref}</b>
                       {b.startsAt ? when(b.startsAt, WHEN_WEEKDAY) : 'no time needed'}
@@ -1689,8 +1725,29 @@ export default function Book({
                     </li>
                   ))}
                 </ul>
-              </>
-            ) : null}
+              );
+              return (
+                <>
+                  {booked.length ? (
+                    <>
+                      <div className="bk-step">Booked</div>
+                      {list(booked)}
+                    </>
+                  ) : null}
+                  {back.length ? (
+                    <>
+                      <div className="bk-step">Back on your bundle</div>
+                      <p className="bk-hint" id="bk-returned-why">
+                        {back.length === 1 ? 'This one' : 'These'} could not be confirmed — that time had
+                        gone. {back.length === 1 ? 'Its credit is' : 'Their credits are'} back on the bundle
+                        to book again. No money is owed.
+                      </p>
+                      {list(back)}
+                    </>
+                  ) : null}
+                </>
+              );
+            })()}
             {paid && c.left > 0 && !c.expired ? (
               d.mode === 'slot' ? (
                 <button className="bk-go" onClick={() => redeemPick(d.bundle.ref)}>
