@@ -6,7 +6,7 @@
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
-  | 'portfolio' | 'check' | 'revenue';
+  | 'portfolio' | 'check' | 'revenue' | 'account';
 
 export interface Partner { name: string; logo?: string; what?: string }
 
@@ -51,6 +51,9 @@ export const TABS: TabDef[] = [
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
   { tab: 'revenue', name: 'Revenue', hidden: true },
+  // Reached from the wallet chip's own menu, not the nav: it is the member's
+  // page, not another thing the site sells.
+  { tab: 'account', name: 'Profile', note: 'Your name, your email, your wishlist', icon: '☻', hidden: true },
   {
     tab: 'mine', name: 'Mine Bitcoin', icon: '₿', note: 'Deposit USDC, earn Bitcoin',
     soon: {

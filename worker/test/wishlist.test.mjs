@@ -151,9 +151,11 @@ try {
     const noMail = blankEnv();
     const w = wallet(3);
     const walletToken = signIn(noMail, w);
+    // An email is wanted, not demanded. It is needed at the moment somebody
+    // buys, not at the moment you post, so asking for it up front would only
+    // shut people out of something that may never happen to them.
     const unverified = await call(noMail, 'POST', '/api/wishlist', { token: walletToken, body: Object.assign({ url: AMZN }, HERE) });
-    eq('a member with no confirmed address cannot post', unverified.status, 400);
-    eq('and is told why, in a way the page can act on', unverified.body.needsEmail, true);
+    eq('a member with no confirmed address can still post', unverified.status, 200);
 
     const elsewhere = await call(env, 'POST', '/api/wishlist', { token, body: Object.assign({ url: 'https://example.com/thing' }, HERE) });
     eq('a link to a shop nobody can buy from is refused', elsewhere.status, 400);
@@ -210,7 +212,10 @@ try {
     // The allowance belongs to the person, not the key they signed in with.
     const second2 = signIn(holder, wallet(5));
     const sneak = await call(holder, 'POST', '/api/wishlist', { token: second2, body: Object.assign({ url: AMZN }, HERE) });
-    eq('a brand new wallet has no confirmed address, so it cannot post at all', sneak.status, 400);
+    eq('and a second wallet is a second person, with an allowance of its own', sneak.status, 200);
+    const mine = await call(holder, 'GET', '/api/profile', { token: second2 });
+    eq('one item, because that wallet holds no Ranger', mine.body.wishlist.allowed, 1);
+    eq('and it has used it', mine.body.wishlist.used, 1);
   }
 
   section('the list, and what it does not say');
@@ -411,6 +416,26 @@ try {
     await call(env, 'POST', '/api/profile/email/verify', { body: { email: 'second@example.com', code: sc }, token: second });
     const race = await call(env, 'POST', '/api/wishlist/claim', { token: second, body: { id: item } });
     ok('two buyers cannot both be told it is theirs', race.status === 409 || race.status === 404, race.status + '');
+  }
+
+  section('an item nobody can be reached about');
+  {
+    const env = withSp3nd();
+    // Posted from a wallet with no email, which is allowed.
+    const owner = signIn(env, wallet(41));
+    const added = await call(env, 'POST', '/api/wishlist', { token: owner, body: Object.assign({ url: AMZN, title: 'A lamp' }, HERE) });
+    eq('it goes up', added.status, 200);
+    ok('and it is on the list for anyone to see', (await call(env, 'GET', '/api/wishlist')).body.community.length === 1, 'missing');
+
+    const buyerToken = signIn(env, wallet(42));
+    await call(env, 'POST', '/api/profile/email/start', { body: { email: 'kind@example.com' } });
+    const c = codeIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/profile/email/verify', { body: { email: 'kind@example.com', code: c }, token: buyerToken });
+
+    const tried = await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: added.body.id } });
+    eq('but buying it is refused, because there is nobody to ask for an address', tried.status, 409);
+    eq('nothing was sent to SP3ND', env._sp3nd.length, 0);
+    eq('and the item stays on the list', (await call(env, 'GET', '/api/wishlist')).body.community.length, 1);
   }
 
   section('the address goes to SP3ND and nowhere else');

@@ -30,10 +30,18 @@ export interface NavProps {
   quickTabs: string[];
   onSwitch: (tab: string) => void;
   onWalletClick: () => void;
+  /** Open the signed-in member's own page. */
+  onProfile: () => void;
+  /** Sign out. Asked for by name in the menu, so it needs no second confirmation. */
+  onLogout: () => void;
 }
 
-export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletClick }: NavProps) {
+export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletClick, onProfile, onLogout }: NavProps) {
   const [open, setOpen] = useState(false);
+  // The wallet chip's own little menu. Connected, the chip opens this rather
+  // than disconnecting on the spot: losing your session to a stray click on
+  // the thing that shows your address was never the point of that button.
+  const [walletOpen, setWalletOpen] = useState(false);
   const [scrolls, setScrolls] = useState(false);
   const navRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -43,10 +51,12 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
   // Click outside or Escape closes the menu (Escape returns focus to the trigger).
   useEffect(() => {
     const onClick = (ev: MouseEvent) => {
-      if (navRef.current && !navRef.current.contains(ev.target as Node)) setOpen(false);
+      if (navRef.current && !navRef.current.contains(ev.target as Node)) { setOpen(false); setWalletOpen(false); }
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && open) { setOpen(false); triggerRef.current?.focus(); }
+      if (ev.key !== 'Escape') return;
+      if (walletOpen) setWalletOpen(false);
+      if (open) { setOpen(false); triggerRef.current?.focus(); }
     };
     document.addEventListener('click', onClick);
     document.addEventListener('keydown', onKey);
@@ -54,7 +64,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
       document.removeEventListener('click', onClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, walletOpen]);
 
   // Whether the menu scrolls depends on entries and window height, so it is measured on opening.
   useEffect(() => {
@@ -62,7 +72,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
     if (open && m) setScrolls(m.scrollHeight > m.clientHeight + 2);
   }, [open]);
 
-  const pick = (tab: string) => { setOpen(false); onSwitch(tab); };
+  const pick = (tab: string) => { setOpen(false); setWalletOpen(false); onSwitch(tab); };
   // The trigger takes the text of whichever control offers the tab: the bar
   // button's own text ("Book The Fox") or the menu row's name.
   const current = tabDef(active);
@@ -99,16 +109,32 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
           );
         })}
       </div>
-      <button
-        className={'wallet-chip' + (wallet.pubkey ? ' connected' : '')} id="wallet-chip" onClick={onWalletClick}
-        title={wallet.pubkey ? wallet.pubkey + ' — click to disconnect' : 'Connect a Solana wallet'}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-          <rect x="2" y="7" width="20" height="14" rx="2" />
-          <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" />
-        </svg>
-        <span id="wallet-chip-label">{wallet.pubkey ? short(wallet.pubkey) : 'Connect'}</span>
-      </button>
+      <div className="wallet-wrap">
+        <button
+          className={'wallet-chip' + (wallet.pubkey ? ' connected' : '')} id="wallet-chip"
+          onClick={() => (wallet.pubkey ? setWalletOpen((o) => !o) : onWalletClick())}
+          aria-haspopup={wallet.pubkey ? 'true' : undefined}
+          aria-expanded={wallet.pubkey ? walletOpen : undefined}
+          aria-controls={wallet.pubkey ? 'wallet-menu' : undefined}
+          title={wallet.pubkey ? wallet.pubkey : 'Connect a Solana wallet'}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <rect x="2" y="7" width="20" height="14" rx="2" />
+            <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" />
+          </svg>
+          <span id="wallet-chip-label">{wallet.pubkey ? short(wallet.pubkey) : 'Connect'}</span>
+        </button>
+        <div className="wallet-menu" id="wallet-menu" role="menu" hidden={!walletOpen}>
+          <button type="button" className="wallet-item" role="menuitem" id="wallet-profile"
+            onClick={() => { setWalletOpen(false); onProfile(); }}>
+            Profile
+          </button>
+          <button type="button" className="wallet-item danger" role="menuitem" id="wallet-logout"
+            onClick={() => { setWalletOpen(false); onLogout(); }}>
+            Log out
+          </button>
+        </div>
+      </div>
 
       <div className={'nav-menu' + (scrolls ? ' scrolls' : '')} id="nav-menu" role="menu" hidden={!open} ref={menuRef}>
         {sortedMenu(menuTabs).map((t) => (

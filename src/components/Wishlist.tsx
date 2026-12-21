@@ -307,7 +307,10 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
   }
 
   const shown = side === 'owner' ? (lists ? lists.owner : []) : lists ? lists.community : [];
-  const canPost = !!(me && me.emailOk);
+  // Signed in is enough to post. An email is asked for alongside, not as a
+  // toll gate: it is needed the day somebody buys, and that day may not come.
+  const canPost = !!me;
+  const reachable = !!(me && me.emailOk);
   const full = !!(allowance && allowance.used >= allowance.allowed);
 
   return (
@@ -410,7 +413,7 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
         </button>
       </div>
 
-      {!canPost && (
+      {!reachable && (
         <div className="wl-join" id="wl-join">
           {/* Two ways in, and neither is the only one. A wallet is quicker for
               anyone who already has one; an email is for everybody else. */}
@@ -421,7 +424,7 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
           )}
           <p className="wl-or">
             {wallet
-              ? 'Confirm an email so we can reach you when somebody buys your item.'
+              ? 'Add an email and we can tell you when somebody buys your item. You can post without one.'
               : 'Or join with an email — no wallet needed.'}
           </p>
           {stage === 'idle' ? (

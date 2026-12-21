@@ -16,6 +16,7 @@ import Savings from './Savings';
 import Swap from './Swap';
 import type { PointsHold } from './Store';
 import Games from './Games';
+import Account from './Account';
 import Wishlist from './Wishlist';
 import Moon from './Moon';
 import Referrals from './Referrals';
@@ -129,12 +130,11 @@ export default function SiteApp() {
     void restoreWallet();
   }, []);
 
+  // Not connected, the chip connects. Connected, it opens its own menu in the
+  // nav and this is never reached - so there is no confirm here any more: the
+  // member picked "Log out" by name, which is the confirmation.
   const onWalletClick = () => {
-    if (wallet.pubkey) {
-      if (window.confirm('Disconnect ' + short(wallet.pubkey) + '?')) disconnect();
-    } else {
-      setModal(true);
-    }
+    if (!wallet.pubkey) setModal(true);
   };
 
   // A Fox Points top-up is paid on the Book tab's payment screen.
@@ -151,7 +151,12 @@ export default function SiteApp() {
     <>
       <Particles />
       <div className="container">
-        <Nav active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab} onWalletClick={onWalletClick} />
+        <Nav
+          active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab}
+          onWalletClick={onWalletClick}
+          onProfile={() => switchTab('account')}
+          onLogout={disconnect}
+        />
         <SponsorSlot onBook={() => switchTab('book')} />
         <Profile collapsed={active !== 'links'} creator={creator} />
         <div className="divider"></div>
@@ -192,6 +197,8 @@ export default function SiteApp() {
               <TokenCheck />
             ) : t.tab === 'revenue' ? (
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
+            ) : t.tab === 'account' ? (
+              <Account active={active === 'account'} onConnect={connectAndWait} onSwitch={switchTab} />
             ) : t.tab === 'wishlist' ? (
               <Wishlist active={active === 'wishlist'} onConnect={connectAndWait} />
             ) : t.tab === 'moon' ? (
