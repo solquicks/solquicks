@@ -5051,16 +5051,16 @@ async function calendarRemove(env, ref) {
 // Points bought with USDC, paid and verified exactly like a booking: the money
 // has to be on chain before a single point is credited.
 //
-// THE RATE IS THE WHOLE DECISION, and it is one number. Set by the owner on
-// 2026-10-14: $5 buys 50,000 points, so points are deliberately abundant —
-// a big satisfying number rather than something scarce.
+// THE RATE IS THE WHOLE DECISION, and it is one number. Lowered by the owner
+// from 10,000 to 1,000 on 2026-12-22: points now buy Moon Rangers guns,
+// traits and skins, and at the old rate about $2 bought every one of them.
 //
 // Worth knowing rather than discovering: swapping earns 1 point per dollar and
-// caps at 500 a day, so $5 here is around 100 days of maxed-out swapping. The
+// caps at 500 a day, so $5 here is around 10 days of maxed-out swapping. The
 // leaderboard therefore ranks spending far above activity. That is a choice, not
 // an accident, and `swap_awards` still records what was earned separately if the
 // two are ever worth telling apart.
-const POINTS_PER_USD = 10000;
+const POINTS_PER_USD = 1000;
 
 // A floor, so the chain fee is never a large share of the purchase, and a
 // ceiling, because a single enormous purchase is far more likely to be a
@@ -5077,7 +5077,7 @@ const POINTS_PACKS = [
   { usd: 50, bonusPct: 20 },
   { usd: 100, bonusPct: 30 }
 ];
-// $5 → 50,000 · $20 → 220,000 · $50 → 600,000 · $100 → 1,300,000
+// $5 → 5,000 · $20 → 22,000 · $50 → 60,000 · $100 → 130,000
 
 const POINTS_HOLD_MINUTES = HOLD_MINUTES;
 
@@ -8634,8 +8634,8 @@ export default {
           maxUsd: POINTS_BUY_MAX_USD,
           // Said plainly, because it is the thing a buyer most needs to know
           // and the thing a page like this is most tempted to leave out.
-          note: 'Points are a score. They are not money, they cannot be cashed out, ' +
-            'and buying them does not buy anything else on this site.',
+          note: 'Points are a score. They are not money and they cannot be cashed out. ' +
+            'They unlock guns, traits and skins in the Moon Rangers game.',
           payTo: await treasuryFor(env, siteOf(url, null))
         });
       }
