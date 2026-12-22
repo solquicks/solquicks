@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Homepage — three directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:#D9E4EB; --bg-deep:#C6D7E1; --card:#FFF; --cream:#FBF7EF;
+    --ink:#2E2440; --ink-soft:#55486B; --muted:#8B819D;
+    --orange:#F0821E; --orange-deep:#D96B0A; --orange-soft:#FFE3C4;
+    --pink:#F6A9BC; --pink-soft:#FCE3EA; --crimson:#D64570;
+    --green:#2FA463; --blue:#4A90D9;
+    --radius:18px; --line:2.5px solid var(--ink);
+    --pop:4px 5px 0 rgba(46,36,64,.16); --pop-big:7px 9px 0 rgba(46,36,64,.16);
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);font-family:'Nunito',sans-serif;color:var(--ink);padding:30px 18px 90px}
+  .wrap{max-width:860px;margin:0 auto}
+  h1,h2,h3,.lead{font-family:'Baloo 2',sans-serif}
+  .banner{font-weight:800;font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-soft);
+    background:var(--orange-soft);border:var(--line);border-radius:999px;padding:7px 16px;display:inline-block;
+    margin:52px 0 12px;box-shadow:var(--pop);font-family:'Baloo 2',sans-serif}
+  .banner:first-child{margin-top:0}
+  .why{font-size:.87rem;color:var(--ink-soft);line-height:1.55;max-width:64ch;margin-bottom:20px}
+  .mini{font-size:.68rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+
+  /* hero */
+  .hero{background:var(--card);border:var(--line);border-radius:var(--radius);box-shadow:var(--pop-big);
+    padding:30px 28px;text-align:center}
+  .av{width:84px;height:84px;border-radius:999px;border:var(--line);margin:0 auto 14px;background:var(--orange-soft);
+    display:grid;place-items:center;font-size:2rem;box-shadow:var(--pop)}
+  .hero h1{font-size:2.3rem;line-height:1.1;font-weight:800}
+  .hero p{color:var(--ink-soft);margin:10px auto 0;max-width:44ch;line-height:1.55;font-size:.97rem}
+  .cta{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
+  .btn{font-family:'Baloo 2',sans-serif;font-weight:800;font-size:1rem;border:var(--line);border-radius:14px;
+    padding:11px 20px;box-shadow:var(--pop);background:var(--card);display:inline-block}
+  .btn.go{background:var(--orange);color:#fff}
+  .stats{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:20px;
+    border-top:2.5px solid rgba(46,36,64,.1);padding-top:16px}
+  .stat b{display:block;font-family:'Baloo 2',sans-serif;font-size:1.25rem;font-weight:800}
+  .stat{min-width:104px}
+
+  /* feature grid */
+  .group{margin-top:26px}
+  .group h2{font-size:1.25rem;margin-bottom:3px}
+  .group p.sub{color:var(--ink-soft);font-size:.87rem;margin-bottom:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:12px}
+  .f{background:var(--card);border:var(--line);border-radius:var(--radius);box-shadow:var(--pop);padding:15px 16px;
+    display:flex;flex-direction:column;gap:7px}
+  .f .top{display:flex;align-items:center;gap:9px}
+  .ico{width:34px;height:34px;border-radius:10px;border:2px solid var(--ink);display:grid;place-items:center;
+    font-size:1rem;background:var(--cream);flex:none}
+  .f h3{font-size:1.02rem;font-weight:800}
+  .f p{font-size:.85rem;color:var(--ink-soft);line-height:1.5;flex:1}
+  .f .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .tag{font-size:.63rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;border:2px solid var(--ink);
+    border-radius:999px;padding:1px 8px;background:var(--cream)}
+  .tag.earn{background:#D7F2E2}
+  .tag.soon{background:var(--pink-soft);color:var(--crimson);border-color:var(--crimson)}
+  .open{font-weight:800;font-size:.85rem;color:var(--orange-deep)}
+
+  /* alternating rows (B) */
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:center;background:var(--card);
+    border:var(--line);border-radius:var(--radius);box-shadow:var(--pop);padding:18px;margin-bottom:12px}
+  .row2.flip .txt{order:2}
+  .row2 h3{font-size:1.3rem}
+  .row2 p{color:var(--ink-soft);font-size:.9rem;line-height:1.55;margin:7px 0 12px}
+  .shot{background:var(--cream);border:2.5px solid rgba(46,36,64,.12);border-radius:14px;padding:14px;min-height:124px;
+    display:flex;flex-direction:column;gap:7px;justify-content:center}
+  .bar{height:9px;border-radius:999px;background:var(--bg-deep)}
+  .bar.o{background:var(--orange);width:62%}
+  .bar.s{width:78%}
+  .bar.t{width:44%}
+  @media(max-width:640px){.row2{grid-template-columns:1fr}.row2.flip .txt{order:0}}
+
+  /* creator pitch */
+  .pitch{background:var(--ink);color:#fff;border:var(--line);border-radius:var(--radius);box-shadow:var(--pop-big);
+    padding:26px;margin-top:26px;text-align:center}
+  .pitch h2{font-size:1.6rem}
+  .pitch p{opacity:.88;margin:9px auto 0;max-width:48ch;line-height:1.55;font-size:.93rem}
+  .pitch .btn{background:var(--orange);color:#fff;border-color:#fff;margin-top:16px;box-shadow:none}
+  .three{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:18px;text-align:left}
+  .three div{background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.3);border-radius:12px;padding:11px}
+  .three b{font-family:'Baloo 2',sans-serif;display:block;font-size:.95rem}
+  .three span{font-size:.79rem;opacity:.85;line-height:1.45;display:block;margin-top:3px}
+  @media(max-width:640px){.three{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<span class="banner">A — what you can do here, grouped</span>
+<p class="why">A hero that says what the site is, then every feature as a card, grouped by what you came for. Scannable in one scroll, and each group answers a different visitor: someone with money to put somewhere, someone who wants to play, someone who wants to buy. The creator pitch sits at the end, after they've seen it working.</p>
+
+<div class="hero">
+  <div class="av">🦊</div>
+  <h1>Everything you can do with a wallet, in one place</h1>
+  <p>Swap, save, shop, play and get paid — without leaving the page or handing anyone your keys.</p>
+  <div class="cta"><span class="btn go">Open the swap</span><span class="btn">Join free</span></div>
+  <div class="stats">
+    <div class="stat"><span class="mini">Swapped</span><b>$1.2M</b></div>
+    <div class="stat"><span class="mini">Members</span><b>4,180</b></div>
+    <div class="stat"><span class="mini">Points paid</span><b>18.4M</b></div>
+    <div class="stat"><span class="mini">Rent reclaimed</span><b>$9,340</b></div>
+  </div>
+</div>
+
+<div class="group">
+  <h2>Money</h2>
+  <p class="sub">The things that move or earn real value.</p>
+  <div class="grid">
+    <div class="f"><div class="top"><span class="ico">⇅</span><h3>Token Swap</h3></div>
+      <p>Every Solana DEX at once, with the token's risks spelled out before you buy.</p>
+      <div class="row"><span class="tag earn">Earns points</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">◉</span><h3>Savings</h3></div>
+      <p>Earn on USDC you already hold. Withdraw whenever you like.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">◔</span><h3>Wallet Manager</h3></div>
+      <p>See everything you hold, pull a tax CSV, and claim back rent from dead accounts.</p>
+      <div class="row"><span class="tag earn">Earns points</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">✓</span><h3>Token Check</h3></div>
+      <p>What a token's team can still do to you — mint, freeze, claw back, tax.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Open →</span></div></div>
+  </div>
+</div>
+
+<div class="group">
+  <h2>Play</h2>
+  <p class="sub">Free to play. Points are the reward, not the price.</p>
+  <div class="grid">
+    <div class="f"><div class="top"><span class="ico">◈</span><h3>Games</h3></div>
+      <p>Moon Rangers and more, free in the browser. Play well, earn points.</p>
+      <div class="row"><span class="tag earn">Earns points</span><span class="open">Play →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">☆</span><h3>Fox Points</h3></div>
+      <p>Claim daily, flip them, climb the board. Spend them on real things.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">◑</span><h3>Moon Rangers</h3></div>
+      <p>Stake a Ranger for 100 points a day, and wear one as your picture for 10 more.</p>
+      <div class="row"><span class="tag earn">Earns points</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">✹</span><h3>Gacha</h3></div>
+      <p>Pull the handle for a real graded card. Odds published before anyone spends.</p>
+      <div class="row"><span class="tag soon">Soon</span></div></div>
+  </div>
+</div>
+
+<div class="group">
+  <h2>Shop &amp; book</h2>
+  <p class="sub">Spend crypto on things that arrive.</p>
+  <div class="grid">
+    <div class="f"><div class="top"><span class="ico">▣</span><h3>Merch</h3></div>
+      <p>Pay in USDC, shipped to your door. No card, no account needed.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Shop →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">✦</span><h3>Wishlist</h3></div>
+      <p>Ask for something, or buy a community member the thing they asked for.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Open →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">☎</span><h3>Book The Fox</h3></div>
+      <p>Streams, shoutouts, appearances and consults — booked and paid on chain.</p>
+      <div class="row"><span class="tag">Live</span><span class="open">Book →</span></div></div>
+    <div class="f"><div class="top"><span class="ico">✈</span><h3>Travel</h3></div>
+      <p>Flights and stays booked straight from a wallet.</p>
+      <div class="row"><span class="tag soon">Soon</span></div></div>
+  </div>
+</div>
+
+<div class="pitch">
+  <h2>Want all of this on your own site?</h2>
+  <p>Every feature above, under your name, your colours and your domain. You keep the revenue; we take a small cut of what it earns.</p>
+  <div class="three">
+    <div><b>Your brand</b><span>Your palette, type and logo across the whole site.</span></div>
+    <div><b>Your money</b><span>Swap fees, bookings and sales land in your wallet.</span></div>
+    <div><b>Your people</b><span>Profiles, points and an inbox you can post to.</span></div>
+  </div>
+  <span class="btn">Launch your own website</span>
+</div>
+
+<span class="banner">B — alternating rows, one claim at a time</span>
+<p class="why">The same hero, but each feature gets a full row with a small picture of itself. Slower and more editorial: better at convincing someone who has never heard of the site, worse at letting a returning visitor find a thing fast. Three rows shown; the real page would run to about ten.</p>
+
+<div class="row2">
+  <div class="txt"><h3>Swap without being lied to</h3>
+    <p>Every Solana DEX routed at once. Before you confirm, the page tells you plainly what the token's team can still do — and does not cry wolf about a regulated dollar.</p>
+    <span class="btn go">Open the swap</span></div>
+  <div class="shot"><span class="mini">You pay</span><div class="bar s"></div><span class="mini">You receive</span><div class="bar o"></div><span class="mini" style="color:var(--orange-deep)">Issuer-controlled · explained</span></div>
+</div>
+
+<div class="row2 flip">
+  <div class="txt"><h3>Put idle dollars to work</h3>
+    <p>USDC sitting in your wallet earns nothing. Here it earns, and you can take it out whenever you like — no lock-up, no minimum.</p>
+    <span class="btn">See the rate</span></div>
+  <div class="shot"><span class="mini">Current rate</span><b style="font-family:'Baloo 2';font-size:1.9rem">6.1%</b><div class="bar t"></div><span class="mini">Withdraw any time</span></div>
+</div>
+
+<div class="row2">
+  <div class="txt"><h3>Get paid to turn up</h3>
+    <p>Claim points daily, earn them for swapping, playing and staking a Ranger — then spend them on merch, guns and entries.</p>
+    <span class="btn">Join free</span></div>
+  <div class="shot"><span class="mini">Today</span><b style="font-family:'Baloo 2';font-size:1.6rem">+1,250 pts</b><div class="bar o"></div><div class="bar s"></div></div>
+</div>
+
+<span class="banner">C — creator-first</span>
+<p class="why">Flips the audience. The page sells the template, and the features are the proof. Right if the business is signing up creators; wrong if the page's main job is still serving your own community, because every visitor is greeted with a pitch to build their own.</p>
+
+<div class="hero">
+  <div class="av">🚀</div>
+  <h1>Launch a site that actually earns</h1>
+  <p>Swap, savings, merch, bookings, points and games — your brand, your domain, your revenue. Live in an afternoon.</p>
+  <div class="cta"><span class="btn go">Launch yours</span><span class="btn">See it working</span></div>
+  <div class="stats">
+    <div class="stat"><span class="mini">Creator sites</span><b>12</b></div>
+    <div class="stat"><span class="mini">Paid out</span><b>$47K</b></div>
+    <div class="stat"><span class="mini">Setup</span><b>Free</b></div>
+  </div>
+</div>
+<p class="why" style="margin-top:16px">Below it, the same feature grid as A — but framed as "what your site comes with" rather than "what you can do here".</p>
+
+</div>
+</body>
+</html>
