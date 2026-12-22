@@ -17,6 +17,27 @@ export function isXStock(mint) {
   return STOCK_SYMBOL.has(mint);
 }
 
+/// The regulated dollars whose issuer is supposed to hold these powers.
+///
+/// Circle really can freeze and mint USDC, and the check was right to say so —
+/// it just said it in the same words it uses for an anonymous memecoin, which
+/// made the safest asset on the page read as one of the most dangerous. These
+/// mints get the `issuer` summary instead, the same way an xStock does.
+///
+/// Kept in step with STABLE_MINTS in index.js. Deliberately a list of mints
+/// and not of symbols: anyone can mint a token called USDC.
+const STABLE_ISSUER_MINTS = new Set([
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+  '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo', // PYUSD
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
+  '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH', // USDG
+  'USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB'   // USD1
+]);
+
+export function isRegulatedStable(mint) {
+  return STABLE_ISSUER_MINTS.has(mint);
+}
+
 // ── US market hours ─────────────────────────────────────────────────────────
 // xStocks trade around the clock, the stocks they track do not. Outside these
 // hours the "stock price" is the last close, so a gap means less and is not
@@ -321,10 +342,12 @@ async function tokenSafety(d, env, mint) {
     xstock: isXStock(mint),
     token: card,
     checks: checks,
-    // An xStock's issuer keeps these powers on purpose, to follow securities
-    // rules. Calling every stock "high risk" would be noise; saying who holds
-    // the powers and why is the useful version.
-    summary: isXStock(mint) && (highs || mediums) ? 'issuer'
+    // An xStock's issuer, and a regulated dollar's, keep these powers on
+    // purpose. Calling either "high risk" would be noise; saying who holds the
+    // powers and why is the useful version. issuerKind tells the page which
+    // explanation to give, since a stablecoin is not a tokenized stock.
+    issuerKind: isXStock(mint) ? 'xstock' : isRegulatedStable(mint) ? 'stablecoin' : null,
+    summary: (isXStock(mint) || isRegulatedStable(mint)) && (highs || mediums) ? 'issuer'
       : highs ? 'high' : mediums >= 2 ? 'caution' : mediums ? 'minor' : 'standard',
   };
 }

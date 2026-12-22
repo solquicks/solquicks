@@ -22,7 +22,19 @@ const ISSUER = {
 const CLEAN = { tier: 'clean', label: 'Locked down', note: 'Nobody can mint more, freeze your tokens, or take them back.', warnings: [] };
 const CAUTION = { tier: 'caution', label: 'Be careful', note: null, warnings: ['The team can still mint more', 'Thin liquidity — expect slippage'] };
 
-const worker = (safety) => (p) => {
+// The OTHER warning box. TokenSafety is a second component with its own
+// endpoint, and it kept saying "USDC — be careful" in the card long after the
+// panel beside it had been fixed. Both have to agree or the page contradicts
+// itself in two places at once.
+const SAFETY = {
+  stablecoin: { mint: USDC.mint, summary: 'issuer', issuerKind: 'stablecoin',
+    checks: [{ level: 'medium', text: 'The team can still mint more' }, { level: 'medium', text: 'The team can freeze your tokens' }] },
+  memecoin: { mint: USDC.mint, summary: 'caution', issuerKind: null,
+    checks: [{ level: 'medium', text: 'The team can still mint more' }, { level: 'medium', text: 'The team can freeze your tokens' }] },
+};
+
+const worker = (safety, verdict) => (p) => {
+  if (p === '/api/finance/token') return verdict || SAFETY.stablecoin;
   if (p === '/api/swap/tokens') return { tokens: [SOL, USDC] };
   if (p === '/api/swap/token') {
     return { token: { ...USDC, verified: true, price: 1, change24h: 0.02, mcap: 8.4e9, liquidity: 3.6e8, holders: 5200000,
@@ -34,9 +46,9 @@ const worker = (safety) => (p) => {
   return undefined;
 };
 
-const load = async (safety) => {
-  const b = await open(env, env.NEW, '/#swap', { worker: worker(safety) });
-  await b.page.waitForTimeout(900);
+const load = async (safety, verdict) => {
+  const b = await open(env, env.NEW, '/#swap', { worker: worker(safety, verdict) });
+  await b.page.waitForTimeout(1200);
   return b;
 };
 
@@ -97,6 +109,29 @@ const load = async (safety) => {
   eq('and lists every warning', items.length, 2);
   ok('including the thin liquidity one', items.some((t) => /Thin liquidity/.test(t)));
   eq('no page errors', b.errors.length, 0);
+  await b.close();
+}
+
+// The in-card safety box has to tell the same story as the panel beside it.
+{
+  const b = await load(ISSUER);
+  const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
+  ok('the in-card box calls USDC issuer-controlled', /Issuer-controlled/i.test(v.text));
+  ok('and no longer says "be careful"', !/be careful/i.test(v.text));
+  ok('it reads as a regulated dollar, not a tokenized stock',
+    /regulated dollar/i.test(v.text) && !/tokenized stock/i.test(v.text));
+  ok('and is styled as its own tier rather than a caution', /\bissuer\b/.test(v.cls) && !/\bcaution\b/.test(v.cls));
+  ok('the powers are still listed, not hidden',
+    /mint more/i.test(v.text) && /freeze/i.test(v.text));
+  await b.close();
+}
+
+// A token that genuinely earns it still gets the loud version here.
+{
+  const b = await load(CAUTION, SAFETY.memecoin);
+  const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
+  ok('an ordinary risky token still reads "be careful"', /be careful/i.test(v.text));
+  ok('and keeps the caution styling', /\bcaution\b/.test(v.cls));
   await b.close();
 }
 
