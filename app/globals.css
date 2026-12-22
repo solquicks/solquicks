@@ -1972,6 +1972,60 @@
       font-family: inherit; color: var(--ink); font-variant-numeric: tabular-nums; text-align: left;
     }
     .mk-chip:hover, .mk-chip:focus-visible { border-color: var(--orange); }
+
+    /* ── the redesign: swap left, the token beside it ──────────────────
+       The card used to carry the price, the stats and a warning box as
+       well as the form, which pushed the button off a laptop screen the
+       moment a token was picked. They sit alongside now. */
+    /* Flex, not grid: a grid column stays reserved when the panel is hidden,
+       which left the card squeezed into half the width with nothing beside
+       it before a token had been picked. */
+    .sw-layout { display: flex; gap: 14px; align-items: flex-start; }
+    .sw-card { flex: 1 1 auto; min-width: 0; }
+    .sw-side { flex: 0 0 272px; }
+    .sw-side[hidden] { display: none; }
+    @media (max-width: 760px) {
+      .sw-layout { flex-direction: column; }
+      .sw-side { flex: 1 1 auto; width: 100%; }
+    }
+
+    /* The amount is the most important number on the page and used to be
+       the faintest thing on it. */
+    .sw-amount { font-size: 2rem; }
+    .sw-leg { border: 2.5px solid rgba(46,36,64,0.10); }
+    .sw-card { box-shadow: var(--pop-big); }
+
+    /* A disabled CTA should read as waiting, not broken. */
+    .sw-go { border: var(--line); box-shadow: var(--pop); border-radius: 14px; }
+    .sw-go:disabled { background: var(--bg-deep); color: var(--ink-soft);
+      border-color: rgba(46,36,64,0.25); box-shadow: none; }
+
+    .sw-side .sw-token { margin-top: 0; background: var(--card); border: var(--line);
+      border-radius: var(--radius); box-shadow: var(--pop); padding: 13px 15px; }
+    .sw-side .sw-token-stats { flex-direction: column; gap: 10px; }
+
+    /* ── the three tiers ──────────────────────────────────────────────
+       A regulated dollar and an anonymous memecoin both have a live freeze
+       authority. Saying the same sentence about both is what made USDC
+       look as dangerous as anything else on the page. */
+    .sw-safe { margin-top: 10px; border: var(--line); border-radius: var(--radius);
+      box-shadow: var(--pop); padding: 12px 14px; background: var(--card); }
+    .sw-safe-tag { display: inline-block; font-size: 0.66rem; font-weight: 800;
+      letter-spacing: 0.05em; text-transform: uppercase; border: 2px solid var(--ink);
+      border-radius: 999px; padding: 2px 9px; background: var(--cream); }
+    .sw-safe-issuer { background: var(--orange-soft); }
+    .sw-safe-issuer .sw-safe-tag { background: var(--card); }
+    .sw-safe-clean .sw-safe-tag { background: #D7F2E2; }
+    .sw-safe-caution { background: var(--pink-soft); }
+    .sw-safe-caution .sw-safe-tag { background: var(--crimson); color: #fff; border-color: var(--crimson); }
+    .sw-safe-note { font-size: 0.82rem; color: var(--ink-soft); line-height: 1.5; margin: 8px 0 0; }
+    .sw-safe-list { margin: 8px 0 0; padding-left: 17px; font-size: 0.82rem; color: var(--ink-soft); }
+
+    /* Prices read as a grid under the swap instead of a strip to drag. */
+    .mk-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 8px; overflow: visible; padding: 0; margin-top: 16px; }
+    .mk-chip { width: auto; min-width: 0; }
+
     .mk-sym { font-size: 0.78rem; font-weight: 800; }
     .mk-sym .sw-up, .mk-sym .sw-down { font-size: 0.72rem; }
     .mk-p { font-size: 0.86rem; font-weight: 800; }

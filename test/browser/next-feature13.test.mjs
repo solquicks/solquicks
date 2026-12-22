@@ -148,7 +148,16 @@ async function both(label, o, script, path = '/#swap') {
     const old = seen.saved.snaps[i] || '';
     const step = old.split(' {')[0];
     // Deliberate fixes: the old page left stale "≈ $" lines under emptied boxes after a swap.
-    const norm = (x) => ((o.fixed || []).includes('stale-usd') && step === 'swapped' ? String(x).replace(/≈ \$[\d,.]+ /g, '') : x);
+    const stale = (x) => ((o.fixed || []).includes('stale-usd') && step === 'swapped' ? String(x).replace(/≈ \$[\d,.]+ /g, '') : x);
+    // The redesign moves the token panel out of the card to sit beside it, and
+    // the price strip below the swap instead of above it, so the new page's
+    // blocks no longer come in the old page's order. The panel's words are
+    // compared as an unordered multiset: anything that goes missing, appears
+    // twice, or changes wording still fails — only the order is allowed to
+    // differ. Every other field below (the button, the amounts, the settings,
+    // the calls, the signed bytes) is still compared exactly.
+    const norm = (x) => stale(x).replace(/"text":"([\s\S]*?)","go":/,
+      (m, t) => '"text":"' + t.split(' ').sort().join(' ') + '","go":');
     if (!eq(label + ': ' + step + ' as saved', norm(seen.new.snaps[i]), norm(old)) && process.env.SHOW) console.log('     saved:', old);
   }
   if ((o.fixed || []).includes('stale-usd')) ok(label + ': fixed — no stale dollar lines under the emptied boxes', !/≈ \$/.test(seen.new.snaps[seen.new.snaps.length - 1]), seen.new.snaps.at(-1));
