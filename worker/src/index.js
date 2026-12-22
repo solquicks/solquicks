@@ -1162,7 +1162,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'points-rate-gun-shop-2026-12-22';
+const BUILD = 'swap-redesign-2026-12-22';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2588,6 +2588,44 @@ function tokenWarnings(t) {
   return warnings;
 }
 
+/// How a token's powers should be read, rather than just listed.
+///
+/// A regulated dollar and an anonymous memecoin both have a live freeze
+/// authority, and saying the same sentence about both is what made USDC look
+/// dangerous: the warning was true, it was just the scariest true version.
+/// Three tiers instead. `issuer` explains why the power exists, `clean` says
+/// plainly that nobody holds any, and `caution` keeps the loud list.
+///
+/// A stablecoin's other warnings are NOT swallowed: thin liquidity or a
+/// concentrated holder list is still worth saying about anything.
+function tokenSafety(t) {
+  const all = tokenWarnings(t);
+  const issuer = STABLE_MINTS.indexOf(t.id) >= 0 && !!t.isVerified;
+
+  if (issuer) {
+    // The two the issuer is expected to hold. Anything else survives.
+    const expected = ['The team can still mint more', 'The team can freeze your tokens'];
+    const rest = all.filter(function (w) { return expected.indexOf(w) < 0; });
+    return {
+      tier: 'issuer',
+      label: 'Issuer-controlled',
+      note: 'The issuer can freeze or mint ' + (t.symbol || 'this token') +
+        '. That is how a regulated dollar works — the same power that lets them ' +
+        'return stolen funds. Normal for a stablecoin.',
+      warnings: rest
+    };
+  }
+  if (!all.length) {
+    return {
+      tier: 'clean',
+      label: 'Locked down',
+      note: 'Nobody can mint more, freeze your tokens, or take them back.',
+      warnings: []
+    };
+  }
+  return { tier: 'caution', label: 'Be careful', note: null, warnings: all };
+}
+
 function tokenCard(t) {
   const day = t.stats24h || {};
   return {
@@ -2597,7 +2635,10 @@ function tokenCard(t) {
     change24h: day.priceChange === undefined ? null : Number(day.priceChange),
     mcap: t.mcap || null, liquidity: t.liquidity || null, holders: t.holderCount || null,
     createdAt: t.createdAt || null,
-    warnings: tokenWarnings(t)
+    warnings: tokenWarnings(t),
+    // The tiered read. `warnings` stays as it was so nothing that already
+    // reads it changes behaviour.
+    safety: tokenSafety(t)
   };
 }
 
@@ -6321,14 +6362,17 @@ export default {
         // it. The warnings are the point of this endpoint, not a footnote.
         return json(request, env, {
           tokens: (Array.isArray(list) ? list : []).slice(0, 20).map(function (t) {
-            const warnings = tokenWarnings(t);
+            const safety = tokenSafety(t);
             return {
               mint: t.id, symbol: t.symbol, name: t.name, decimals: t.decimals,
               icon: t.icon || null, verified: !!t.isVerified,
               score: t.organicScoreLabel || null,
               usdPrice: t.usdPrice || null,
               liquidity: t.liquidity || 0,
-              warnings: warnings
+              // The flat list stays for anything already reading it; the tier
+              // is what the search rows colour themselves by.
+              warnings: tokenWarnings(t),
+              safety: safety
             };
           })
         });
