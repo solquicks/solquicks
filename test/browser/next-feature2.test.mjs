@@ -414,6 +414,17 @@ try {
       eq('and says why', (await b.page.textContent('#cf-outcome')).trim(), 'Not enough points for that wager.');
       await b.close();
     });
+    // Plenty of points, but nearly all of them bought.
+    await compare('flip, 5,000 bought and 60 earned', { signedIn: true, player: { ...PLAYER, total: 5060, points: 5060, bought: 5000, pending: 0 } }).then(async (b) => {
+      const w = await b.page.$$eval('#cf-wagers .cf-wager', (els) => els.map((e) => e.textContent + (e.disabled ? '-' : '')).join(' '));
+      eq('only the earned points can be picked', w, '10 50 100- 500- 1,000-');
+      await b.close();
+    });
+    await compare('flip, bought points only', { signedIn: true, player: { ...PLAYER, total: 5000, points: 5000, bought: 5000, pending: 0 } }).then(async (b) => {
+      ok('flip is disabled', await b.page.isDisabled('#cf-go'));
+      eq('and says it needs earned points', (await b.page.textContent('#cf-outcome')).trim(), 'Not enough earned points for that wager.');
+      await b.close();
+    });
   }
 } finally {
   await browser.close();

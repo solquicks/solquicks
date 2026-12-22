@@ -230,6 +230,11 @@ jobs:
         working-directory: worker
         run: node test/verify-invoice.test.mjs
 
+      # Points bought with USDC can never be wagered in the points flip.
+      - name: The flip takes earned points only
+        working-directory: worker
+        run: node test/flip-earned.test.mjs
+
       # A payment that settles must reach what was bought. The page's own poll
       # settles most of them and used to leave a basket 'paid' with its lines
       # 'held', so an hour someone had paid for went back on sale. Also covers
