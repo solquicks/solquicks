@@ -66,7 +66,8 @@ that binding does not enforce on this plan and silently allows everything.
 
 ## Coin flip
 
-Points only. No money in, no money out. The outcome is decided server-side
+Earned points only: points bought with USDC are counted in `players.bought` and
+cannot be wagered. Game purchases use bought points first. The outcome is decided server-side
 with cryptographic randomness and rejection sampling, so heads and tails stay
 exactly even. The wager is deducted *before* the flip, so a dropped connection
 can never mean a free win. Min 10, max 1000 per flip.

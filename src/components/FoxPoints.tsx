@@ -474,12 +474,13 @@ function PointsFlip({ token, player }: { token: string | null; player: Player | 
   const [busy, setBusy] = useState(false);
   const [coin, setCoin] = useState('🪙');
   const [out, setOut] = useState({ cls: 'cf-outcome', text: '' });
-  const balance = pointsTotal(player);
+  // Bought points can't be wagered; the server enforces it.
+  const balance = pointsTotal(player) - (player?.bought ?? 0);
   const canAfford = balance >= wager;
 
   // As before: once a wager can't be afforded the note stays until the next flip.
   useEffect(() => {
-    if (token && player && !canAfford && !busy) setOut((o) => ({ ...o, text: 'Not enough points for that wager.' }));
+    if (token && player && !canAfford && !busy) setOut((o) => ({ ...o, text: player.bought ? 'Not enough earned points for that wager.' : 'Not enough points for that wager.' }));
   }, [token, player, canAfford, busy]);
 
   const flip = async () => {
@@ -538,7 +539,7 @@ function PointsFlip({ token, player }: { token: string | null; player: Player | 
         {out.text}
       </div>
       <div className="cf-fine" id="cf-fine">
-        Double your wager or lose it. Points only — no money in, no money out.
+        Double your wager or lose it. Earned points only — points you bought can’t be wagered.
       </div>
     </div>
   );
