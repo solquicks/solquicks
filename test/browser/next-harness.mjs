@@ -25,7 +25,10 @@ export function ok(name, cond, detail) {
 export const eq = (name, got, want) => ok(name, got === want, got);
 export function done() {
   console.log(`\n${passed} passed, ${failed} failed`);
-  return failed ? 1 : 0;
+  // Set here as well as returned: a suite that ends with a bare done() would
+  // otherwise exit 0 with failures on the screen, and CI would call it a pass.
+  process.exitCode = failed ? 1 : 0;
+  return process.exitCode;
 }
 
 const siteFile = (rel) => {

@@ -12,6 +12,7 @@ import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
+import BookTabs from './BookTabs';
 import Savings from './Savings';
 import Swap from './Swap';
 import type { PointsHold } from './Store';
@@ -81,7 +82,7 @@ export default function SiteApp() {
       quickTabs: creator.topTabs,
       // Cleanup is listed under Wallet Manager here, but a creator can only
       // pick cleanup, so on their site it has to list itself.
-      menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'cleanup') && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
+      menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'cleanup' || t.tab === 'links') && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
       available: new Set<string>(['links', ...keep]),
     };
   }, [creator]);
@@ -164,7 +165,10 @@ export default function SiteApp() {
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
             {t.tab === 'links' ? (
-              <Contact creator={creator} />
+              <>
+                {!creator && <BookTabs side="links" onSwitch={switchTab} />}
+                <Contact creator={creator} />
+              </>
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
             ) : t.tab === 'store' ? (
@@ -174,13 +178,16 @@ export default function SiteApp() {
             ) : t.tab === 'games' ? (
               <Games />
             ) : t.tab === 'book' ? (
-              <Book
-                active={active === 'book'}
-                onConnect={connectAndWait}
-                incoming={pointsHold}
-                onIncomingTaken={() => setPointsHold(null)}
-                onSwitch={switchTab}
-              />
+              <>
+                {!creator && <BookTabs side="book" onSwitch={switchTab} />}
+                <Book
+                  active={active === 'book'}
+                  onConnect={connectAndWait}
+                  incoming={pointsHold}
+                  onIncomingTaken={() => setPointsHold(null)}
+                  onSwitch={switchTab}
+                />
+              </>
             ) : t.tab === 'swap' ? (
               <Swap active={active === 'swap'} onConnect={connectAndWait} />
             ) : t.tab === 'defi' ? (
