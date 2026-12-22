@@ -1,15 +1,7 @@
-/* A creator's own look. src/lib/brand.ts sets --bg, --card, --ink, --orange,
-   --on-accent and --font-head on <html>; everything softer is mixed here. */
-html[data-brand] {
-  --bg-deep: color-mix(in srgb, var(--bg) 88%, var(--ink));
-  --cream: color-mix(in srgb, var(--card) 55%, var(--bg));
-  --ink-soft: color-mix(in srgb, var(--ink) 86%, var(--card));
-  --muted: color-mix(in srgb, var(--ink) 74%, var(--card));
-  /* The accent as words: pulled towards the text colour so it stays readable. */
-  --orange-deep: color-mix(in srgb, var(--orange) 45%, var(--ink));
-  --orange-soft: color-mix(in srgb, var(--orange) 20%, var(--card));
-  --on-ink: var(--card);
-}
+/* A creator's own look. src/lib/brand.ts sets the colours and --font-head on
+   <html>, each text shade checked to be readable. */
+/* The accent as words: the readable version of it. */
+html[data-brand] :is(.handle span, .bio-tags span, .link-arrow, .wl-msg, .wallet-item.danger, .sw-star.on) { color: var(--orange-deep); }
 
 /* Solid accent buttons darken a little on hover, not towards the text colour
    (which on a dark site is light). */
@@ -27,18 +19,27 @@ html[data-pixel] #site-avatar { image-rendering: pixelated; }
 html[data-brand] :is(
   .house, .wm-backdrop, .powered,
   .sw-warnbox, .sw-moved, .sw-safety, .cl-confirm, .cl-row.on, .cl-danger-tag,
-  .df-receipt, .df-pos-gain, .lb-hero, .moon-hero, .biz-status
+  .df-receipt, .df-pos-gain, .df-risk, .lb-hero, .moon-hero, .biz-status,
+  .cl-safe, .cl-tag-nft, .cl-tag-unpriced, .fi-verdict,
+  .product-badge, .stream-new-badge, .acct-dot, .pts-bonus, .bk-pack-save, .sw-go.cl-danger, .wallet-chip.connected
 ) {
   --bg: #D9E4EB; --bg-deep: #C6D7E1; --card: #FFFFFF; --cream: #FBF7EF;
   --ink: #2E2440; --ink-soft: #55486B; --muted: #8B819D;
   --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4;
-  --on-accent: #fff; --on-ink: #fff;
+  --on-accent: #fff; --on-ink: #fff; --green: #2FA463; --crimson: #D64570;
   --line: 2.5px solid #2E2440;
 }
 /* Text colour is inherited from the page, so it has to be put back by hand. */
-html[data-brand] :is(.house, .wm-sheet, .sw-warnbox, .cl-confirm, .cl-row.on, .df-receipt, .lb-hero) { color: var(--ink); }
+html[data-brand] :is(.house, .wm-sheet, .sw-warnbox, .cl-confirm, .cl-row.on, .df-receipt, .df-risk, .fi-verdict, .lb-hero) { color: var(--ink); }
 html[data-brand] .house { background: var(--card); border: var(--line); border-radius: var(--radius); padding: 18px; }
 
 /* Chosen and hovered cards drawn on plain white in the main stylesheet. */
 html[data-brand] :is(.pts-pack:hover:not(:disabled), .bk-choice button.on, .bk-go.ghost:hover, .rc-ghost:hover:not(:disabled), .card-buy-go:hover:not(:disabled)) { background: var(--orange-soft); }
 html[data-brand] :is(.sw-go:disabled, .bk-go.ended) { background: var(--cream); color: var(--muted); }
+
+/* A warning or a failure is the same dark red on white on every site, whatever
+   is behind it: the unverified-token line in the swap picker most of all. */
+html[data-brand] :is(.sw-result-warn, .sw-warn, .sw-msg.bad, .bk-msg.bad, .card-buy-note.bad, .plushie-note.bad):not(:empty) {
+  background: #fff; color: #B02E58 !important; border-radius: 8px; padding: 3px 8px;
+}
+html[data-brand] .mint-warning { color: var(--ink); }

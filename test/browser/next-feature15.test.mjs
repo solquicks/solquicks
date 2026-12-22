@@ -43,6 +43,39 @@ const ready = (page) => page.waitForFunction(() => document.querySelector('#site
   await close();
 }
 
+// Every coloured or soft piece of text, on the hardest cards the Worker lets
+// through: fixed reds and greens once faded to almost nothing on these.
+for (const [label, look] of [
+  ['mid-blue card, black text', { bg: '#ffffff', card: '#28a0cd', ink: '#000000', accent: '#28a0cd' }],
+  ['pink card, black text', { bg: '#e892a8', card: '#ee7f9c', ink: '#000000', accent: '#d64570' }],
+  ['green card, white text', { bg: '#0b0b14', card: '#14532d', ink: '#ffffff', accent: '#2fa463' }],
+  ['dark red card, white text', { bg: '#7a1f1f', card: '#3b0a1a', ink: '#ffffff', accent: '#000000' }],
+]) {
+  const { page, close } = await visit({ ...LOOK, ...look });
+  await ready(page);
+  const worst = await page.evaluate(() => {
+    const px = (c) => { const x = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d'); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+    const lum = ([r, g, b]) => { const f = (v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const out = [];
+    for (const surface of ['var(--bg)', 'var(--card)', 'var(--cream)', 'var(--orange-soft)']) {
+      const box = document.createElement('div'); box.style.background = surface; document.body.appendChild(box);
+      for (const c of ['sw-result-warn', 'sw-warn', 'sw-msg bad', 'sw-msg good', 'bk-msg bad', 'bk-msg good', 'card-buy-note bad', 'card-buy-note ok', 'plushie-note bad',
+        'mint-warning', 'df-risk', 'cf-outcome win', 'cf-outcome lose', 'sw-foot', 'bk-save', 'cl-rent', 'fi-up', 'fi-down', 'sw-up', 'sw-down']) {
+        const el = document.createElement('div'); el.className = c; el.textContent = 'x'; box.appendChild(el);
+        const s = getComputedStyle(el);
+        const back = px(s.backgroundColor)[3] ? px(s.backgroundColor) : px(getComputedStyle(box).backgroundColor);
+        const [hi, lo] = [lum(px(s.color)), lum(back)].sort((a, b) => b - a);
+        out.push([(hi + 0.05) / (lo + 0.05), c + ' on ' + surface]);
+        el.remove();
+      }
+      box.remove();
+    }
+    return out.sort((a, b) => a[0] - b[0])[0];
+  });
+  ok(label + ': every warning and note reads at 4.5:1 or better', worst[0] >= 4.45, worst);
+  await close();
+}
+
 for (const [name, brand] of [
   ['no brand', null],
   ['a colour that is a rule', { ...LOOK, bg: 'red;} body{display:none' }],
