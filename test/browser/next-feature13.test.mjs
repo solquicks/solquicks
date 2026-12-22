@@ -284,6 +284,52 @@ try {
     await s('raised to 1%');
   });
 
+  // On a creator's site the fee is two transfers, theirs and ours, inside the
+  // transaction the visitor signs. Both or neither: dropping one alone would
+  // short the creator or waive our cut. The old page's tests never covered it.
+  console.log("a creator's share of the fee");
+  {
+    const CREATOR = key(50).toBase58();
+    const SITE = { slug: 'ripple', name: 'Ripple', handle: 'ripple', tagline: 'Waves', avatar: null, socials: [], topTabs: ['swap'], moreTabs: [], brand: null };
+    const base = makeWorker({ solFee: true });
+    const worker = (p, url, body) => {
+      if (p === '/api/site') return { site: SITE };
+      const r = base(p, url, body);
+      if (p !== '/api/swap/build') return r;
+      return { ...r, feeTransfer: { to: TREASURY, lamports: 75000 }, creatorTransfer: { to: CREATOR, lamports: 225000 } };
+    };
+    // Every SOL transfer in the signed transaction, as "recipient lamports".
+    const transfers = (bytes) => {
+      const m = VersionedTransaction.deserialize(new Uint8Array(bytes)).message;
+      const keys = m.staticAccountKeys.map((k) => k.toBase58());
+      return m.compiledInstructions
+        .filter((i) => keys[i.programIdIndex] === '11111111111111111111111111111111' && Buffer.from(i.data).readUInt32LE(0) === 2)
+        .map((i) => keys[i.accountKeyIndexes[0]] + ' > ' + keys[i.accountKeyIndexes[1]] + ' ' + Buffer.from(i.data).readBigUInt64LE(4));
+    };
+    const swapWith = async (sol) => {
+      const b = await open(env, env.NEW, '/c/ripple?swap=USDC-BONK&amount=25', { wallet: true, rpc: rpc({ sol, [USDC.mint]: 40 }), worker });
+      await b.page.waitForSelector('#panel-swap.active');
+      await connect(b.page);
+      await b.page.waitForTimeout(1500);
+      await b.page.click('[data-protect="off"]');
+      await b.page.click('#sw-go');
+      await swapped(b.page);
+      const signed = await b.page.evaluate(() => window.__wallet.signed);
+      const msg = await b.page.textContent('#sw-msg');
+      await b.close();
+      return { signed, msg };
+    };
+    // The two shares and the 0.005 SOL kept back for network fees.
+    const enough = 0.0053;
+    const paid = await swapWith(enough);
+    eq('creator site: one transaction signed', paid.signed.length, 1, paid.msg);
+    eq('creator site: pays us and the creator, exact amounts', paid.signed.length && transfers(paid.signed[0]).sort().join(' | '),
+      [WALLET + ' > ' + TREASURY + ' 75000', WALLET + ' > ' + CREATOR + ' 225000'].sort().join(' | '));
+    const short = await swapWith(enough - 0.0001);
+    eq('creator site, too little SOL: the swap still goes through', short.signed.length, 1, short.msg);
+    eq('creator site, too little SOL: neither share is taken', short.signed.length && transfers(short.signed[0]).join(' | '), '');
+  }
+
   console.log('a shared link');
   // Old page: loadSwap ran twice on landing and the second run reset the pair to
   // SOL → USDC after the link had set it, keeping only the amount. Fixed; the
