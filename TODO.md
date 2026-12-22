@@ -19,33 +19,34 @@ are the only items Claude cannot do.
 | **0.1** | **Resend API key** | No mail sends **at all**. Blocks sign-up codes, "someone bought your item", and the wishlist delivery-address request — the entire community side. | Free account at resend.com, paste the key. Claude sets `RESEND_API_KEY` as a Worker secret and verifies end to end. |
 | **0.2** | **Titan API keys** | User said they were getting these. | Paste them. |
 | **0.3** | **Homepage direction** | See §3. Needs the user's eye before building. | Pick a direction, or react to the FTO iterations. |
-| **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~1.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. |
+| **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
-| **0.6** | **Doma account + registrar terms** | §4.5 cannot register a domain without it. | See §4.5 — Claude to research what Doma actually requires first. |
+| **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
 ---
 
 ## 1 — Creator swap revenue  ← **building now**
 
-**Decided:** creator-favoured **75/25 — 15 bps to the creator, 5 bps to us**,
-split inside the swap, atomically.
+**Decided:** creator-favoured **75/25**, split inside the swap, atomically.
 
-**Why it matters:** `feeAccountFor(env, mint)` in `worker/src/index.js:2238`
-keys on the token mint alone, so every swap fee lands in our accounts no matter
-whose site the swap happened on. The creator blurb promises a cut we cannot pay.
-That is why **Swap, Referrals and Games are all `live: false`** in
-`LAUNCH_FEATURES` — three features switched off on every creator site.
+**Mostly already built** — PR #101 (`0c7cd98`, 2026-12-21). The creator's three
+quarters are paid by transfers in the swapper's own transaction,
+`swapCreatorWallet()` resolves the payout wallet from the storefront slug on
+the server, and `swap` is already `live: true` in `LAUNCH_FEATURES`. 23
+assertions in `worker/test/swap-api.test.mjs` cover it.
 
-This is the difference between a template creators would use and one that
-quietly takes their money. Highest-value item on the list.
+`feeAccountFor()` keying on mint alone is **correct, not a bug**: creator
+storefronts skip the Jupiter fee account entirely and pay by transfer instead.
 
-- [ ] Fee account keyed on **site + mint**, not mint alone
-- [ ] Atomic 15/5 split inside the swap transaction
-- [ ] Creator's share visible to them (what they earned, from what)
-- [ ] Flip `live: true` for swap, referrals, games once it pays
-- [ ] Tests: the split lands where it should, and a site with no fee account
-      does not silently send the creator's share to us
+### What is actually left
+
+- [ ] **A creator cannot see what they earned.** `/api/swap/earned` reads our
+      own `SWAP_FEE_ACCOUNTS` only. A creator's share lands straight in their
+      wallet, so nothing in our system records it and nothing on their site
+      reports it. They are paid and never told.
+- [ ] `games` and `referrals` are still `live: false` — work out what each
+      needs before it can be promised to a creator.
 
 ---
 
