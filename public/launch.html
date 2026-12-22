@@ -280,6 +280,35 @@
       color: var(--muted); margin-top: 9px; word-break: break-all;
     }
 
+    /* ── their look: four colours and a typeface ── */
+    .looks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .looks .go { font-size: 0.86rem; padding: 8px 15px; }
+    .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
+    .swatch span { display: block; font-size: 0.78rem; font-weight: 800; color: var(--ink-soft); margin-bottom: 5px; }
+    .swatch input[type=color] {
+      width: 100%; height: 40px; padding: 3px; cursor: pointer;
+      border: var(--line); border-radius: 12px 12px 0 0; background: var(--cream); display: block;
+    }
+    .swatch input[type=text] {
+      font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 6px 8px; text-align: center;
+      border-top: 0; border-radius: 0 0 12px 12px;
+    }
+    @media (max-width: 480px) { .swatches { grid-template-columns: repeat(2, 1fr); } }
+    .look-box { width: 100%; font: inherit; font-weight: 700; padding: 10px 13px; color: var(--ink);
+      border: var(--line); border-radius: 12px; background: var(--cream); }
+    textarea.look-box { min-height: 86px; resize: vertical; font-size: 0.86rem; }
+    .tick-row { display: flex; align-items: center; gap: 9px; font-size: 0.88rem; font-weight: 700; margin: 4px 0 0; cursor: pointer; }
+    .tick-row input { width: 18px; height: 18px; accent-color: var(--orange); }
+
+    /* The preview wearing it. launch.js sets the colours on the frame; the
+       badge keeps ours, as it does on the real site. */
+    .pv-frame.branded { color: var(--ink); --line: 2px solid var(--ink); }
+    .pv-frame.branded .pv-name, .pv-frame.branded .pv-avatar-fallback { font-family: var(--pv-font), 'Baloo 2', sans-serif; }
+    .pv-frame.branded .pv-tab.first { color: var(--pv-on); }
+    .pv-frame.branded .pv-chip { color: var(--card); }
+    .pv-frame.branded .pv-badge { --ink: #2E2440; --orange: #F0821E; }
+    .pv-frame.pixel img.pv-avatar { image-rendering: pixelated; }
+
     /* ── the landing pitch ── */
     .pitch { text-align: center; max-width: 620px; margin: 0 auto 26px; }
     .pitch h1 { font-size: 2.1rem; line-height: 1.15; margin: 10px 0 12px; }
@@ -384,6 +413,29 @@
           <input type="file" id="f-file" accept="image/png,image/jpeg,image/webp" hidden/>
         </label>
         <div class="msg" id="avatar-msg"></div>
+
+        <div id="look" hidden>
+          <div class="step-title" style="font-size:1rem;margin-top:18px">Your colours and font</div>
+          <p class="step-sub" style="margin-left:0">Optional. Take them from the picture you uploaded, paste a
+             brand kit, or pick your own. Payment and wallet windows keep the same look on every site.</p>
+          <div class="looks">
+            <button type="button" class="go ghost" data-click="lookFromPicture('light')">From my picture, light</button>
+            <button type="button" class="go ghost" data-click="lookFromPicture('dark')">From my picture, dark</button>
+            <button type="button" class="go ghost" data-click="togglePaste()">Paste a brand kit</button>
+            <button type="button" class="go ghost" id="look-reset" data-click="resetLook()" hidden>Standard look</button>
+          </div>
+          <div id="look-paste" hidden>
+            <label class="fld"><span>Brand kit or colour codes</span>
+              <textarea class="look-box" id="look-text" maxlength="8000" spellcheck="false"
+                placeholder="Background #F2EEFF, text #1E1238, accent #7C3AED, font Space Grotesk"></textarea></label>
+            <div class="looks"><button type="button" class="go" data-click="lookFromText()">Use these</button></div>
+          </div>
+          <div class="swatches" id="swatches"></div>
+          <label class="fld"><span>Heading font</span><select class="look-box" id="look-font"></select></label>
+          <label class="tick-row"><input type="checkbox" id="look-pixel"/> My picture is pixel art (keep it crisp)</label>
+          <div class="msg" id="look-msg"></div>
+          <button type="button" class="go ghost" id="look-fix" data-click="fixLook()" hidden>Make it readable</button>
+        </div>
 
         <div class="step-title" style="font-size:1rem;margin-top:18px">Where to find you</div>
         <p class="step-sub" style="margin-left:0">These go on your contact page, which is where anyone

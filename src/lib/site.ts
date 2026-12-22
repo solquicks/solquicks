@@ -1,4 +1,5 @@
 import { POINTS_API, SITE_ROOT } from './config';
+import { applyBrand } from './brand';
 import { setState, type CreatorSite } from './store';
 
 // Whose site is this? One build serves every creator: <slug>.solquicks.com,
@@ -34,6 +35,7 @@ export function loadCreator(): Promise<CreatorSite | null> {
         creator = d.site as CreatorSite;
         // Same marker as the old page: whose site this is, readable from the outside.
         if (creator.slug) document.documentElement.dataset.creator = creator.slug;
+        applyBrand(creator.brand);
         setState({ creator });
         return creator;
       }

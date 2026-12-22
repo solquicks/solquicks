@@ -4,7 +4,8 @@
   // the launch call can never disagree about what is being built.
   const draft = {
     code: null, name: '', handle: '', tagline: '', avatar: '', socials: {},
-    picked: [], wallet: null, slug: '', domain: '', slugOk: false, domainOk: false
+    picked: [], wallet: null, slug: '', domain: '', slugOk: false, domainOk: false,
+    brand: null
   };
   let FEATURES = [];
   let SOCIALS = [];
@@ -34,6 +35,11 @@
       note('brand-msg', 'Your site needs a name.', 'bad');
       return;
     }
+    if (name === 'feats' && lookTrouble(draft.brand)) {
+      note('brand-msg', lookTrouble(draft.brand), 'bad');
+      return;
+    }
+    note('brand-msg', '', '');
     if (name === 'wallet' && draft.picked.length < TOP_SLOTS) {
       note('feats-msg', 'Fill all three slots in your top bar first.', 'bad');
       return;
@@ -113,10 +119,245 @@
   const socialList = () => Object.keys(draft.socials).map((id) => ({ id: id, value: draft.socials[id] }));
   const socialName = (id) => (SOCIALS.find((p) => p.id === id) || { name: id }).name;
 
+  // ── their look ─────────────────────────────────────────────────────────
+  // Four colours, a heading typeface, and whether the picture is pixel art.
+  // null means the standard look. The worker checks all of it again
+  // (brandProblem there), and the site mixes its softer shades from the four.
+  const HOUSE = { bg: '#d9e4eb', card: '#ffffff', ink: '#2e2440', accent: '#f0821e', font: 'baloo', pixel: false };
+  const ROLES = [['bg', 'Page'], ['card', 'Cards'], ['ink', 'Text'], ['accent', 'Accent']];
+  const HEX = /^#[0-9a-f]{6}$/i;
+  const READABLE = 7;     // same bar as the worker
+  let FONTS = [];
+
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const hexOf = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return hexOf(x.map((v, i) => v + (y[i] - v) * t)); };
+  function lum(hex) {
+    const p = rgb(hex).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); });
+    return 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+  }
+  const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+  function hsl(hex) {
+    const [r, g, b] = rgb(hex).map((v) => v / 255);
+    const hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo, l = (hi + lo) / 2;
+    if (!d) return [0, 0, l];
+    const h = hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [h * 60, d / (1 - Math.abs(2 * l - 1)), l];
+  }
+  function fromHsl(h, s, l) {
+    const a = s * Math.min(l, 1 - l);
+    return hexOf([0, 8, 4].map((n) => { const k = (n + h / 30) % 12; return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))); }));
+  }
+
+  function lookTrouble(look) {
+    if (!look) return null;
+    for (const [role, name] of ROLES) if (!HEX.test(look[role] || '')) return name + ' needs a colour code like #2E2440.';
+    if (contrast(look.ink, look.bg) < READABLE) return 'Your text would be too faint to read on the page.';
+    if (contrast(look.ink, look.card) < READABLE) return 'Your text would be too faint to read on the cards.';
+    return null;
+  }
+
+  // Nudges colours only as far as they have to go. A mid-tone page can carry
+  // neither dark nor light text, so the page moves first and the text after.
+  function readable(look) {
+    const out = Object.assign({}, look);
+    const end = lum(out.bg) < 0.18 ? '#ffffff' : '#000000';
+    const away = end === '#ffffff' ? '#000000' : '#ffffff';
+    for (const role of ['bg', 'card']) {
+      for (let i = 0; i < 40 && contrast(end, out[role]) < READABLE + 1.5; i++) out[role] = mix(out[role], away, 0.08);
+    }
+    for (let i = 0; i < 60 && (contrast(out.ink, out.bg) < READABLE || contrast(out.ink, out.card) < READABLE); i++) {
+      out.ink = i === 59 ? end : mix(out.ink, end, 0.1);
+    }
+    return out;
+  }
+
+  /// A whole look from one colour.
+  function lookFrom(accent, dark) {
+    const [h, s] = hsl(accent);
+    return Object.assign({}, draft.brand || HOUSE, { accent: accent }, dark
+      ? { bg: fromHsl(h, Math.min(s, 0.35), 0.08), card: fromHsl(h, Math.min(s, 0.3), 0.14), ink: fromHsl(h, Math.min(s, 0.3), 0.95) }
+      : { bg: fromHsl(h, Math.min(s, 0.5), 0.93), card: '#ffffff', ink: fromHsl(h, Math.min(s, 0.45), 0.14) });
+  }
+
+  /// The strongest colour in a picture: common and vivid beats either alone.
+  function mainColour(src) {
+    return new Promise(function (resolve, reject) {
+      const img = new Image();
+      img.onerror = function () { reject(new Error('Could not read that picture.')); };
+      img.onload = function () {
+        const size = 64;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, size, size);
+        const px = ctx.getImageData(0, 0, size, size).data;
+        const bins = new Map();
+        for (let i = 0; i < px.length; i += 4) {
+          if (px[i + 3] < 128) continue;
+          const key = (px[i] >> 5) + ',' + (px[i + 1] >> 5) + ',' + (px[i + 2] >> 5);
+          const b = bins.get(key) || [0, 0, 0, 0];
+          b[0] += px[i]; b[1] += px[i + 1]; b[2] += px[i + 2]; b[3]++;
+          bins.set(key, b);
+        }
+        let best = null, top = 0;
+        bins.forEach(function (b) {
+          const hex = hexOf([b[0] / b[3], b[1] / b[3], b[2] / b[3]]);
+          const [, s, l] = hsl(hex);
+          const score = Math.sqrt(b[3]) * (0.02 + s * (1 - Math.abs(2 * l - 1)));
+          if (score > top) { top = score; best = hex; }
+        });
+        if (best) resolve(best); else reject(new Error('That picture is empty.'));
+      };
+      img.src = src;
+    });
+  }
+
+  async function lookFromPicture(tone) {
+    // Only an uploaded picture: a browser will not let a page read the pixels
+    // of a picture that lives on somebody else's site.
+    if (!/^data:image\/(png|jpeg|webp);base64,/.test(draft.avatar)) {
+      note('look-msg', 'Upload your picture first, with the button above.', 'bad');
+      return;
+    }
+    try {
+      const accent = await mainColour(draft.avatar);
+      setLook(readable(lookFrom(accent, tone === 'dark')), 'Taken from your picture. Change anything you like.');
+    } catch (e) { note('look-msg', (e && e.message) || 'That did not work.', 'bad'); }
+  }
+
+  /// Colours, a font and pixel art out of whatever was pasted: a brand kit, a
+  /// list of codes, JSON. Named ones go where their name says; the rest are
+  /// guessed (the vivid one is the accent, the lightest the page).
+  function readKit(text) {
+    const NAMES = [['card', /card|surface|panel/i], ['bg', /back\s?ground|\bbg\b|canvas|\bpage\b/i],
+      ['accent', /accent|primary|highlight|\bpop\b/i], ['ink', /\btext\b|\bink\b|\bcopy\b/i]];
+    const got = {}, loose = [];
+    for (const line of String(text).split(/\r?\n/)) {
+      const parts = line.split(/(#(?:[0-9a-f]{6}|[0-9a-f]{3})(?![0-9a-z]))/i);
+      // "Accent #F00" or "#F00 accent": whichever side the line starts with.
+      const before = /[a-z]/i.test(parts[0]);
+      for (let i = 1; i < parts.length; i += 2) {
+        let hex = parts[i].toLowerCase();
+        if (hex.length === 4) hex = '#' + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3];
+        const label = parts[before ? i - 1 : i + 1] || '';
+        const role = NAMES.find((n) => n[1].test(label));
+        if (role && !got[role[0]]) got[role[0]] = hex; else if (!loose.includes(hex)) loose.push(hex);
+      }
+    }
+    if (!Object.keys(got).length && !loose.length) return null;
+    const take = function (role, score) {
+      if (got[role] || !loose.length) return;
+      loose.sort((a, b) => score(b) - score(a));
+      got[role] = loose.shift();
+    };
+    take('accent', (c) => { const v = hsl(c); return v[1] * (1 - Math.abs(2 * v[2] - 1)); });
+    take('bg', lum);
+    take('ink', (c) => contrast(c, got.bg || '#ffffff'));
+    const dark = got.bg ? lum(got.bg) < 0.18 : false;
+    const base = lookFrom(got.accent || (draft.brand || HOUSE).accent, dark);
+    if (got.bg && !got.card) got.card = mix(got.bg, '#ffffff', dark ? 0.08 : 0.75);
+    const look = Object.assign(base, got);
+    const font = FONTS.find((f) => new RegExp('\\b' + f.name + '\\b').test(text));
+    if (font) look.font = font.id;
+    if (/pixel[ -]?art/i.test(text)) look.pixel = !/(not|no|isn't)\s+pixel|pixel[ -]?art\W{0,4}(no|false)\b/i.test(text);
+    return look;
+  }
+
+  function lookFromText() {
+    const look = readKit($('look-text').value);
+    if (!look) { note('look-msg', 'No colour codes in there. They look like #7C3AED.', 'bad'); return; }
+    const fixed = readable(look);
+    const moved = ROLES.some(([r]) => fixed[r] !== look[r]);
+    $('look-paste').hidden = true;
+    setLook(fixed, moved ? 'Applied, and adjusted a little so your text is easy to read.' : 'Applied.');
+  }
+
+  function togglePaste() {
+    $('look-paste').hidden = !$('look-paste').hidden;
+    if (!$('look-paste').hidden) $('look-text').focus();
+  }
+  function fixLook() { if (draft.brand) setLook(readable(draft.brand), 'Adjusted so your text is easy to read.'); }
+  function resetLook() { setLook(null, 'Back to the standard look.'); }
+
+  function setLook(look, said) {
+    const wasPixel = !!(draft.brand && draft.brand.pixel);
+    draft.brand = look;
+    touchDraft();
+    paintLook();
+    if (said && !lookTrouble(look)) note('look-msg', said, 'ok');
+    if (wasPixel !== !!(look && look.pixel) && pictureFile) pickPicture(pictureFile);
+  }
+
+  function paintLook() {
+    const look = draft.brand || HOUSE;
+    for (const [role] of ROLES) {
+      if (HEX.test(look[role])) $('c-' + role).value = look[role];
+      const box = $('x-' + role);
+      if (document.activeElement !== box) box.value = look[role];
+    }
+    $('look-font').value = look.font;
+    $('look-pixel').checked = look.pixel;
+    $('look-reset').hidden = !draft.brand;
+    const wrong = lookTrouble(draft.brand);
+    note('look-msg', wrong || '', wrong ? 'bad' : '');
+    $('look-fix').hidden = !wrong || ROLES.some(([r]) => !HEX.test(look[r]));
+    if (!wrong) wearLook();
+  }
+
+  /// The preview, wearing it. A look that cannot be read is not shown.
+  function wearLook() {
+    const frame = document.querySelector('.pv-frame');
+    const b = draft.brand;
+    frame.classList.toggle('branded', !!b);
+    frame.classList.toggle('pixel', !!(b && b.pixel));
+    if (!b) { frame.removeAttribute('style'); return; }
+    const white = contrast('#ffffff', b.accent), black = contrast('#15101f', b.accent);
+    const vars = {
+      '--bg': b.bg, '--card': b.card, '--ink': b.ink, '--orange': b.accent,
+      '--cream': mix(b.bg, b.card, 0.55), '--ink-soft': mix(b.card, b.ink, 0.86), '--muted': mix(b.card, b.ink, 0.74),
+      '--orange-deep': mix(b.ink, b.accent, 0.45), '--pv-on': white >= black ? '#ffffff' : '#15101f'
+    };
+    const font = FONTS.find((f) => f.id === b.font);
+    if (font) {
+      vars['--pv-font'] = "'" + font.name + "'";
+      const id = 'font-' + font.id;
+      if (!$(id)) {
+        const link = document.createElement('link');
+        link.id = id; link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=' + font.name.replace(/ /g, '+') + ':wght@600;700&display=swap';
+        document.head.appendChild(link);
+      }
+    }
+    for (const k of Object.keys(vars)) frame.style.setProperty(k, vars[k]);
+  }
+
+  function bindLook() {
+    // Nothing to offer until the worker that stores it is live.
+    if (!FONTS.length) return;
+    $('look').hidden = false;
+    $('swatches').innerHTML = ROLES.map(([role, name]) =>
+      '<div class="swatch"><span>' + name + '</span><input type="color" id="c-' + role + '" aria-label="' + name + ' colour"/>' +
+      '<input type="text" id="x-' + role + '" maxlength="7" spellcheck="false" aria-label="' + name + ' colour code"/></div>').join('');
+    $('look-font').innerHTML = FONTS.map((f) => '<option value="' + esc(f.id) + '">' + esc(f.name) + '</option>').join('');
+    const change = (part) => setLook(Object.assign({}, draft.brand || HOUSE, part));
+    for (const [role] of ROLES) {
+      $('c-' + role).addEventListener('input', function () { change({ [role]: this.value }); });
+      $('x-' + role).addEventListener('input', function () {
+        const v = this.value.trim();
+        change({ [role]: (v[0] === '#' ? v : '#' + v).toLowerCase() });
+      });
+    }
+    $('look-font').addEventListener('change', function () { change({ font: this.value }); });
+    $('look-pixel').addEventListener('change', function () { change({ pixel: this.checked }); });
+    paintLook();
+  }
+
   // ── a picture they upload ──────────────────────────────────────────────
   // Resized here rather than sent whole. A phone photo is several megabytes
   // and a 256px square is all the page ever shows, so shrinking it first is
   // the difference between this working and timing out on mobile data.
+  let pictureFile = null;   // kept so ticking pixel art can redraw it crisp
   function readPicture(file) {
     return new Promise(function (resolve, reject) {
       if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
@@ -135,6 +376,8 @@
           const ctx = canvas.getContext('2d');
           // Cropped square from the middle, which is how it is shown.
           const side = Math.min(img.width, img.height);
+          // Pixel art is enlarged square by square; smoothing would blur it.
+          ctx.imageSmoothingEnabled = !(draft.brand && draft.brand.pixel);
           ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
           // Re-encoded by the canvas, so whatever was in the original file —
           // metadata, a payload dressed as an image — does not come with it.
@@ -152,6 +395,7 @@
       const data = await readPicture(file);
       if (data.length > AVATAR_MAX) throw new Error('that picture is too big even once shrunk');
       draft.avatar = data;
+      pictureFile = file;
       touchDraft();
       document.getElementById('f-avatar').value = '';
       document.getElementById('f-avatar').placeholder = 'Uploaded ✓';
@@ -471,6 +715,7 @@
     draft.slugOk = false;
     draft.domainOk = false;
     paintFeats();   // draws the three slots and the picker together
+    if (FONTS.length) paintLook(); else draft.brand = null;
     paintPreview();
     if (draft.wallet) useWallet(draft.wallet, null);
     else paintWallets(wallets);
@@ -1025,6 +1270,7 @@
         code: draft.code, slug: draft.slug, wallet: draft.wallet, name: draft.name,
         handle: draft.handle, tagline: draft.tagline, avatar: draft.avatar,
         socials: socialList(),
+        brand: draft.brand || undefined,
         topTabs: draft.picked.slice(0, 3), moreTabs: draft.picked.slice(3),
         domain: draft.domain || null
       })
@@ -1087,6 +1333,7 @@
     const r = await api('/api/launch/features');
     FEATURES = (r.body && r.body.features) || [];
     SOCIALS = (r.body && r.body.socials) || [];
+    FONTS = (r.body && r.body.fonts) || [];
     AVATAR_MAX = (r.body && r.body.avatarMaxBytes) || AVATAR_MAX;
     ROOT = (r.body && r.body.root) || ROOT;
     TOKENS_LIVE = !!(r.body && r.body.tokensLive);
@@ -1094,6 +1341,7 @@
     PLATFORM = (r.body && r.body.platformPct) || PLATFORM;
     paintEarns();
     paintSocials();
+    bindLook();
     paintFeats();
     paintSplit();
     paintPreview();

@@ -234,6 +234,9 @@ CREATE TABLE IF NOT EXISTS sites (
   -- what they typed rather than stored as typed, so the page never has to
   -- decide what a handle means.
   socials TEXT NOT NULL DEFAULT '[]',
+  -- Their colours, heading typeface and pixel-art flag as JSON (cleanBrand).
+  -- Null is the house look.
+  brand TEXT,
   domain TEXT,
   invite_code TEXT NOT NULL,
   usdc_pct INTEGER NOT NULL,
