@@ -6,7 +6,6 @@ import { siteParam, withSite } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { short } from '@/lib/wallet/wallet';
 import FoxPoints from './FoxPoints';
-import WalletManager from './WalletManager';
 import Wishlist from './Wishlist';
 
 interface Me {
@@ -44,12 +43,11 @@ export interface AccountProps {
   onSwitch: (tab: string) => void;
 }
 
-type Pane = 'profile' | 'points' | 'wallet' | 'wishlist' | 'inbox';
+type Pane = 'profile' | 'points' | 'wishlist' | 'inbox';
 
 const PANES: { id: Pane; name: string }[] = [
   { id: 'profile', name: 'Profile' },
   { id: 'points', name: 'Fox Points' },
-  { id: 'wallet', name: 'Wallet manager' },
   { id: 'wishlist', name: 'Wishlist' },
   { id: 'inbox', name: 'Inbox' },
 ];
@@ -545,17 +543,30 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
               </button>
             </div>
           )}
+
+          {/* It lived here for a day. Anyone who found it in that time will
+              come back here looking for it, so say where it went rather than
+              letting them conclude it was taken away. */}
+          <div className="acct-card">
+            <h3>Wallet Manager</h3>
+            <p className="acct-why">
+              Your holdings, a tax CSV, and rent to reclaim from dead accounts. It now has its
+              own place in the menu.
+            </p>
+            <button type="button" className="acct-cta" id="acct-to-portfolio" onClick={() => onSwitch('portfolio')}>
+              Open Wallet Manager
+            </button>
+          </div>
         </>
       )}
 
-      {/* Points and the wallet tools moved in here to take two tabs off the
-          main nav. They are the same components, not copies of them. */}
+      {/* Fox Points moved in here to take a tab off the main nav. It is the
+          same component, not a copy of it.
+
+          Wallet Manager went the other way: it was here, and it is back in
+          the menu at #portfolio, because it earns a share of the rent it
+          reclaims and a profile tab is no place to sell something from. */}
       {pane === 'points' && <div className="acct-pane" id="acct-pane-points"><FoxPoints /></div>}
-      {pane === 'wallet' && (
-        <div className="acct-pane" id="acct-pane-wallet">
-          <WalletManager side="cleanup" both active onConnect={async () => onConnect()} onSwitch={onSwitch} />
-        </div>
-      )}
       {pane === 'wishlist' && (
         <div className="acct-pane" id="acct-pane-wishlist">
           <Wishlist active onConnect={onConnect} />
