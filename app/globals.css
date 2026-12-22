@@ -1924,7 +1924,7 @@
     .sw-quoting { text-transform: none; letter-spacing: 0; font-weight: 700; margin-left: 4px; }
     .sw-unit {
       margin-left: 6px; padding: 1px 7px; border-radius: 999px; cursor: pointer;
-      border: 1px solid var(--line); background: transparent; color: var(--muted);
+      border: 1.5px solid rgba(46,36,64,0.28); background: var(--card); color: var(--ink-soft);
       font: inherit; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em;
     }
     .sw-unit:hover { color: var(--orange-deep); border-color: var(--orange); }
@@ -2016,7 +2016,46 @@
 
     .sw-side .sw-token { margin-top: 0; background: var(--card); border: var(--line);
       border-radius: var(--radius); box-shadow: var(--pop); padding: 13px 15px; }
-    .sw-side .sw-token-stats { flex-direction: column; gap: 10px; }
+    /* This used to say flex-direction on a grid, which does nothing — so the
+       stats stayed in three columns inside a 272px panel, "MARKET CAP"
+       wrapped to two lines, and its value dropped a line below the other
+       two. Label left, figure right, one per row: nothing wraps and the
+       numbers line up on their right edge. */
+    .sw-side .sw-token-stats { grid-template-columns: 1fr; gap: 7px; }
+    .sw-side .sw-token-stats div {
+      flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px;
+    }
+    .sw-side .sw-token-stats span { white-space: nowrap; }
+    .sw-side .sw-token-stats b { white-space: nowrap; }
+
+    /* The two legs were 120px and 117px, and the token pills 39, 68 and 78px
+       wide. Three pixels and three widths are each invisible on their own and
+       together are exactly what reads as "not symmetrical". */
+    .sw-leg { min-height: 120px; display: flex; flex-direction: column; justify-content: center; }
+    .sw-pick { min-width: 104px; justify-content: space-between; }
+
+    /* The amount you pay and the amount you receive are the same control and
+       should look it. The receive side was darker and heavier than the pay
+       side for no reason a reader could name. */
+    .sw-amount, .sw-amount.est, .sw-amount.est:disabled { font-weight: 800; }
+
+    /* On a desktop the swap sat in the site's 640px column: a 322px card and
+       a 272px panel, phone-sized, with most of a 1440px screen empty beside
+       them. The page's column is right for reading and wrong for a pair of
+       panels, so the swap — and only the swap — is allowed out of it. */
+    @media (min-width: 1040px) {
+      .sw-layout { width: 880px; margin-left: calc((100% - 880px) / 2); justify-content: center; }
+      .sw-side { flex: 0 0 340px; }
+      /* The card must not grow to fill the room the panel would have used.
+         Before a token is picked the panel is hidden, and a swap form 880px
+         wide puts the amount and its token pill at opposite ends of the
+         screen. Capped, it stays a form; with the panel beside it the pair
+         fills the width. */
+      .sw-card { max-width: 516px; }
+      /* The price grid sits outside .sw-layout, so widening only the layout
+         left the two edges out of line by 120px. */
+      #mk-strip { width: 880px; margin-left: calc((100% - 880px) / 2); }
+    }
 
     /* ── the three tiers ──────────────────────────────────────────────
        A regulated dollar and an anonymous memecoin both have a live freeze

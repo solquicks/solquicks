@@ -1454,7 +1454,6 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           </div>
         </div>
 
-        <TokenSafety mint={m.pair.out?.mint} symbol={m.pair.out?.symbol} />
         <div className="sw-detail" id="sw-detail" hidden={!m.detailShown}>
           <div className="sw-line">
             <span>
@@ -1631,19 +1630,17 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           ) : null}
         </div>
 
-        {tp && tp.safety ? (
-          <div className={'sw-safe sw-safe-' + tp.safety.tier} id="sw-safe">
-            <span className="sw-safe-tag">{tp.safety.label}</span>
-            {tp.safety.note ? <p className="sw-safe-note">{tp.safety.note}</p> : null}
-            {(tp.safety.warnings || []).length ? (
-              <ul className="sw-safe-list">
-                {(tp.safety.warnings || []).map((w: string, i: number) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        ) : null}
+        {/* One safety box, not two. The card used to carry TokenSafety and the
+            panel a thinner copy of the same verdict; #114 made them agree in
+            wording, which only made the duplication plainer — the page said
+            the same thing twice, in the same amber, a few inches apart.
+            TokenSafety is the one kept: it reads the full check list rather
+            than the swap's summary. It lives here because everything else
+            about the token you are buying is here, and because the card is
+            the controls. It also gives the right column something to do:
+            against an 845px card the panel ended at 263px, which is what made
+            the page look lopsided on a desktop. */}
+        <TokenSafety mint={m.pair.out?.mint} symbol={m.pair.out?.symbol} />
       </aside>
       </div>
 
