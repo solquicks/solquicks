@@ -88,12 +88,15 @@ export const chain = {
 // `to` is who was actually paid, which is this site's treasury unless a test
 // says otherwise. A creator's site is settled against their wallet, so paying
 // the wrong one has to be expressible.
-export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY }) {
+export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY, memo = null }) {
   const sig = 'sig' + String(++chain.n).padStart(84, '0');
   const keys = [from, to].concat(reference ? [reference] : []);
   chain.txs.set(sig, {
     blockTime: Math.floor(clock / 1000),
-    transaction: { message: { accountKeys: keys.map((k) => ({ pubkey: k })) } },
+    transaction: { message: {
+      accountKeys: keys.map((k) => ({ pubkey: k })),
+      instructions: memo ? [{ program: 'spl-memo', parsed: memo }] : []
+    } },
     meta: {
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       preBalances: [5e9, 1e9],

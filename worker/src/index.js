@@ -867,9 +867,10 @@ async function playerState(env, wallet) {
 
 
 // ── RATE LIMITING ──
-// Counted in D1 rather than the Workers rate-limit binding: that binding
-// accepted 16 calls against a limit of 10 in testing, so it is not enforcing
-// here. Keyed by wallet when the caller is signed in (so one wallet cannot
+// Two counters. Cloudflare's own rate-limit binding is approximate (it let 16
+// calls through a limit of 10 in testing) but costs the database nothing, so
+// it guards the front door and the plain public reads. Everything guarding
+// money, points, a secret or a paid upstream is counted exactly, in D1. Keyed by wallet when the caller is signed in (so one wallet cannot
 // spread abuse across IPs) and by IP otherwise. The window is folded into the
 // key, which makes each window self-contained and cheap to expire.
 //
@@ -929,6 +930,12 @@ const RATE_RULES = [
   { match: ['/api/wishlist/claim'], name: 'wishclaim', by: 'wallet', limit: 10, windowMs: 60000 },
   // The address form is reached from a link in an email, so it is capped by
   // IP: a guessed claim id should not be worth grinding at.
+  { match: ['/api/profile', '/api/profile/avatar', '/api/wishlist/remove'], name: 'profile', by: 'ip', limit: 40, windowMs: 60000 },
+  // Each call is a Helius lookup.
+  { match: ['/api/profile/nfts'], name: 'profilenfts', by: 'ip', limit: 10, windowMs: 60000 },
+  // Every sign-in email together. Rotating IPs gets round the per-IP limit, and
+  // mail to strangers costs the domain its reputation.
+  { match: ['email:global'], name: 'emailbudget', by: 'global', limit: 100, windowMs: 3600000 },
   { match: ['/api/wishlist/address'], name: 'wishaddr', by: 'ip', limit: 15, windowMs: 600000 },
   { match: ['/api/wishlist/pay'], name: 'wishpay', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/wishlist/paid'], name: 'wishpaid', by: 'wallet', limit: 30, windowMs: 60000 },
@@ -1028,7 +1035,46 @@ function ipKey(ip) {
 const FAIL_CLOSED = ['auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
   'pointsbuy', 'bundleredeem', 'bookbrief', 'cartwrite', 'adwrite', 'cleanaward', 'swapaward',
   'swapfail', 'launchinvite', 'launchcreate', 'invitewrite', 'gameplayer', 'plushie',
-  'collectibleclaim', 'eventdedupe', 'swapfailall'];
+  'collectibleclaim', 'eventdedupe', 'swapfailall', 'emailstart', 'emailverify', 'emailbudget',
+  'wishclaim', 'wishaddr', 'wishpay', 'wishpaid'];
+
+/// Public reads that cost nothing upstream. These use Cloudflare's counter, so
+/// a flood of them writes nothing to D1.
+const EDGE_LIMITED = ['read', 'gameboard', 'announce', 'bookread', 'bundleread', 'pointsread',
+  'adread', 'marketread', 'launchread', 'wishlist', 'store', 'analytics', 'collection', 'draw',
+  'finread', 'swapread', 'swapboard', 'swaphistory', 'health'];
+
+/// Matches the limits declared in wrangler.toml.
+function edgeLimiter(env, rule) {
+  if (EDGE_LIMITED.indexOf(rule.name) < 0 || rule.windowMs !== 60000) return null;
+  return (rule.limit === 60 && env.RL_READ_60) || (rule.limit === 30 && env.RL_READ_30) || null;
+}
+
+/// true = over the limit, false = under it, null = no answer, so count in D1.
+async function edgeRefused(limiter, key) {
+  if (!limiter) return null;
+  try { return !(await limiter.limit({ key: key })).success; } catch (e) { return null; }
+}
+
+/// Callers already refused in this window, remembered so that carrying on
+/// costs them nothing but a 429: no D1 write. Held per database binding.
+const refusedKeys = new WeakMap();
+const REFUSED_MAX = 5000;
+
+function alreadyRefused(env, key, now) {
+  const map = refusedKeys.get(env.DB);
+  return !!map && map.get(key) > now;
+}
+
+function rememberRefused(env, key, expires, now) {
+  let map = refusedKeys.get(env.DB);
+  if (!map) { map = new Map(); refusedKeys.set(env.DB, map); }
+  if (map.size >= REFUSED_MAX) {
+    for (const [k, until] of map) if (until <= now) map.delete(k);
+    if (map.size >= REFUSED_MAX) map.clear();
+  }
+  map.set(key, expires);
+}
 
 /// `extra` narrows the key further, for "once per thing per caller" limits.
 async function rateLimited(request, env, path, wallet, extra) {
@@ -1041,10 +1087,14 @@ async function rateLimited(request, env, path, wallet, extra) {
   const who = rule.by === 'global'
     ? 'all'
     : (rule.by === 'wallet' && wallet) ? 'w:' + wallet : 'i:' + ip;
+  const edge = await edgeRefused(edgeLimiter(env, rule), rule.name + ':' + who);
+  if (edge !== null) return edge;
+
   const now = Date.now();
   const window = Math.floor(now / rule.windowMs);
   const key = rule.name + ':' + who + (extra ? ':' + String(extra).slice(0, 80) : '') + ':' + window;
   const expires = (window + 1) * rule.windowMs;
+  if (alreadyRefused(env, key, now)) return true;
 
   try {
     // RETURNING gives the post-increment count from the write itself; a
@@ -1055,7 +1105,9 @@ async function rateLimited(request, env, path, wallet, extra) {
       'ON CONFLICT(k) DO UPDATE SET n = n + 1 ' +
       'RETURNING n'
     ).bind(key, expires).first();
-    return !!row && row.n > rule.limit;
+    const over = !!row && row.n > rule.limit;
+    if (over) rememberRefused(env, key, expires, now);
+    return over;
   } catch (e) {
     return FAIL_CLOSED.indexOf(rule.name) >= 0;
   }
@@ -1073,19 +1125,48 @@ function tooMany(request, env) {
 }
 
 // Expired nonces, sessions and rate-limit windows would otherwise accumulate
-// forever. Swept opportunistically to keep this to a single worker.
+// forever. Swept by the half-hourly cron, never by a visitor's request.
 async function sweepExpired(env) {
-  if (Math.random() > 0.02) return;
   const now = Date.now();
   try {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM nonces WHERE expires < ?').bind(now),
       env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(now),
-      env.DB.prepare('DELETE FROM rate_limits WHERE expires < ?').bind(now)
+      env.DB.prepare('DELETE FROM rate_limits WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM profile_sessions WHERE expires < ?').bind(now),
+      // Kept an hour past sending, because the hourly cap per address counts them.
+      env.DB.prepare('DELETE FROM email_codes WHERE created_at < ?').bind(now - 2 * 3600000)
     ]);
   } catch (e) { /* housekeeping only */ }
 }
 
+
+// An abandoned checkout must not hold a slot hostage. For the ad slot this
+// matters even more: the next campaign starts when the last held or paid one
+// ends, so one abandoned four-week hold would push every later advertiser back
+// four weeks, for good. Baskets and bundles are retired with their lines.
+const HOLD_TABLES = ['bookings', 'banner_bookings', 'cart_groups', 'bundles', 'point_purchases'];
+const HOLD_SWEEP_MS = 30000;
+const HOLD_PATHS = /^\/api\/(booking|banner|bundle|cart|points|admin)\//;
+const lastHoldSweep = new WeakMap();
+
+async function expireHolds(env) {
+  const now = Date.now();
+  lastHoldSweep.set(env.DB, now);
+  await Promise.all(HOLD_TABLES.map(function (table) {
+    return env.DB.prepare(
+      'UPDATE ' + table + " SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
+    ).bind(now).run().catch(function () {});
+  }));
+}
+
+/// Only the routes that read holds need them current, and twice a minute is
+/// plenty. The cron covers the rest. This used to run on every request.
+async function expireHoldsIfDue(env, path) {
+  if (!HOLD_PATHS.test(path)) return;
+  if (Date.now() - (lastHoldSweep.get(env.DB) || 0) < HOLD_SWEEP_MS) return;
+  await expireHolds(env);
+}
 
 // ── OPERATIONS ──
 // Errors were previously swallowed into a 500 with no record, so a fault only
@@ -1166,7 +1247,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'issuer-tier-everywhere-2026-12-22';
+const BUILD = 'overload-wishlist-limits-2026-12-22';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3683,6 +3764,13 @@ async function swapCreatorWallet(env, siteSlug) {
   return wallet;
 }
 
+/// The text of every memo in a parsed transaction.
+function memosIn(tx) {
+  return ((tx.transaction && tx.transaction.message && tx.transaction.message.instructions) || [])
+    .filter(function (i) { return i && i.program === 'spl-memo' && typeof i.parsed === 'string'; })
+    .map(function (i) { return i.parsed; });
+}
+
 async function inspectPayment(env, signature, treasury) {
   let tx;
   try {
@@ -3726,7 +3814,7 @@ async function inspectPayment(env, signature, treasury) {
   }
 
   return {
-    found: true, payer: payer, sol: sol, usdc: usdc, keys: keys,
+    found: true, payer: payer, sol: sol, usdc: usdc, keys: keys, memos: memosIn(tx),
     blockTime: typeof tx.blockTime === 'number' ? tx.blockTime * 1000 : null
   };
 }
@@ -5568,6 +5656,8 @@ export default {
     // analytics first: a failure here is logged, never fatal, and must not
     // stop the health check from running
     ctx.waitUntil(refreshAnalytics(env).catch(function () {}));
+    ctx.waitUntil(expireHolds(env));
+    ctx.waitUntil(sweepExpired(env));
     // record site swaps first, then pay out a closed week from complete numbers
     // Swaps the browser could not finish come first: the fee-account scan below
     // only ever sees swaps that paid a fee into a watched account, so a swap
@@ -5631,34 +5721,9 @@ export default {
     }
 
     try {
-      ctx.waitUntil(sweepExpired(env));
-      // An abandoned checkout must not hold a slot hostage. For the ad slot this
-      // matters even more: the next campaign starts when the last held or paid
-      // one ends, so one abandoned four-week hold would push every later
-      // advertiser back four weeks, for good.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE bookings SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE banner_bookings SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      // The lines inside a basket expire on their own hold_until above, which
-      // the basket extended to its own. This retires the basket with them, so
-      // an abandoned one is not left looking live.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE cart_groups SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      // A bundle holds no hour itself, but the sessions scheduled against it
-      // do — those expire on the line above, and this retires the bundle with
-      // them so an abandoned one is not left looking live.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE bundles SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE point_purchases SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-
-
+      // The front door: refuse a flood before it touches the database.
+      const ip = ipKey(request.headers.get('CF-Connecting-IP'));
+      if (await edgeRefused(env.RL_GATE, 'gate:' + ip)) return tooMany(request, env);
 
       // public routes are limited by IP before any work is done
       if (path === '/api/img' || path === '/api/leaderboard' ||
@@ -5701,8 +5766,15 @@ export default {
           // Announcements are public, so the read is open to anyone. The rule
           // is keyed on the exact path, which is why it is named here rather
           // than only declared above.
-          path === '/api/announcements') {
+          path === '/api/announcements' ||
+          path === '/api/health' ||
+          path === '/api/profile' || path.startsWith('/api/profile/') ||
+          path === '/api/wishlist' || path.startsWith('/api/wishlist/')) {
         if (await rateLimited(request, env, path, null)) return tooMany(request, env);
+      }
+      // One announcement, or the "seen" mark: counted with the list itself.
+      if (path.startsWith('/api/announcements/')) {
+        if (await rateLimited(request, env, '/api/announcements', null)) return tooMany(request, env);
       }
 
       // Every admin route, throttled before the token is even looked at, so the
@@ -5710,6 +5782,8 @@ export default {
       if (path.startsWith('/api/admin/')) {
         if (await rateLimited(request, env, 'admin:*', null)) return tooMany(request, env);
       }
+
+      await expireHoldsIfDue(env, path);
 
       // ── the money pause switch: flip it, read it, and enforce it ──
       if (path === '/api/admin/pause') {
@@ -6549,11 +6623,14 @@ export default {
           }, 429);
         }
 
+        if (await rateLimited(request, env, 'email:global', null)) return tooMany(request, env);
+
         const code = newCode();
+        const codeId = newId('c');
         const now = Date.now();
         await env.DB.prepare(
           'INSERT INTO email_codes (id, email, code_hash, expires, created_at) VALUES (?, ?, ?, ?, ?)'
-        ).bind(newId('c'), email, await hashCode(code), now + CODE_TTL_MS, now).run();
+        ).bind(codeId, email, await hashCode(code), now + CODE_TTL_MS, now).run();
 
         const out = await sendEmail(env, {
           to: email,
@@ -6565,6 +6642,8 @@ export default {
         // would wait for mail that is never coming. Said plainly, so this reads
         // as "not switched on yet" rather than "something went wrong".
         if (!out.sent) {
+          // Nobody received it, so nobody should be able to guess it.
+          await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(codeId).run();
           return json(request, env, {
             error: out.reason === 'no-sender'
               ? 'Signing up by email is not switched on yet. Connect a wallet for now.'
@@ -6590,15 +6669,24 @@ export default {
           'ORDER BY created_at DESC LIMIT 1'
         ).bind(email, Date.now()).first();
         if (!row) return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
-        if (row.tries >= MAX_CODE_TRIES) {
+        // The try is spent in the same statement that checks one is left, so
+        // guesses sent together cannot all read the count before any raises it.
+        const counted = await env.DB.prepare(
+          'UPDATE email_codes SET tries = tries + 1 WHERE id = ? AND used = 0 AND tries < ?'
+        ).bind(row.id, MAX_CODE_TRIES).run();
+        if (!counted.meta || counted.meta.changes !== 1) {
           return json(request, env, { error: 'Too many tries on that code. Ask for a new one.' }, 429);
         }
         if (row.code_hash !== await hashCode(code)) {
-          await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ?').bind(row.id).run();
           return json(request, env, { error: 'That code is not right.' }, 400);
         }
         // Spent whatever happens next, so one code can never be replayed.
-        await env.DB.prepare('UPDATE email_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+        const spent = await env.DB.prepare(
+          'UPDATE email_codes SET used = 1 WHERE id = ? AND used = 0'
+        ).bind(row.id).run();
+        if (!spent.meta || spent.meta.changes !== 1) {
+          return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
+        }
 
         const now = Date.now();
         const site = siteOf(url, body);
@@ -7356,6 +7444,17 @@ export default {
         if (!seen.found || seen.error) {
           return json(request, env, { error: seen.error || 'That payment has not arrived yet.' }, 409);
         }
+        // SP3ND is paid at one wallet by everybody, so money arriving there says
+        // nothing about whose it was or which order it was for.
+        if (seen.payer !== buyerWallet) {
+          return json(request, env, { error: 'That payment was not sent by your wallet.' }, 409);
+        }
+        if (claim.memo && seen.memos.indexOf(claim.memo) < 0) {
+          return json(request, env, { error: 'That payment is not for this order.' }, 409);
+        }
+        if (seen.blockTime !== null && seen.blockTime < claim.created_at - INVOICE_CLOCK_SKEW_MS) {
+          return json(request, env, { error: 'That payment was made before this order existed.' }, 409);
+        }
         // Exactly what was asked for, or more. Less is not a payment for this.
         const wanted = claim.total_cents * 10000;
         if (seen.usdc < wanted) {
@@ -7364,12 +7463,29 @@ export default {
           }, 409);
         }
 
+        // All three together, or none. `payments` allows a signature once across
+        // the whole site, so a reused one undoes the batch.
+        const now = Date.now();
+        try {
+          await env.DB.batch([
+            env.DB.prepare('INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, 0, ?, ?)')
+              .bind(signature, buyerWallet, 'wishlist:' + claim.id + ':usdc', now),
+            env.DB.prepare("UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?")
+              .bind(signature, now, claim.id),
+            env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
+              .bind(now, claim.item_id)
+          ]);
+        } catch (e) {
+          const used = await env.DB.prepare('SELECT purpose FROM payments WHERE signature = ?').bind(signature).first();
+          if (!used) throw e;
+          // The same request sent twice at once: the other one settled it.
+          if (used.purpose === 'wishlist:' + claim.id + ':usdc') {
+            return json(request, env, { status: 'paid', order: claim.order_number });
+          }
+          return json(request, env, { error: 'That payment was already used.' }, 409);
+        }
+
         const told = await sp3nd(env, 'getPartnerOrder', { query: { order_id: claim.order_id } });
-        await env.DB.prepare(
-          "UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?"
-        ).bind(signature, Date.now(), claim.id).run();
-        await env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
-          .bind(Date.now(), claim.item_id).run();
 
         const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
         const owner = item && await env.DB.prepare('SELECT email FROM profiles WHERE id = ?').bind(item.profile_id).first();

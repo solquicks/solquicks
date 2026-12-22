@@ -247,6 +247,19 @@ jobs:
         working-directory: worker
         run: node test/draw.test.mjs
 
+      # Every declared rate limit is applied, and a flood costs D1 nothing.
+      - name: Rate limits and overload
+        working-directory: worker
+        run: node test/limits.test.mjs
+
+      # These suites existed but were never run here.
+      - name: Wishlist, profiles, sessions, staking and hardening
+        working-directory: worker
+        run: |
+          for suite in announcements hardening profile-hub races session stake swap-safety wishlist; do
+            node "test/$suite.test.mjs"
+          done
+
       # Booking prices, the rush surcharge and the holder discount — plus the
       # check that the breakdown shown on the payment screen adds up to the
       # amount the wallet is actually asked for.
