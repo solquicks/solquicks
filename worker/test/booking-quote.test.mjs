@@ -161,7 +161,7 @@ for (const t of BOOKING_TYPES) {
 }
 
 // ── the breakdown the customer reads must add up to what they are charged ──
-// These two expressions are copied from index.html's payment screen. If either
+// These two expressions are copied from the payment screen (src/components). If either
 // side changes without the other, the invoice will explain a different number
 // from the one being collected.
 {

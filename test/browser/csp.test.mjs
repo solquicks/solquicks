@@ -13,12 +13,7 @@ import { vercelHeaders } from './vercel-headers.mjs';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
-// Static site files moved into public/ for the Next.js build (the old
-// index.html stays at the root as the reference). Look in both places.
-const siteFile = (rel) => {
-  const atRoot = path.join(ROOT, rel);
-  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
-};
+const siteFile = (rel) => path.join(ROOT, 'public', rel);
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const VERCEL = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
 const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
@@ -29,8 +24,7 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const creator = /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel);
-  let file = siteFile(rel === '/' || creator ? 'index.html' : (CLEAN[rel] || rel));
+  let file = siteFile(CLEAN[rel] || rel);
   if (file.startsWith(ROOT) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
   if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { ...vercelHeaders(VERCEL, rel), 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
@@ -80,15 +74,9 @@ ok('the old catch-all policy that allowed inline script everywhere is gone',
 // so a stricter meta silently overrode the header: the one removed here was
 // missing 'self' from font-src and blob: from img-src.
 {
-  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  ok('index.html does not set a second CSP of its own',
-    !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(html));
-  // The same for the Next.js build, whose head is written in app/layout.tsx.
-  const built = path.join(ROOT, 'out', 'index.html');
-  if (fs.existsSync(built)) {
-    ok('the Next.js build does not set a second CSP of its own either',
-      !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(fs.readFileSync(built, 'utf8')));
-  }
+  // The head is written in app/layout.tsx; check what was built from it too.
+  const built = fs.readFileSync(path.join(ROOT, 'out', 'index.html'), 'utf8');
+  ok('the site does not set a second CSP of its own', !/<meta[^>]+http-equiv="Content-Security-Policy"/i.test(built));
   const layout = fs.readFileSync(path.join(ROOT, 'app', 'layout.tsx'), 'utf8');
   ok('nor does its layout', !/Content-Security-Policy"/.test(layout));
 }

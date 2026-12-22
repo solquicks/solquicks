@@ -57,7 +57,7 @@ npx wrangler d1 execute solquicks-points --remote --file=/Users/solquicks/Deskto
 | Area | Change | Safe to revert? |
 |---|---|---|
 | Site | Added /games/ and /games/moon-rangers/ pages | Yes — delete the folders |
-| Site | Updated Fox Points "Play the game" card to live link | Yes — edit index.html line 332 |
+| Site | Updated Fox Points "Play the game" card to live link | Yes — edit the card in src/components/FoxPoints.tsx |
 | Site | Added game rewrite to vercel.json | Yes — remove the added rewrite |
 | Worker | Added game routes (import + handler call) | Yes — remove those 3 lines |
 | Database | Added 5 new game_ tables (additive only) | Tables can be left — they are empty |

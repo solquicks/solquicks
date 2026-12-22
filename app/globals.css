@@ -1,13 +1,4 @@
-/* solquicks.com — all of the site's styling.
- *
- * Lifted out of index.html unchanged on 2026-10-14. Nothing here was rewritten:
- * the only edit was moving it, so anything that looked odd before still does,
- * in the same order and with the same specificity.
- *
- * Linked root-absolutely (/css/site.css) rather than relatively, because a
- * creator site is also served at /c/<slug>, where a relative path resolves to
- * /c/css/... and 404s.
- */
+/* solquicks.com — all of the site's styling. */
 
     /* Held back only while the page does not yet know whose site it is. */
     .site-loading body { visibility: hidden; }
@@ -2768,7 +2759,7 @@
       .powered-name { font-size: 0.72rem; }
       .back-to-top { bottom: 88px; right: 14px; }
       /* Scrolling down on a phone, the corner steps aside so it does not sit
-         on the link cards' arrows (js/app.js, cornerTuck). */
+         on the link cards' arrows (cornerTuck). */
       .powered, .back-to-top { transition: transform 0.2s ease, opacity 0.2s ease; }
       body.corner-tucked .powered,
       body.corner-tucked .back-to-top { transform: translateY(170%); opacity: 0; pointer-events: none; }

@@ -2,8 +2,8 @@ import type { ReactNode } from 'react';
 import { headers } from 'next/headers';
 import './globals.css';
 
-// Same head as the old index.html. Differences, all deliberate:
-//  - No Content-Security-Policy meta tag. As on main, the one policy is the header
+// Two deliberate things about this head:
+//  - No Content-Security-Policy meta tag. The one policy is the header
 //    vercel.json sends for every path: a browser enforces every policy it is
 //    given, so a second, stricter copy here silently blocked what the header
 //    allows (self-hosted fonts, blob: images).

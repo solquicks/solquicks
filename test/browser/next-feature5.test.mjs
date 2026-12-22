@@ -1,9 +1,10 @@
 // Feature 5 (Store: plushie stock, soulbound collectible card) and the Games
-// tab, old page vs new build with the same stubbed Worker.
+// tab, checked against the answers saved in reference/ with the same stubbed Worker.
 //
 //   npm run build:static && node test/browser/next-feature5.test.mjs
 
 import { start, open, connect, compare, text, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 
@@ -54,8 +55,8 @@ try {
   console.log('store: a wallet that already holds one');
   {
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-      const b = await open(env, base, '/#store', { wallet: true, worker: (p, url) => {
+    {
+      const b = await open(env, env.NEW, '/#store', { wallet: true, worker: (p, url) => {
         if (p === '/api/store') return { product: { quantity: 100, sold: 7, available: 93 } };
         if (p === '/api/collectible') return url.searchParams.get('wallet') === WALLET ? { minted: 10, cap: 100000, holder: true } : { minted: 10, cap: 100000 };
       } });
@@ -65,11 +66,12 @@ try {
       await b.page.evaluate(() => { location.hash = '#links'; });
       await b.page.click('.nav-quick-btn[data-tab="store"]');
       await b.page.waitForFunction(() => /You have one/.test(document.querySelector('#collectible-mint').textContent), null, { timeout: 8000 }).catch(() => {});
-      seen[who] = await readStore(b.page);
-      seen[who].asked = b.calls.filter((c) => c.path === '/api/collectible').map((c) => c.search).pop();
+      seen.new = await readStore(b.page);
+      seen.new.asked = b.calls.filter((c) => c.path === '/api/collectible').map((c) => c.search).pop();
       await b.close();
     }
-    for (const k of Object.keys(seen.old)) eq('holder: ' + k + ' same as old', JSON.stringify(seen.new[k]), JSON.stringify(seen.old[k]));
+    seen.saved = reference('already a holder', seen.new);
+    for (const k of Object.keys(seen.saved)) eq('holder: ' + k + ' as saved', JSON.stringify(seen.new[k]), JSON.stringify(seen.saved[k]));
     eq('holder: the button says so', seen.new.mint, 'You have one ✓ (off)');
   }
 

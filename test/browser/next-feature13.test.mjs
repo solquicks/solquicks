@@ -1,7 +1,7 @@
 // Feature 13 (Swap, Jupiter through the Worker): market strip, trending, the
 // picker, quotes and their failures, balances, settings, shared links, history,
 // the weekly board — and the swap itself. The transaction the wallet is asked to
-// sign must be byte for byte the old page's, with bot protection off (Jupiter's
+// sign must be byte for byte the saved one, with bot protection off (Jupiter's
 // transaction plus the SOL fee) and on (plus the Sender tip, re-packed through
 // an address lookup table). Nothing is sent anywhere real.
 //
@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const require = createRequire(import.meta.url);
 const { PublicKey, TransactionMessage, VersionedTransaction, TransactionInstruction, AddressLookupTableAccount, Keypair } = require('@solana/web3.js');
@@ -122,18 +123,18 @@ const read = async (page, tag) => {
 
 async function both(label, o, script, path = '/#swap') {
   const seen = {};
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, path, { rpc: rpc(o.bal || { sol: 0 }), wallet: o.wallet, signedIn: o.signedIn, worker: makeWorker(o) });
+  {
+    const b = await open(env, env.NEW, path, { rpc: rpc(o.bal || { sol: 0 }), wallet: o.wallet, signedIn: o.signedIn, worker: makeWorker(o) });
     await b.page.waitForSelector('#panel-swap.active');
     await b.page.waitForFunction(() => document.querySelector('#sw-unit').textContent !== '$' || document.querySelector('#sw-unit').classList.contains('on'), null, { timeout: 10000 }).catch(() => {});
     const snaps = [];
     try {
       await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
     } catch (e) {
-      console.log('   [' + who + '] stopped; errors:', b.errors.join(' | '));
+      console.log('   stopped; errors:', b.errors.join(' | '));
       throw e;
     }
-    seen[who] = {
+    seen.new = {
       snaps,
       posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body).replace(/ @ [^"]*/, '')  /* the code location in an error report: Chrome writes 'at …', Firefox and Safari 'fn@…' */),
       quotes: b.calls.filter((c) => c.path === '/api/swap/quote').map((c) => c.search),
@@ -142,20 +143,20 @@ async function both(label, o, script, path = '/#swap') {
     };
     await b.close();
   }
-  for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
-    const old = seen.old.snaps[i] || '';
+  seen.saved = reference(label, seen.new);
+  for (let i = 0; i < Math.max(seen.saved.snaps.length, seen.new.snaps.length); i++) {
+    const old = seen.saved.snaps[i] || '';
     const step = old.split(' {')[0];
     // Deliberate fixes: the old page left stale "≈ $" lines under emptied boxes after a swap.
     const norm = (x) => ((o.fixed || []).includes('stale-usd') && step === 'swapped' ? String(x).replace(/≈ \$[\d,.]+ /g, '') : x);
-    if (!eq(label + ': ' + step + ' same as old', norm(seen.new.snaps[i]), norm(old)) && process.env.SHOW) console.log('     old:', old);
+    if (!eq(label + ': ' + step + ' as saved', norm(seen.new.snaps[i]), norm(old)) && process.env.SHOW) console.log('     saved:', old);
   }
   if ((o.fixed || []).includes('stale-usd')) ok(label + ': fixed — no stale dollar lines under the emptied boxes', !/≈ \$/.test(seen.new.snaps[seen.new.snaps.length - 1]), seen.new.snaps.at(-1));
   const lastQuote = (s) => s.quotes[s.quotes.length - 1] || '';
-  eq(label + ': last quote asked the same', lastQuote(seen.new), lastQuote(seen.old));
-  if (!eq(label + ': requests sent the same', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
-  eq(label + ': transactions signed', seen.new.signed.length, seen.old.signed.length);
-  for (let i = 0; i < seen.old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.old.signed[i]));
-  if (process.env.DUMP && seen.old.signed.length) { const f = process.env.DUMP; const all = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {}; all[label] = { old: seen.old.signed[0], new: seen.new.signed[0] }; fs.writeFileSync(f, JSON.stringify(all)); }
+  eq(label + ': last quote asked the same', lastQuote(seen.new), lastQuote(seen.saved));
+  if (!eq(label + ': requests sent the same', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts)) && process.env.SHOW) console.log('     saved:', JSON.stringify(seen.saved.posts));
+  eq(label + ': transactions signed', seen.new.signed.length, seen.saved.signed.length);
+  for (let i = 0; i < seen.saved.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the saved one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.saved.signed[i]));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;
 }

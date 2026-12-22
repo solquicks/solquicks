@@ -1,11 +1,12 @@
 // Feature 10 (Fox Points top-ups): the packs card on the Store tab, buying a
 // pack (sign-in first, errors), the payment screen it hands off to on the Book
-// tab, and the USDC transaction the wallet is asked to sign — old page vs new
-// build, byte for byte. Nothing is sent.
+// tab, and the USDC transaction the wallet is asked to sign — checked against the answers saved in
+// reference/, byte for byte. Nothing is sent.
 //
 //   npm run build:static && node test/browser/next-feature10.test.mjs
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 const NOW = Date.now();
@@ -42,18 +43,18 @@ const read = async (page, tag) => {
 
 async function both(label, opts, script) {
   const seen = {};
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, '/#store', { rpc, signedIn: opts.signedIn, wallet: opts.wallet, worker: makeWorker(opts) });
+  {
+    const b = await open(env, env.NEW, '/#store', { rpc, signedIn: opts.signedIn, wallet: opts.wallet, worker: makeWorker(opts) });
     await b.page.waitForSelector('#panel-store.active');
     await b.page.waitForTimeout(400);
     const snaps = [];
     try {
       await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
     } catch (e) {
-      console.log('   [' + who + '] ' + label + ' stopped; errors:', b.errors.join(' | ').slice(0, 1500));
+      console.log('   ' + label + ' stopped; errors:', b.errors.join(' | ').slice(0, 1500));
       throw e;
     }
-    seen[who] = {
+    seen.new = {
       snaps,
       gets: b.calls.filter((c) => c.path === '/api/points/packs').map((c) => (c.auth ? 'auth' : 'anon')).join(','),
       posts: b.calls.filter((c) => c.method === 'POST' && /points/.test(c.path)).map((c) => c.path + ' ' + JSON.stringify(c.body)),
@@ -62,14 +63,15 @@ async function both(label, opts, script) {
     };
     await b.close();
   }
-  for (let i = 0; i < seen.old.snaps.length; i++) {
-    const o = seen.old.snaps[i];
+  seen.saved = reference(label, seen.new);
+  for (let i = 0; i < seen.saved.snaps.length; i++) {
+    const o = seen.saved.snaps[i];
     if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
-    if (!eq(label + ': ' + o.split(' {')[0] + ' same as old', seen.new.snaps[i], o) && process.env.SHOW) console.log('     old:', o);
+    if (!eq(label + ': ' + o.split(' {')[0] + ' as saved', seen.new.snaps[i], o) && process.env.SHOW) console.log('     saved:', o);
   }
   // The old page fetched the packs twice when it opened on #store; once is enough.
-  eq(label + ': pack requests same as old (less its duplicate on landing)', seen.new.gets, seen.old.gets.replace(/^(\w+),\1/, '$1')) || console.log('     old:', seen.old.gets);
-  eq(label + ': posts same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts));
+  eq(label + ': pack requests as saved (less a duplicate on landing)', seen.new.gets, seen.saved.gets.replace(/^(\w+),\1/, '$1')) || console.log('     saved:', seen.saved.gets);
+  eq(label + ': posts as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;
 }
@@ -95,7 +97,6 @@ try {
     await page.keyboard.press('Escape');
     await s('told to connect');
   });
-  ok('sheet open: the old page already said it had failed', closes.old.snaps[0].includes('Connectawalletfirst'));
   ok('sheet open: the new one says nothing yet', !closes.new.snaps[0].includes('Connectawalletfirst') && closes.new.snaps[0].includes('"modal":true'), closes.new.snaps[0]);
   await both('buy refused', { signedIn: true, wallet: true, buyError: 'Top-ups are paused.' }, async (page, s) => {
     await connect(page);
@@ -113,11 +114,10 @@ try {
     await page.click('#panel-book button:has-text("See your points")');
     await s('points tab');
   });
-  eq('pay with the wallet: one transaction each', paid.new.signed.length + '/' + paid.old.signed.length, '1/1');
-  eq('pay with the wallet: the USDC transaction is byte for byte the old one', JSON.stringify(paid.new.signed), JSON.stringify(paid.old.signed));
+  eq('pay with the wallet: one transaction each', paid.new.signed.length + '/' + paid.saved.signed.length, '1/1');
+  eq('pay with the wallet: the USDC transaction is byte for byte the saved one', JSON.stringify(paid.new.signed), JSON.stringify(paid.saved.signed));
   ok('pay with the wallet: it moves 20 USDC', paid.new.signed[0] && Buffer.from(paid.new.signed[0]).includes(Buffer.from([12, ...new Uint8Array(new BigUint64Array([20000000n]).buffer), 6])));
   ok('pay with the wallet: confirmed with the reference', paid.new.posts.includes('/api/points/confirm {"ref":"PTS-20","signature":"' + 'x'.repeat(0)) || paid.new.posts.some((p) => p.startsWith('/api/points/confirm {"ref":"PTS-20"')), paid.new.posts);
-  if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify({ pointsTopUp: { old: paid.old.signed[0], new: paid.new.signed[0] } }));
 } finally {
   await env.stop();
 }

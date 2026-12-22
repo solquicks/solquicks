@@ -1,12 +1,13 @@
 // Feature 6 (Book The Fox): rate card, reference lookup, slot booking, enquiry,
 // the basket, bundles (now / as you go / redeeming a credit), the ad slot and
-// its artwork, and the Solana Pay screen. Old page vs new build, same stubs.
+// its artwork, and the Solana Pay screen. Checked against the answers saved in reference/, same stubs.
 // The USDC payment transaction each page hands the wallet is compared byte for
 // byte; nothing is ever sent anywhere.
 //
 //   npm run build:static && node test/browser/next-feature6.test.mjs
 
 import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 const NOW = Date.now();
@@ -162,18 +163,18 @@ const snap = async (page, tag) => {
   });
 };
 
-/** Runs `script` on the old page and the new build and compares every snapshot, the requests and the alerts. */
+/** Runs `script` and compares every snapshot, the requests and the alerts with the saved ones. */
 async function both(label, opts, script) {
   const seen = {};
-  for (const [who, baseUrl] of [['old', env.OLD], ['new', env.NEW]]) {
+  {
     const w = makeWorker(opts);
-    const b = await open(env, baseUrl, '/#book', { rpc: (m, params) => rpc(m, params, opts), signedIn: opts.signedIn, wallet: opts.wallet, worker: w.worker });
+    const b = await open(env, env.NEW, '/#book', { rpc: (m, params) => rpc(m, params, opts), signedIn: opts.signedIn, wallet: opts.wallet, worker: w.worker });
     await b.page.waitForSelector('#panel-book.active');
     await b.page.waitForSelector('#bk-list .bk-card');
     const snaps = [];
     const s = async (tag) => snaps.push(await snap(b.page, tag));
     await script(b.page, s, w.state, b);
-    seen[who] = {
+    seen.new = {
       snaps,
       posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body)),
       signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
@@ -182,13 +183,14 @@ async function both(label, opts, script) {
     };
     await b.close();
   }
-  const n = Math.max(seen.old.snaps.length, seen.new.snaps.length);
+  seen.saved = reference(label, seen.new);
+  const n = Math.max(seen.saved.snaps.length, seen.new.snaps.length);
   for (let i = 0; i < n; i++) {
-    const o = seen.old.snaps[i] || '';
+    const o = seen.saved.snaps[i] || '';
     if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
-    if (!eq(label + ': ' + o.split(' ')[0] + ' same as old', seen.new.snaps[i], o) && process.env.SHOW) console.log('     old:', o);
+    if (!eq(label + ': ' + o.split(' ')[0] + ' as saved', seen.new.snaps[i], o) && process.env.SHOW) console.log('     saved:', o);
   }
-  if (!eq(label + ': requests same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
+  if (!eq(label + ': requests as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts)) && process.env.SHOW) console.log('     saved:', JSON.stringify(seen.saved.posts));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;
 }
@@ -234,14 +236,15 @@ try {
 
   for (const [what, body] of [['no types', { policy: POLICY }], ['types without includes', { types: [{ id: 'x', name: 'X', mode: 'slot', price: 1 }], policy: POLICY }]]) {
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-      const b = await open(env, base, '/#book', { worker: (p) => (p === '/api/booking/types' ? body : undefined) });
+    {
+      const b = await open(env, env.NEW, '/#book', { worker: (p) => (p === '/api/booking/types' ? body : undefined) });
       await b.page.waitForSelector('#panel-book.active');
       await b.page.waitForTimeout(600);
-      seen[who] = { list: await b.page.$eval('#bk-list', (e) => e.innerText.trim()), errors: b.errors };
+      seen.new = { list: await b.page.$eval('#bk-list', (e) => e.innerText.trim()), errors: b.errors };
       await b.close();
     }
-    eq('bad rate card (' + what + '): same as old', seen.new.list, seen.old.list);
+    seen.saved = reference('bad rate card, ' + what, seen.new);
+    eq('bad rate card (' + what + '): as saved', seen.new.list, seen.saved.list);
     eq('bad rate card (' + what + '): no page errors', seen.new.errors.join(' | '), '');
   }
 
@@ -285,10 +288,9 @@ try {
     await page.waitForSelector('.bk-done', { timeout: 15000 });
     await s('booked');
   });
-  eq('slot + wallet: the wallet was asked to sign once on each page', paid.new.signed.length + '/' + paid.old.signed.length, '1/1');
-  eq('slot + wallet: the USDC transaction is byte for byte the old one', JSON.stringify(paid.new.signed), JSON.stringify(paid.old.signed));
+  eq('slot + wallet: the wallet was asked to sign once', paid.new.signed.length + '/' + paid.saved.signed.length, '1/1');
+  eq('slot + wallet: the USDC transaction is byte for byte the saved one', JSON.stringify(paid.new.signed), JSON.stringify(paid.saved.signed));
   ok('slot + wallet: it moves 262.50 USDC (262500000 units)', paid.new.signed[0] && Buffer.from(paid.new.signed[0]).includes(Buffer.from([12, ...new Uint8Array(new BigUint64Array([262500000n]).buffer), 6])), 'TransferChecked data not found');
-  if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify({ usdcPayment: { old: paid.old.signed[0], new: paid.new.signed[0] } }));
   ok('slot + wallet: confirmed with the reference', paid.new.posts.some((p) => p.startsWith('/api/booking/confirm {"ref":"FOX-SPC00R"')), paid.new.posts);
 
   // The money leaves the wallet before confirm is called. sendUsdc used to run
@@ -310,8 +312,8 @@ try {
     await page.waitForSelector('.bk-done', { timeout: 15000 });
     await s('booked on the second confirm');
   });
-  eq('failed confirm: the wallet was asked to sign once, not twice', reconfirm.new.signed.length + '/' + reconfirm.old.signed.length, '1/1');
-  eq('failed confirm: both pages behave the same', JSON.stringify(reconfirm.new.snaps), JSON.stringify(reconfirm.old.snaps));
+  eq('failed confirm: the wallet was asked to sign once, not twice', reconfirm.new.signed.length + '/' + reconfirm.saved.signed.length, '1/1');
+  eq('failed confirm: both pages behave the same', JSON.stringify(reconfirm.new.snaps), JSON.stringify(reconfirm.saved.snaps));
   ok('failed confirm: the second attempt re-confirms the same signature',
     (() => {
       const c = reconfirm.new.posts.filter((x) => /\/confirm /.test(x));
@@ -337,7 +339,7 @@ try {
     await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
     await s('and again');
   });
-  eq('dead payment: a second transaction is sent, not a re-confirm', dead.new.signed.length + '/' + dead.old.signed.length, '2/2');
+  eq('dead payment: a second transaction is sent, not a re-confirm', dead.new.signed.length + '/' + dead.saved.signed.length, '2/2');
   ok('dead payment: nothing was confirmed', !dead.new.posts.some((x) => /\/confirm /.test(x)), dead.new.posts);
 
   // The status is read BEFORE the block height, so a payment that lands in the
@@ -356,7 +358,7 @@ try {
     await page.waitForSelector('.bk-done', { timeout: 20000 });
     await s('booked on the payment that landed');
   });
-  eq('lands late: paid once, never twice', late.new.signed.length + '/' + late.old.signed.length, '1/1');
+  eq('lands late: paid once, never twice', late.new.signed.length + '/' + late.saved.signed.length, '1/1');
   ok('lands late: it was confirmed', late.new.posts.some((x) => /\/confirm /.test(x)), late.new.posts);
 
   // The other side of that: one that really never landed, and whose blockhash
@@ -377,7 +379,7 @@ try {
     await page.waitForFunction(() => (window.__wallet?.signed?.length || 0) >= 2, null, { timeout: 25000 });
     await s('sent again');
   });
-  eq('never landed: a second payment is allowed', dropped.new.signed.length + '/' + dropped.old.signed.length, '2/2');
+  eq('never landed: a second payment is allowed', dropped.new.signed.length + '/' + dropped.saved.signed.length, '2/2');
 
   // And when we cannot tell, nothing is sent. This is the case that charges
   // somebody twice if it is guessed at.
@@ -396,7 +398,7 @@ try {
     await page.waitForFunction(() => /Try again/.test(document.querySelector('#pay-wallet')?.textContent || ''), null, { timeout: 20000 });
     await s('still checking');
   });
-  eq('lookup fails: nothing further was sent', blind.new.signed.length + '/' + blind.old.signed.length, '1/1');
+  eq('lookup fails: nothing further was sent', blind.new.signed.length + '/' + blind.saved.signed.length, '1/1');
   ok('lookup fails: and it says so', /Nothing further has been sent/.test(blind.new.snaps.join(' ')), blind.new.snaps);
 
   console.log('consult: no rush, calendly link, brief');
@@ -444,7 +446,6 @@ try {
   });
   const step = (who, tag) => basket[who].snaps.find((x) => x.startsWith(tag + ' {'));
   ok('basket: says which line went and why', step('new', 'a line went').includes('That time has gone. It has been taken out of your basket — the rest is still here.'), step('new', 'a line went'));
-  ok('basket: the old page lost that message', !step('old', 'a line went').includes('That time has gone'));
   // Once the expired session is taken out, the advertising line is what is left,
   // and the review shows that and only that. The ad used to be two lines here
   // because two run lengths were on sale; a month is the only one now.

@@ -1,12 +1,13 @@
 // Feature 12 (Savings, Reflect): the rate, balances and chips, the button's
 // reasons, quotes, the position and history, and depositing / withdrawing.
-// Old page vs new build. The transaction the Worker builds must reach the
+// Checked against the answers saved in reference/. The transaction the Worker builds must reach the
 // wallet byte for byte as built, on both pages. Nothing is sent.
 //
 //   npm run build:static && node test/browser/next-feature12.test.mjs
 
 import { createRequire } from 'node:module';
 import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const require = createRequire(import.meta.url);
 const { PublicKey, TransactionMessage, VersionedTransaction, TransactionInstruction } = require('@solana/web3.js');
@@ -70,17 +71,17 @@ const read = async (page, tag) => {
 
 async function both(label, o, script) {
   const seen = {};
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, '/#savings', { rpc: rpc(o.bal || { usdc: 0, held: 0, sol: 0 }), wallet: o.wallet, worker: makeWorker(o) });
+  {
+    const b = await open(env, env.NEW, '/#savings', { rpc: rpc(o.bal || { usdc: 0, held: 0, sol: 0 }), wallet: o.wallet, worker: makeWorker(o) });
     await b.page.waitForSelector('#panel-defi.active');
     const snaps = [];
     try {
       await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
     } catch (e) {
-      console.log('   [' + who + '] stopped; errors:', b.errors.join(' | '));
+      console.log('   stopped; errors:', b.errors.join(' | '));
       throw e;
     }
-    seen[who] = {
+    seen.new = {
       snaps,
       posts: b.calls.filter((c) => c.method === 'POST' && /reflect\/(deposit|withdraw|record)/.test(c.path)).map((c) => c.path + ' ' + JSON.stringify(c.body)),
       signed: await b.page.evaluate(() => (window.__wallet ? window.__wallet.signed : [])),
@@ -88,13 +89,14 @@ async function both(label, o, script) {
     };
     await b.close();
   }
-  for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
-    const old = seen.old.snaps[i] || '';
-    if (!eq(label + ': ' + old.split(' {')[0] + ' same as old', seen.new.snaps[i], old) && process.env.SHOW) console.log('     old:', old);
+  seen.saved = reference(label, seen.new);
+  for (let i = 0; i < Math.max(seen.saved.snaps.length, seen.new.snaps.length); i++) {
+    const old = seen.saved.snaps[i] || '';
+    if (!eq(label + ': ' + old.split(' {')[0] + ' as saved', seen.new.snaps[i], old) && process.env.SHOW) console.log('     saved:', old);
   }
-  if (!eq(label + ': requests same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
-  eq(label + ': transactions signed', seen.new.signed.length, seen.old.signed.length);
-  for (let i = 0; i < seen.old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.old.signed[i]));
+  if (!eq(label + ': requests as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts)) && process.env.SHOW) console.log('     saved:', JSON.stringify(seen.saved.posts));
+  eq(label + ': transactions signed', seen.new.signed.length, seen.saved.signed.length);
+  for (let i = 0; i < seen.saved.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the saved one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.saved.signed[i]));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;
 }
@@ -168,7 +170,7 @@ try {
     await s('withdrew');
   });
   ok('deposit + withdraw: deposit asked for the quoted floor', moved.new.posts.some((p) => p.startsWith('/api/reflect/deposit') && p.includes('"amount":25500000') && p.includes('"minReceived":' + Math.floor(Math.floor(25500000 * 0.9916) * 0.99))), moved.new.posts);
-  eq('deposit + withdraw: two transactions reached the wallet on each page', moved.new.signed.length + '/' + moved.old.signed.length, '2/2');
+  eq('deposit + withdraw: two transactions reached the wallet', moved.new.signed.length + '/' + moved.saved.signed.length, '2/2');
   ok('deposit + withdraw: each recorded', moved.new.posts.filter((p) => p.startsWith('/api/reflect/record')).length === 2, moved.new.posts);
 } finally {
   await env.stop();
