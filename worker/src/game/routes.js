@@ -101,8 +101,11 @@ async function hmacSha256(secret, text) {
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
 }
-export async function makeTicket(secret, wallet, now, guns) {
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ w: wallet, exp: now + TICKET_TTL_MS, g: guns || [] })));
+const bought = (ids, kind) => (ids || []).filter((id) => id.startsWith(kind)).map((id) => id.slice(kind.length));
+export async function makeTicket(secret, wallet, now, owned) {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({
+    w: wallet, exp: now + TICKET_TTL_MS, g: bought(owned, 'gun_'), t: bought(owned, 'trait_')
+  })));
   return payload + '.' + b64url(await hmacSha256(secret, TICKET_DOMAIN + payload));
 }
 
@@ -457,10 +460,11 @@ export async function handleGameRequest(path, request, env, h) {
   if (path === '/api/game/ticket' && request.method === 'POST') {
     if (!env.SERVER_TO_WORKER_SECRET) return json({ error: 'online play is not set up' }, 503);
     const now = Date.now();
-    // The guns this wallet has bought, so the game server can refuse the others.
-    const guns = (((await env.DB.prepare("SELECT item_id FROM game_shop_owned WHERE wallet = ? AND substr(item_id, 1, 4) = 'gun_'")
-      .bind(wallet).all()).results) || []).map(function (r) { return r.item_id.slice(4); });
-    return json({ ticket: await makeTicket(env.SERVER_TO_WORKER_SECRET, wallet, now, guns), expires: now + TICKET_TTL_MS });
+    // The guns and traits this wallet has bought, so the game server can refuse
+    // the others.
+    const owned = (((await env.DB.prepare('SELECT item_id FROM game_shop_owned WHERE wallet = ? ORDER BY item_id')
+      .bind(wallet).all()).results) || []).map(function (r) { return r.item_id; });
+    return json({ ticket: await makeTicket(env.SERVER_TO_WORKER_SECRET, wallet, now, owned), expires: now + TICKET_TTL_MS });
   }
 
   // GET /api/game/ranked/me — this wallet's rating and tier

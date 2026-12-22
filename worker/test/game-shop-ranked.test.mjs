@@ -93,11 +93,13 @@ section('the shop: guns');
   give(env, me, SHOP_ITEMS.gun_eclipse_rifle);
   eq('the exact price is enough', (await buy(env, token, { item_id: 'gun_eclipse_rifle' })).status, 200);
   eq('and leaves nothing', balance(env, me), 0);
-  give(env, me, 500);
+  give(env, me, 500 + SHOP_ITEMS.trait_dash);
+  await buy(env, token, { item_id: 'trait_dash' });
   await buy(env, token, { item_id: 'ranger_rifle_rare' });
   const t = await call(env, 'POST', '/api/game/ticket', { token });
   const claims = JSON.parse(Buffer.from(t.body.ticket.split('.')[0], 'base64url').toString());
   eq('the game ticket lists bought guns, not skins', JSON.stringify(claims.g), '["eclipse_rifle"]');
+  eq('and bought traits', JSON.stringify(claims.t), '["dash"]');
 }
 
 section('the shop: a failure half way takes nothing');

@@ -8543,8 +8543,8 @@ export default {
           maxUsd: POINTS_BUY_MAX_USD,
           // Said plainly, because it is the thing a buyer most needs to know
           // and the thing a page like this is most tempted to leave out.
-          note: 'Points are a score. They are not money, they cannot be cashed out, ' +
-            'and the only thing they buy is guns, traits and skins in the Moon Rangers game.',
+          note: 'Points are a score. They are not money and they cannot be cashed out. ' +
+            'They unlock guns, traits and skins in the Moon Rangers game.',
           payTo: await treasuryFor(env, siteOf(url, null))
         });
       }
