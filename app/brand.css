@@ -9,6 +9,10 @@ html[data-brand] :is(.iv-copy, .ref-go, .buy-btn, .moon-btn, .daily-claim, .cf-g
   background: color-mix(in srgb, var(--orange) 88%, #000);
 }
 
+/* Faint edges, mixed from the text colour so they show on a dark card too. */
+html[data-brand] .sw-leg { border-color: color-mix(in srgb, var(--ink) 10%, transparent); }
+html[data-brand] .sw-go:disabled { border-color: color-mix(in srgb, var(--ink) 25%, transparent); }
+
 html[data-pixel] #site-avatar { image-rendering: pixelated; }
 
 /* The house colours, whatever a creator picked. Two reasons, both on purpose:
@@ -18,7 +22,7 @@ html[data-pixel] #site-avatar { image-rendering: pixelated; }
      whose text has to match that background and not the page. */
 html[data-brand] :is(
   .house, .wm-backdrop, .powered,
-  .sw-warnbox, .sw-moved, .sw-safety, .cl-confirm, .cl-row.on, .cl-danger-tag,
+  .sw-warnbox, .sw-safe, .sw-moved, .sw-safety, .cl-confirm, .cl-row.on, .cl-danger-tag,
   .df-receipt, .df-pos-gain, .df-risk, .lb-hero, .moon-hero, .biz-status,
   .cl-safe, .cl-tag-nft, .cl-tag-unpriced, .fi-verdict,
   .product-badge, .stream-new-badge, .acct-dot, .pts-bonus, .bk-pack-save, .sw-go.cl-danger, .wallet-chip.connected
@@ -30,7 +34,7 @@ html[data-brand] :is(
   --line: 2.5px solid #2E2440;
 }
 /* Text colour is inherited from the page, so it has to be put back by hand. */
-html[data-brand] :is(.house, .wm-sheet, .sw-warnbox, .cl-confirm, .cl-row.on, .df-receipt, .df-risk, .fi-verdict, .lb-hero) { color: var(--ink); }
+html[data-brand] :is(.house, .wm-sheet, .sw-warnbox, .sw-safe, .cl-confirm, .cl-row.on, .df-receipt, .df-risk, .fi-verdict, .lb-hero) { color: var(--ink); }
 html[data-brand] .house { background: var(--card); border: var(--line); border-radius: var(--radius); padding: 18px; }
 
 /* Chosen and hovered cards drawn on plain white in the main stylesheet. */

@@ -60,7 +60,7 @@ for (const [label, look] of [
     for (const surface of ['var(--bg)', 'var(--card)', 'var(--cream)', 'var(--orange-soft)']) {
       const box = document.createElement('div'); box.style.background = surface; document.body.appendChild(box);
       for (const c of ['sw-result-warn', 'sw-warn', 'sw-msg bad', 'sw-msg good', 'bk-msg bad', 'bk-msg good', 'card-buy-note bad', 'card-buy-note ok', 'plushie-note bad',
-        'mint-warning', 'df-risk', 'cf-outcome win', 'cf-outcome lose', 'sw-foot', 'bk-save', 'cl-rent', 'fi-up', 'fi-down', 'sw-up', 'sw-down']) {
+        'mint-warning', 'df-risk', 'sw-safe sw-safe-caution', 'sw-safe sw-safe-issuer', 'sw-safe sw-safe-clean', 'cf-outcome win', 'cf-outcome lose', 'sw-foot', 'bk-save', 'cl-rent', 'fi-up', 'fi-down', 'sw-up', 'sw-down']) {
         const el = document.createElement('div'); el.className = c; el.textContent = 'x'; box.appendChild(el);
         const s = getComputedStyle(el);
         const back = px(s.backgroundColor)[3] ? px(s.backgroundColor) : px(getComputedStyle(box).backgroundColor);
