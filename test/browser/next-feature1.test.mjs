@@ -80,6 +80,21 @@ try {
     eq('section label', (await page.textContent('#panel-links .section-label')).trim(), 'Find me on');
     ok('every link has its icon', (await page.locator('#panel-links .link-icon svg path').count()) === 7);
     ok('my Telegram and Email are shown', await page.locator('#site-contact').isVisible());
+    eq('Contact is not a menu row any more', await page.locator('.nav-item[data-tab="links"]').count(), 0);
+    const sides = () => page.$$eval('.panel.active .bk-switch button', (b) => b.map((x) => x.textContent.trim() + (x.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '));
+    eq('it is a half of Book The Fox', await sides(), 'Services | Contact*');
+    await page.click('.panel.active .bk-switch button:has-text("Services")');
+    await page.waitForSelector('#panel-book.active');
+    eq('Services opens the rate card', await sides(), 'Services* | Contact');
+    eq('at the address it always had', await page.evaluate(() => location.hash), '#book');
+    await page.click('.panel.active .bk-switch button:has-text("Contact")');
+    await page.waitForSelector('#panel-links.active');
+    eq('and Contact at the bare address', await page.evaluate(() => location.hash), '');
+    await page.waitForTimeout(600); // the switch's own address change settles first
+    for (const [hash, panel] of [['#services', 'book'], ['#contact', 'links'], ['#book', 'book'], ['#links', 'links']]) {
+      await page.evaluate((h) => { location.hash = h; }, hash);
+      await page.waitForSelector(`#panel-${panel}.active`, { timeout: 3000 }).then(() => ok(hash + ' opens it', true), () => ok(hash + ' opens it', false));
+    }
     eq('no page errors', errors.join(' | '), '');
     await page.close();
   }
@@ -98,6 +113,8 @@ try {
     ok('not opened in a new tab', theirs[1].target === '' && theirs[1].rel === '', theirs[1]);
     ok('my name is nowhere on their contact page', !/solquicks/i.test(await page.textContent('#panel-links')));
     ok('my contact buttons are hidden', !(await page.locator('#site-contact').isVisible()));
+    eq('Contact is still in their menu', await page.locator('.nav-item[data-tab="links"]').count(), 1);
+    eq('with no switch to services of mine', await page.locator('.bk-switch').count(), 0);
     eq('the cleanup they picked is in their menu', await page.locator('.nav-item[data-tab="cleanup"]').count(), 1);
     await page.goto(base + '/c/ripple#cleanup');
     await page.reload();
