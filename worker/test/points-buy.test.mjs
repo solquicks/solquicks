@@ -47,6 +47,9 @@ section('the rate card');
   ok('and says where the money goes', r.body.payTo === TREASURY);
 }
 
+section('the rate the owner chose');
+eq('1,000 points per dollar', RATE, 1000);
+
 section('buying needs somewhere to put the points');
 {
   const env = freshEnv();

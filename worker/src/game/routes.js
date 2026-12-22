@@ -54,17 +54,19 @@ const LEADERBOARD_DEFAULT_LIMIT = 100;
 const LEADERBOARD_MAX_LIMIT = 100;
 
 // ── Shop ────────────────────────────────────────────────────────────────────
-// What each skin costs, decided here (the game's own list is
-// src/cosmetics/CosmeticsSystem.js in moon-rangers-fps). Free and holder-only
-// skins are not sold. Only the approved balance can be spent: points still in
+// What each gun, trait and gun skin costs, decided here (the game's own list is
+// src/cosmetics/ShopItems.js in moon-rangers-fps). Guns that come free with a
+// class are not listed. Only the approved balance can be spent: points still in
 // review are not the player's yet.
+const SKIN_PRICES = { rare: 500, epic: 1200, legendary: 2500 };
+const GUNS = ['ranger_rifle', 'moon_rifle', 'moon_sniper', 'eclipse_rifle',
+  'star_gun', 'moon_pistol', 'lifeline_carbine', 'nebula_beam',
+  'meteor_minigun', 'moon_shotgun', 'crater_maker', 'void_cannon'];
 export const SHOP_ITEMS = {
-  rf_carbon: 500, rf_solarflare: 1200, rf_voidwalker: 2500,
-  sn_arctic: 500, sn_darkmatter: 1200, sn_sunshot: 2500,
-  cqb_inferno: 500, cqb_bloodmoon: 1200, cqb_acid: 2500,
-  tk_storm: 500, tk_volcano: 1200, tk_suneater: 2500,
-  hl_lifeglow: 500, hl_rosegold: 1200, hl_aurora: 2500
+  gun_lifeline_carbine: 2000, gun_eclipse_rifle: 3000, gun_nebula_beam: 3000, gun_void_cannon: 4000,
+  trait_dash: 1000, trait_adrenaline: 1000, trait_frag: 1500, trait_shockwave: 1500, trait_phase: 2000, trait_ghost: 2500
 };
+for (const gun of GUNS) for (const tier in SKIN_PRICES) SHOP_ITEMS[gun + '_' + tier] = SKIN_PRICES[tier];
 
 // ── Ranked ──────────────────────────────────────────────────────────────────
 // Elo. A team's strength is the average rating of its real players; a side
@@ -99,8 +101,11 @@ async function hmacSha256(secret, text) {
     { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
 }
-export async function makeTicket(secret, wallet, now) {
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ w: wallet, exp: now + TICKET_TTL_MS })));
+const bought = (ids, kind) => (ids || []).filter((id) => id.startsWith(kind)).map((id) => id.slice(kind.length));
+export async function makeTicket(secret, wallet, now, owned) {
+  const payload = b64url(new TextEncoder().encode(JSON.stringify({
+    w: wallet, exp: now + TICKET_TTL_MS, g: bought(owned, 'gun_'), t: bought(owned, 'trait_')
+  })));
   return payload + '.' + b64url(await hmacSha256(secret, TICKET_DOMAIN + payload));
 }
 
@@ -455,7 +460,11 @@ export async function handleGameRequest(path, request, env, h) {
   if (path === '/api/game/ticket' && request.method === 'POST') {
     if (!env.SERVER_TO_WORKER_SECRET) return json({ error: 'online play is not set up' }, 503);
     const now = Date.now();
-    return json({ ticket: await makeTicket(env.SERVER_TO_WORKER_SECRET, wallet, now), expires: now + TICKET_TTL_MS });
+    // The guns and traits this wallet has bought, so the game server can refuse
+    // the others.
+    const owned = (((await env.DB.prepare('SELECT item_id FROM game_shop_owned WHERE wallet = ? ORDER BY item_id')
+      .bind(wallet).all()).results) || []).map(function (r) { return r.item_id; });
+    return json({ ticket: await makeTicket(env.SERVER_TO_WORKER_SECRET, wallet, now, owned), expires: now + TICKET_TTL_MS });
   }
 
   // GET /api/game/ranked/me — this wallet's rating and tier
@@ -465,7 +474,7 @@ export async function handleGameRequest(path, request, env, h) {
     return json(Object.assign({ wallet }, row, { tier: rankedTier(row.rating) }));
   }
 
-  // GET /api/game/shop/owned — the skins this wallet has bought, and its balance
+  // GET /api/game/shop/owned — the guns, traits and skins this wallet has bought, and its balance
   if (path === '/api/game/shop/owned' && request.method === 'GET') {
     const rows = ((await env.DB.prepare('SELECT item_id FROM game_shop_owned WHERE wallet = ? ORDER BY bought_at').bind(wallet).all()).results) || [];
     return json({ items: rows.map(function (r) { return r.item_id; }), points: await pointsOf(env, wallet) });
@@ -481,21 +490,26 @@ export async function handleGameRequest(path, request, env, h) {
     if (owned) return json({ error: 'already_owned', item_id: id }, 409);
     await h.ensurePlayer(env, wallet);
     const now = Date.now();
-    // Take the points only if they are there, in one statement, so two
-    // purchases at once can't both spend the same balance.
-    const took = await env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ? AND points >= ?')
-      .bind(price, now, wallet, price).run();
-    if (!took.meta || took.meta.changes !== 1) {
-      return json({ error: 'not_enough_points', price, points: await pointsOf(env, wallet) }, 402);
+    // One transaction, so points are never taken without the item arriving.
+    // The first statement fails if the item is already owned; the second writes
+    // NULL into a NOT NULL column, and so fails, if the balance is too small.
+    // Either failure undoes everything.
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO game_shop_owned (wallet, item_id, price, bought_at) VALUES (?, ?, ?, ?)')
+          .bind(wallet, id, price, now),
+        env.DB.prepare("INSERT INTO events (wallet, type, points, ts) VALUES (?, 'game_shop', (SELECT -? FROM players WHERE wallet = ? AND points >= ?), ?)")
+          .bind(wallet, price, wallet, price, now),
+        env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ?').bind(price, now, wallet)
+      ]);
+    } catch (e) {
+      if (await env.DB.prepare('SELECT 1 AS o FROM game_shop_owned WHERE wallet = ? AND item_id = ?').bind(wallet, id).first()) {
+        return json({ error: 'already_owned', item_id: id }, 409);
+      }
+      const points = await pointsOf(env, wallet);
+      if (points < price) return json({ error: 'not_enough_points', price, points }, 402);
+      throw e;
     }
-    const ins = await env.DB.prepare('INSERT OR IGNORE INTO game_shop_owned (wallet, item_id, price, bought_at) VALUES (?, ?, ?, ?)')
-      .bind(wallet, id, price, now).run();
-    if (!ins.meta || ins.meta.changes !== 1) {
-      // Bought in a parallel request a moment ago: give this charge back.
-      await env.DB.prepare('UPDATE players SET points = points + ?, updated_at = ? WHERE wallet = ?').bind(price, now, wallet).run();
-      return json({ error: 'already_owned', item_id: id }, 409);
-    }
-    await env.DB.prepare('INSERT INTO events (wallet, type, points, ts) VALUES (?, ?, ?, ?)').bind(wallet, 'game_shop', -price, now).run();
     return json({ ok: true, item_id: id, price, points: await pointsOf(env, wallet) });
   }
 
