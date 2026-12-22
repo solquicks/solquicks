@@ -6,7 +6,28 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 
 const DAY_MS = 86400000;
-const STAKE_RATE_PER_DAY = 100;
+const STAKE_RATE_PER_DAY = 1000;
+// What a Ranger earned before the rate went up, and the moment it changed.
+//
+// Accrual is worked out from `since` every time it is read, so simply
+// changing the number above would have paid every existing staker ten times
+// over for days they had already earned at 100. Splitting the clock at a
+// fixed instant keeps the past worth what it was worth, and needs no write
+// to the stakes table — nothing is banked, migrated or backed up, so there
+// is no window in which a deploy and a database step disagree.
+const STAKE_OLD_RATE_PER_DAY = 100;
+const STAKE_RATE_CHANGED_AT = Date.UTC(2026, 11, 23, 0, 0, 0);   // 2026-12-23T00:00:00Z
+
+/// Points one Ranger earns between two instants, at whichever rate applied.
+/// Not rounded: callers multiply by the number of Rangers and floor once, so
+/// the result matches what a single floor at the end always gave.
+function stakePointsPerRanger(since, now) {
+  if (!since || now <= since) return 0;
+  const cut = STAKE_RATE_CHANGED_AT;
+  const before = Math.max(0, Math.min(now, cut) - since);
+  const after = Math.max(0, now - Math.max(since, cut));
+  return (before / DAY_MS) * STAKE_OLD_RATE_PER_DAY + (after / DAY_MS) * STAKE_RATE_PER_DAY;
+}
 // Was 30 days with no way to end one early (L6). A week, and /api/logout now
 // ends it on the server when someone disconnects.
 const SESSION_TTL_MS = 7 * DAY_MS;
@@ -781,8 +802,7 @@ async function loadStake(env, wallet) {
 function stakeAccrued(s) {
   const banked = s.banked || 0;
   if (!s.staked || !s.since) return banked;
-  const elapsed = Date.now() - s.since;
-  return banked + Math.max(0, Math.floor((elapsed / DAY_MS) * STAKE_RATE_PER_DAY * (s.count || 0)));
+  return banked + Math.max(0, Math.floor(stakePointsPerRanger(s.since, Date.now()) * (s.count || 0)));
 }
 
 async function saveStake(env, wallet, s) {
@@ -808,10 +828,10 @@ async function dropStakedMints(env, wallet, drop) {
   const kept = rows.length - gone.length;
   let banked = s.banked || 0;
   if (s.staked && s.since) {
-    banked += Math.max(0, Math.floor(((now - s.since) / DAY_MS) * STAKE_RATE_PER_DAY * kept));
+    banked += Math.max(0, Math.floor(stakePointsPerRanger(s.since, now) * kept));
     for (const g of gone) {
       const until = Math.min(now, g.verified_at || 0);
-      if (until > s.since) banked += Math.floor(((until - s.since) / DAY_MS) * STAKE_RATE_PER_DAY);
+      if (until > s.since) banked += Math.floor(stakePointsPerRanger(s.since, until));
     }
   }
   if (gone.length) {
@@ -1247,7 +1267,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'overload-wishlist-limits-2026-12-22';
+const BUILD = 'stake-1000-and-season-one-2026-12-22';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1258,9 +1278,20 @@ const SESSION_ROUTES = new Set([
 ]);
 
 const TICKETS_PER_RANGER_DAY = 1;
-// Missions launch with Q1 2027. Until then the card shows the rules and a
-// countdown rather than a quarter nobody could have entered from the start.
-const FIRST_MISSION_ID = '2027-Q1';
+// Missions launch with Season 1 on 1 April 2027. Until then the card shows the
+// rules and a countdown rather than a quarter nobody could have entered from
+// the start. Staking stays open throughout; only the draw waits.
+const FIRST_MISSION_ID = '2027-Q2';
+
+// A mission is still a calendar quarter underneath — that is what the ids,
+// the streaks and the previous-quarter maths all run on. The name is only
+// what it is called on the page, because "Season 1" means something to a
+// member and "Q2 2027" is an accounting period.
+const MISSION_NAMES = { '2027-Q2': 'Season 1' };
+
+function missionLabel(id, fallback) {
+  return MISSION_NAMES[id] || fallback;
+}
 const STREAK_MULTIPLIERS = [1, 1.5, 2];   // 1st, 2nd, 3rd+ consecutive quarter
 
 /// Calendar quarters. If the fiscal year ever differs from the calendar year,
@@ -1269,9 +1300,10 @@ function quarterFor(ts) {
   const d = new Date(ts);
   const y = d.getUTCFullYear();
   const q = Math.floor(d.getUTCMonth() / 3);
+  const id = y + '-Q' + (q + 1);
   return {
-    id: y + '-Q' + (q + 1),
-    label: 'Q' + (q + 1) + ' ' + y,
+    id: id,
+    label: missionLabel(id, 'Q' + (q + 1) + ' ' + y),
     starts: Date.UTC(y, q * 3, 1),
     ends: Date.UTC(y, q * 3 + 3, 1) - 1
   };
@@ -1281,7 +1313,7 @@ function quarterById(id) {
   const [y, q] = id.split('-Q').map(Number);
   return {
     id: id,
-    label: 'Q' + q + ' ' + y,
+    label: missionLabel(id, 'Q' + q + ' ' + y),
     starts: Date.UTC(y, (q - 1) * 3, 1),
     ends: Date.UTC(y, q * 3, 1) - 1
   };
@@ -9183,12 +9215,20 @@ export default {
           'SELECT p.wallet AS wallet, ' +
           '  p.points + COALESCE(s.banked, 0) + ' +
           '  CASE WHEN s.staked = 1 AND s.since > 0 ' +
-          '    THEN CAST(((? - s.since) / 86400000.0) * ? * s.count AS INTEGER) ' +
+          // The same split as stakePointsPerRanger, in SQL, so the board and
+          // the balance cannot drift apart across the cutover.
+          '    THEN CAST((' +
+          '      (MAX(0, MIN(?, ?) - s.since) / 86400000.0) * ? + ' +
+          '      (MAX(0, ? - MAX(s.since, ?)) / 86400000.0) * ?' +
+          '    ) * s.count AS INTEGER) ' +
           '    ELSE 0 END AS points ' +
           'FROM players p LEFT JOIN stakes s ON s.wallet = p.wallet ' +
           'WHERE p.points > 0 OR s.staked = 1 ' +
           'ORDER BY points DESC, p.wallet ASC LIMIT 100'
-        ).bind(Date.now(), STAKE_RATE_PER_DAY).all();
+        ).bind(
+          Date.now(), STAKE_RATE_CHANGED_AT, STAKE_OLD_RATE_PER_DAY,
+          Date.now(), STAKE_RATE_CHANGED_AT, STAKE_RATE_PER_DAY
+        ).all();
         return json(request, env, { players: (rows.results || []).filter(function (r) { return r.points > 0; }) });
       }
 

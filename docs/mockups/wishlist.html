@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wishlist — designs to pick from</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#D9E4EB;--bg-deep:#C6D7E1;--card:#FFF;--cream:#FBF7EF;--ink:#2E2440;--ink-soft:#55486B;
+    --muted:#8B819D;--orange:#F0821E;--orange-deep:#D96B0A;--orange-soft:#FFE3C4;--pink-soft:#FCE3EA;
+    --crimson:#D64570;--green:#2FA463;--radius:18px;--line:2.5px solid var(--ink);
+    --pop:4px 5px 0 rgba(46,36,64,.16);--pop-big:7px 9px 0 rgba(46,36,64,.16)}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);font-family:'Nunito',sans-serif;color:var(--ink);padding:28px 18px 80px}
+  .wrap{max-width:900px;margin:0 auto}
+  h1,h2,h3,b,.ttl{font-family:'Baloo 2',sans-serif}
+  .banner{font-family:'Baloo 2',sans-serif;font-weight:800;font-size:.78rem;letter-spacing:.1em;
+    text-transform:uppercase;background:var(--orange-soft);border:var(--line);border-radius:999px;
+    padding:7px 16px;display:inline-block;margin:48px 0 10px;box-shadow:var(--pop)}
+  .banner:first-child{margin-top:0}
+  .why{font-size:.87rem;color:var(--ink-soft);line-height:1.55;max-width:66ch;margin-bottom:18px}
+  .mini{font-size:.68rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+  .now{background:var(--card);border:2.5px dashed var(--muted);border-radius:var(--radius);padding:16px 18px}
+  .now a{color:var(--orange-deep);font-weight:800;text-decoration:none;font-size:1.02rem}
+  .now .m{display:block;font-size:.8rem;color:var(--muted);margin-top:3px}
+  .now button{margin-top:9px;font-family:'Baloo 2';font-weight:800;border:var(--line);border-radius:12px;
+    background:var(--card);padding:7px 14px;box-shadow:var(--pop)}
+
+  /* A — row card */
+  .it{background:var(--card);border:var(--line);border-radius:var(--radius);box-shadow:var(--pop);
+    padding:14px;display:flex;gap:14px;margin-bottom:12px}
+  .shot{width:104px;height:104px;flex:none;border:2.5px solid rgba(46,36,64,.14);border-radius:14px;
+    background:var(--cream);display:grid;place-items:center;font-size:2.2rem;overflow:hidden}
+  .body{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+  .top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+  .nm{font-size:1.08rem;font-weight:800;line-height:1.25}
+  .price{font-family:'Baloo 2';font-size:1.15rem;font-weight:800;white-space:nowrap}
+  .what{font-size:.86rem;color:var(--ink-soft);line-height:1.45}
+  .quote{font-size:.86rem;color:var(--ink);line-height:1.5;background:var(--cream);
+    border-left:3px solid var(--orange);border-radius:0 10px 10px 0;padding:7px 11px;margin-top:2px}
+  .foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap}
+  .who{display:flex;align-items:center;gap:7px;font-size:.8rem;color:var(--muted)}
+  .pfp{width:24px;height:24px;border-radius:999px;border:2px solid var(--ink);background:var(--orange-soft);
+    display:grid;place-items:center;font-size:.72rem}
+  .buy{font-family:'Baloo 2';font-weight:800;font-size:.92rem;border:var(--line);border-radius:12px;
+    background:var(--orange);color:#fff;padding:8px 16px;box-shadow:var(--pop);cursor:pointer}
+  .ghost{background:var(--card);color:var(--ink)}
+  .tag{font-size:.63rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;border:2px solid var(--ink);
+    border-radius:999px;padding:1px 8px;background:var(--cream)}
+  .tag.got{background:#D7F2E2;border-color:var(--green);color:#1C6B3F}
+
+  /* B — grid */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(212px,1fr));gap:12px}
+  .g{background:var(--card);border:var(--line);border-radius:var(--radius);box-shadow:var(--pop);
+    overflow:hidden;display:flex;flex-direction:column}
+  .g .shot{width:100%;height:150px;border:0;border-radius:0;border-bottom:var(--line);font-size:2.6rem}
+  .g .in{padding:12px 13px;display:flex;flex-direction:column;gap:5px;flex:1}
+  .g .nm{font-size:.98rem}
+  .g .what{font-size:.81rem}
+  .g .quote{font-size:.81rem;padding:6px 9px}
+
+  /* profile row */
+  .mine{background:var(--card);border:var(--line);border-radius:14px;box-shadow:var(--pop);padding:11px 13px;
+    display:flex;gap:12px;align-items:center;margin-bottom:9px}
+  .mine .shot{width:56px;height:56px;border-radius:11px;font-size:1.4rem}
+  .mine .body{gap:2px}
+  .mine .nm{font-size:.97rem}
+  .acts{display:flex;gap:7px;flex:none}
+  .sm{font-family:'Baloo 2';font-weight:800;font-size:.8rem;border:2px solid var(--ink);border-radius:10px;
+    background:var(--card);padding:5px 11px;cursor:pointer}
+  .sm.del{border-color:var(--crimson);color:var(--crimson)}
+  .slots{font-size:.82rem;color:var(--ink-soft);margin:10px 0 14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<span class="banner">What it looks like today</span>
+<p class="why">A link, and a grey line under it. No picture, nothing about what the thing is, and nothing about why the person wants it — even though a <code>note</code> field is already collected and stored, and simply never shown on the page.</p>
+<div class="now">
+  <a href="#">Logitech MX Master 3S</a>
+  <span class="m">amazon.co.uk · ships to GB · @marcus</span>
+  <button>Buy this</button>
+</div>
+
+<span class="banner">A — one row per item</span>
+<p class="why">Picture, name and price on one line; a plain sentence on what it is; then the member's own words for why they want it, quoted so it reads as theirs and not as ours. Who asked is at the bottom with their photo. Scales to a long list and stays readable on a phone.</p>
+
+<div class="it">
+  <div class="shot">🖱️</div>
+  <div class="body">
+    <div class="top"><span class="nm">Logitech MX Master 3S</span><span class="price">$99</span></div>
+    <p class="what">A quiet wireless mouse with a thumb wheel, built for long days of scrolling.</p>
+    <p class="quote">“My current one double-clicks on its own and I've lost three hours of work to it this month.”</p>
+    <div class="foot">
+      <span class="who"><span class="pfp">🦊</span> @marcus · amazon.co.uk · ships to GB</span>
+      <button class="buy">Buy this for Marcus</button>
+    </div>
+  </div>
+</div>
+
+<div class="it">
+  <div class="shot">🎧</div>
+  <div class="body">
+    <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">$328</span></div>
+    <p class="what">Over-ear headphones that cancel noise well enough to work in a café.</p>
+    <p class="quote">“I share a desk with a very loud fan and a louder flatmate.”</p>
+    <div class="foot">
+      <span class="who"><span class="pfp">🐸</span> @dee · amazon.com · ships to US</span>
+      <button class="buy">Buy this for Dee</button>
+    </div>
+  </div>
+</div>
+
+<div class="it" style="opacity:.72">
+  <div class="shot">⌨️</div>
+  <div class="body">
+    <div class="top"><span class="nm">Keychron K2 Pro</span><span class="tag got">Bought</span></div>
+    <p class="what">A compact mechanical keyboard that works over Bluetooth.</p>
+    <p class="quote">“Mine is missing the E key, which is a problem.”</p>
+    <div class="foot"><span class="who"><span class="pfp">🦊</span> @sam · bought by @kira, 2 days ago</span></div>
+  </div>
+</div>
+
+<span class="banner">B — a grid of cards</span>
+<p class="why">The same information as a shelf. Better when the picture is the thing that sells it and the list is short; worse for reading the why, which gets squeezed. Probably right for Merch and wrong here, since what makes someone buy is the reason, not the product shot.</p>
+
+<div class="grid">
+  <div class="g">
+    <div class="shot">🖱️</div>
+    <div class="in">
+      <div class="top"><span class="nm">MX Master 3S</span><span class="price">$99</span></div>
+      <p class="what">A quiet wireless mouse built for long days.</p>
+      <p class="quote">“Mine double-clicks on its own.”</p>
+      <div class="foot"><span class="who"><span class="pfp">🦊</span> @marcus</span><button class="buy">Buy</button></div>
+    </div>
+  </div>
+  <div class="g">
+    <div class="shot">🎧</div>
+    <div class="in">
+      <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">$328</span></div>
+      <p class="what">Headphones that cancel out a loud room.</p>
+      <p class="quote">“A loud fan and a louder flatmate.”</p>
+      <div class="foot"><span class="who"><span class="pfp">🐸</span> @dee</span><button class="buy">Buy</button></div>
+    </div>
+  </div>
+  <div class="g">
+    <div class="shot">📚</div>
+    <div class="in">
+      <div class="top"><span class="nm">Designing Data-Intensive Apps</span><span class="price">$42</span></div>
+      <p class="what">The database book everyone keeps recommending.</p>
+      <p class="quote">“Borrowed it twice and had to give it back twice.”</p>
+      <div class="foot"><span class="who"><span class="pfp">🐙</span> @ria</span><button class="buy">Buy</button></div>
+    </div>
+  </div>
+</div>
+
+<span class="banner">In the Profile — your own listings</span>
+<p class="why">Same items, but this is the editing view, so it is compact and every row has Edit and Take down. The slot count sits at the top because that is the rule people bump into. A Moon Ranger holder gets three.</p>
+
+<p class="slots"><b>2 of 3 posted.</b> Holding a Moon Ranger, so you can list three.</p>
+
+<div class="mine">
+  <div class="shot">🖱️</div>
+  <div class="body">
+    <span class="nm">Logitech MX Master 3S</span>
+    <span class="mini">amazon.co.uk · $99 · open</span>
+  </div>
+  <div class="acts"><button class="sm">Edit</button><button class="sm del">Take down</button></div>
+</div>
+
+<div class="mine">
+  <div class="shot">⌨️</div>
+  <div class="body">
+    <span class="nm">Keychron K2 Pro</span>
+    <span class="mini">amazon.co.uk · $82 · bought by @kira</span>
+  </div>
+  <div class="acts"><button class="sm">Say thanks</button></div>
+</div>
+
+<div class="mine" style="border-style:dashed;box-shadow:none">
+  <div class="shot" style="border-style:dashed">＋</div>
+  <div class="body"><span class="nm" style="color:var(--muted)">Add your third item</span>
+    <span class="mini">paste a link and say why you want it</span></div>
+</div>
+
+<span class="banner">What this needs that we do not have</span>
+<p class="why"><b>The picture.</b> Nothing in <code>wishlist_items</code> holds one. Three ways to get it: ask SP3ND, whose API we already have a key for and which may return product data; read the Open Graph image from the product page when an item is added; or let the member paste one. The first is best if it works — worth checking before building anything.</p>
+<p class="why"><b>"What it is."</b> Also not stored. <code>note</code> exists and is already collected, so that can become the "why" with no migration. The "what" needs a new column, or can be left out — the picture and the name may carry it.</p>
+<p class="why"><b>The price.</b> Only known at claim time today. Showing it in the list means fetching it when the item is added, and it will drift.</p>
+
+</div>
+</body>
+</html>
