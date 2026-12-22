@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Token Swap — three directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #D9E4EB; --bg-deep: #C6D7E1; --card: #FFFFFF; --cream: #FBF7EF;
+    --ink: #2E2440; --ink-soft: #55486B; --muted: #8B819D;
+    --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4;
+    --pink: #F6A9BC; --pink-soft: #FCE3EA; --crimson: #D64570;
+    --green: #2FA463; --blue: #4A90D9;
+    --radius: 18px; --line: 2.5px solid var(--ink);
+    --pop: 4px 5px 0 rgba(46,36,64,0.16); --pop-big: 7px 9px 0 rgba(46,36,64,0.16);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); font-family: 'Nunito', sans-serif; color: var(--ink); padding: 32px 20px 80px; }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  .banner { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 0.78rem;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-soft);
+    background: var(--orange-soft); border: var(--line); border-radius: 999px;
+    padding: 7px 16px; display: inline-block; margin: 44px 0 14px; box-shadow: var(--pop); }
+  .banner:first-child { margin-top: 0; }
+  .why { font-size: 0.86rem; color: var(--ink-soft); line-height: 1.55; max-width: 62ch; margin-bottom: 18px; }
+  .mini { font-size: 0.68rem; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+
+  /* ── the swap card ── */
+  .sw { background: var(--card); border: var(--line); border-radius: var(--radius);
+    box-shadow: var(--pop-big); padding: 6px; }
+  .leg { background: var(--cream); border: 2.5px solid rgba(46,36,64,0.10); border-radius: 14px;
+    padding: 13px 15px; }
+  .leg + .leg { margin-top: 6px; }
+  .leg-top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+  .leg-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .amt { font-family: 'Baloo 2', sans-serif; font-size: 2.1rem; font-weight: 800; line-height: 1.1;
+    color: var(--ink); }
+  .amt.dim { color: var(--muted); }
+  .usd { font-size: 0.82rem; color: var(--ink-soft); font-weight: 600; }
+  .pick { display: flex; gap: 8px; align-items: center; flex: none; background: var(--card);
+    border: var(--line); border-radius: 999px; padding: 6px 12px 6px 7px; box-shadow: var(--pop);
+    font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 0.98rem; }
+  .coin { width: 26px; height: 26px; border-radius: 999px; border: 2px solid var(--ink);
+    display: grid; place-items: center; font-size: 0.62rem; font-weight: 800; }
+  .flip { position: relative; height: 0; display: flex; justify-content: center; z-index: 2; }
+  .flip span { position: absolute; top: -17px; width: 34px; height: 34px; border: var(--line);
+    border-radius: 999px; background: var(--card); box-shadow: var(--pop); display: grid;
+    place-items: center; font-size: 1rem; font-weight: 800; }
+  .maxrow { display: flex; gap: 6px; margin-top: 8px; }
+  .maxrow b { font-size: 0.7rem; font-weight: 800; border: 2px solid var(--ink); border-radius: 999px;
+    padding: 2px 9px; background: var(--card); }
+
+  .ratebar { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    padding: 11px 15px 4px; font-size: 0.82rem; }
+  .ratebar .r { font-weight: 700; }
+  .ratebar .s { color: var(--ink-soft); }
+  .go { display: block; width: 100%; margin-top: 6px; font-family: 'Baloo 2', sans-serif;
+    font-weight: 800; font-size: 1.05rem; background: var(--orange); color: #fff;
+    border: var(--line); border-radius: 14px; padding: 14px; box-shadow: var(--pop); text-align: center; }
+  .go.off { background: var(--bg-deep); color: var(--muted); box-shadow: none;
+    border-color: rgba(46,36,64,0.25); }
+
+  /* ── the token line: calm by default, opens when it matters ── */
+  .tok { margin-top: 10px; border: var(--line); border-radius: 14px; background: var(--card);
+    padding: 11px 14px; }
+  .tok-top { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .tok-name { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 1rem; }
+  .tag { font-size: 0.66rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+    border: 2px solid var(--ink); border-radius: 999px; padding: 2px 8px; }
+  .tag.ok { background: #D7F2E2; }
+  .tag.issuer { background: var(--orange-soft); }
+  .tag.risk { background: var(--pink-soft); }
+  .tag.flat { background: var(--cream); color: var(--ink-soft); }
+  .tok-stats { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 9px; }
+  .tok-stats div { font-size: 0.78rem; }
+  .tok-stats b { display: block; font-family: 'Baloo 2', sans-serif; font-size: 0.98rem; font-weight: 800; }
+  .tok-say { font-size: 0.82rem; color: var(--ink-soft); line-height: 1.5; margin-top: 9px;
+    border-top: 2.5px solid rgba(46,36,64,0.10); padding-top: 9px; }
+  .tok-say b { color: var(--ink); }
+
+  .warn { margin-top: 10px; border: var(--line); border-radius: 14px; padding: 11px 14px;
+    background: var(--pink-soft); }
+  .warn-h { font-weight: 800; font-size: 0.92rem; }
+  .warn ul { margin: 6px 0 0 18px; font-size: 0.84rem; color: var(--ink-soft); }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    margin-top: 10px; font-size: 0.76rem; color: var(--ink-soft); flex-wrap: wrap; }
+  .link { font-weight: 700; border: 2px solid var(--ink); border-radius: 999px; padding: 3px 10px;
+    background: var(--cream); font-size: 0.76rem; }
+
+  /* ── prices, demoted ── */
+  .prices { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 10px; }
+  .pr { border: var(--line); border-radius: 12px; background: var(--card); padding: 8px 10px; }
+  .pr .s { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 0.84rem; }
+  .pr .p { font-size: 0.88rem; font-weight: 700; }
+  .up { color: var(--green); font-size: 0.7rem; font-weight: 800; }
+  .dn { color: var(--crimson); font-size: 0.7rem; font-weight: 800; }
+
+  .two { display: grid; grid-template-columns: 1fr 268px; gap: 14px; align-items: start; }
+  @media (max-width: 680px) { .two { grid-template-columns: 1fr; } }
+  .side { background: var(--card); border: var(--line); border-radius: var(--radius);
+    box-shadow: var(--pop); padding: 14px; }
+  hr.sep { border: none; border-top: 2.5px solid rgba(46,36,64,0.12); margin: 12px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <span class="banner">A — one card, top to bottom</span>
+  <p class="why">The swap is one object instead of four stacked strips. The price list moves below it, because it is a browsing aid and the swap is the thing you came for. The token's details sit in a single calm line under the card and only raise their voice when there is something to be alarmed about.</p>
+
+  <div class="sw">
+    <div class="leg">
+      <div class="leg-top"><span class="mini">You pay</span><span class="usd">Balance 2.41 SOL</span></div>
+      <div class="leg-row">
+        <div><div class="amt">1.00</div><div class="usd">≈ $57.56</div></div>
+        <span class="pick"><span class="coin" style="background:#C6D7E1">SOL</span> SOL ⌄</span>
+      </div>
+      <div class="maxrow"><b>25%</b><b>50%</b><b>Max</b></div>
+    </div>
+    <div class="flip"><span>⇅</span></div>
+    <div class="leg">
+      <div class="leg-top"><span class="mini">You receive</span><span class="usd">Balance 0.00 USDC</span></div>
+      <div class="leg-row">
+        <div><div class="amt">57.52</div><div class="usd">≈ $57.52</div></div>
+        <span class="pick"><span class="coin" style="background:#D7E6F7">$</span> USDC ⌄</span>
+      </div>
+    </div>
+    <div class="ratebar">
+      <span class="r">1 SOL = 57.52 USDC</span>
+      <span class="s">Fee 0.10% · Slippage 0.5% · via Jupiter</span>
+    </div>
+    <div style="padding: 0 6px 6px;"><span class="go">Swap</span></div>
+  </div>
+
+  <div class="tok">
+    <div class="tok-top">
+      <span class="tok-name">USD Coin</span>
+      <span class="tag issuer">Issuer-controlled</span>
+      <span class="tag flat">$0.9997 · +0.00% 24h</span>
+    </div>
+    <div class="tok-stats">
+      <div><span class="mini">Market cap</span><b>$8.4B</b></div>
+      <div><span class="mini">Liquidity</span><b>$362.9M</b></div>
+      <div><span class="mini">Holders</span><b>5.2M</b></div>
+    </div>
+    <p class="tok-say"><b>Circle issues USDC and can freeze or mint it.</b> That is how a regulated dollar works — the same power that lets them return stolen funds. Normal for a stablecoin, worth knowing before you hold a lot.</p>
+  </div>
+
+  <div class="foot">
+    <span>Non-custodial — the swap happens in your own wallet.</span>
+    <span class="link">No crypto yet? Buy with a card</span>
+  </div>
+
+  <span class="banner">B — swap left, token right</span>
+  <p class="why">Same card, but the token's price, numbers and safety read sit beside it instead of underneath, so nothing pushes the button below the fold on a laptop. Stacks to A on a phone.</p>
+
+  <div class="two">
+    <div class="sw">
+      <div class="leg">
+        <div class="leg-top"><span class="mini">You pay</span><span class="usd">Balance 2.41 SOL</span></div>
+        <div class="leg-row">
+          <div><div class="amt dim">0.00</div></div>
+          <span class="pick"><span class="coin" style="background:#C6D7E1">SOL</span> SOL ⌄</span>
+        </div>
+        <div class="maxrow"><b>25%</b><b>50%</b><b>Max</b></div>
+      </div>
+      <div class="flip"><span>⇅</span></div>
+      <div class="leg">
+        <div class="leg-top"><span class="mini">You receive</span><span class="usd">Balance 0.00 BONK</span></div>
+        <div class="leg-row">
+          <div><div class="amt dim">0.00</div></div>
+          <span class="pick"><span class="coin" style="background:#FFE3C4">B</span> BONK ⌄</span>
+        </div>
+      </div>
+      <div class="ratebar"><span class="s">Enter an amount to see the rate</span></div>
+      <div style="padding: 0 6px 6px;"><span class="go off">Enter an amount</span></div>
+    </div>
+
+    <div class="side">
+      <div class="tok-top">
+        <span class="tok-name">Bonk</span>
+        <span class="tag ok">Locked down</span>
+      </div>
+      <p class="usd" style="margin-top:6px;">$0.00000188 <span class="dn">−1.47%</span></p>
+      <hr class="sep">
+      <div class="tok-stats" style="flex-direction:column; gap:10px;">
+        <div><span class="mini">Market cap</span><b>$148M</b></div>
+        <div><span class="mini">Liquidity</span><b>$12.4M</b></div>
+        <div><span class="mini">Holders</span><b>954K</b></div>
+      </div>
+      <hr class="sep">
+      <p class="tok-say" style="border:none; padding:0; margin:0;">Nobody can mint more, freeze your tokens, or take them back. The team gave up those powers.</p>
+    </div>
+  </div>
+
+  <p class="why" style="margin-top:14px;">Prices move below the swap, as a grid rather than a strip you have to drag sideways.</p>
+  <div class="prices">
+    <div class="pr"><span class="s">SOL</span> <span class="up">+0.22%</span><div class="p">$57.56</div></div>
+    <div class="pr"><span class="s">USDC</span> <span class="up">+0.05%</span><div class="p">$0.999</div></div>
+    <div class="pr"><span class="s">USDT</span> <span class="dn">−0.66%</span><div class="p">$0.995</div></div>
+    <div class="pr"><span class="s">JUP</span> <span class="dn">−0.17%</span><div class="p">$0.188</div></div>
+    <div class="pr"><span class="s">BONK</span> <span class="dn">−1.47%</span><div class="p">$0.0000019</div></div>
+    <div class="pr"><span class="s">WIF</span> <span class="dn">−2.81%</span><div class="p">$0.105</div></div>
+  </div>
+
+  <span class="banner">C — what a warning should look like</span>
+  <p class="why">Today every token with a live authority gets the same orange alarm, so USDC reads as dangerous as an anonymous memecoin. Three tiers instead: a regulated issuer gets explained, a locked-down token gets a quiet tick, and something genuinely risky keeps the loud box.</p>
+
+  <div class="tok">
+    <div class="tok-top"><span class="tok-name">USD Coin</span><span class="tag issuer">Issuer-controlled</span></div>
+    <p class="tok-say"><b>Circle issues USDC and can freeze or mint it.</b> That is how a regulated dollar works. Normal for a stablecoin.</p>
+  </div>
+
+  <div class="tok">
+    <div class="tok-top"><span class="tok-name">Bonk</span><span class="tag ok">Locked down</span></div>
+    <p class="tok-say">Nobody can mint more, freeze your tokens, or take them back.</p>
+  </div>
+
+  <div class="warn">
+    <p class="warn-h">⚠ PUPPY — the team still holds the keys</p>
+    <ul>
+      <li>They can mint more whenever they like</li>
+      <li>They can freeze your tokens</li>
+      <li>Liquidity is $4.1K — you may not get out at this price</li>
+    </ul>
+  </div>
+
+</div>
+</body>
+</html>
