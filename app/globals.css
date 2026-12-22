@@ -30,7 +30,7 @@
       --blue: #4A90D9;
       /* The heading typeface, and text on the accent and on the dark: a
          creator's brand changes these (app/brand.css). */
-      --font-head: var(--font-head);
+      --font-head: 'Baloo 2', sans-serif;
       --on-accent: #fff;
       --on-ink: #fff;
       --radius: 18px;

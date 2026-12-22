@@ -29,7 +29,7 @@ html[data-brand] :is(
 ) {
   --bg: #D9E4EB; --bg-deep: #C6D7E1; --card: #FFFFFF; --cream: #FBF7EF;
   --ink: #2E2440; --ink-soft: #55486B; --muted: #8B819D;
-  --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4;
+  --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4; --pink-soft: #FCE3EA;
   --on-accent: #fff; --on-ink: #fff; --green: #2FA463; --crimson: #D64570;
   --line: 2.5px solid #2E2440;
 }

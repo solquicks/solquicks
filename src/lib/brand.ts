@@ -75,6 +75,7 @@ export function brandShades({ bg, card, ink, accent }: Pick<CreatorBrand, 'bg' |
     '--orange': accent,
     '--orange-deep': text(accent),
     '--orange-soft': soft,
+    '--pink-soft': soft,
     '--green': text('#2fa463'),
     '--crimson': text('#d64570'),
     '--on-accent': onAccent(accent),
