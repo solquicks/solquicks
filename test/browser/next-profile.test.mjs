@@ -91,7 +91,8 @@ try {
   const inbox = await b.page.innerText('#acct-pane-inbox');
   ok('the newest announcement is there', inbox.includes('Half price today'), inbox);
   ok('and the older one too', inbox.includes('The wishlist is open'), inbox);
-  ok('labelled by what it is', inbox.includes('Deal'), inbox);
+  // The label is upper-cased by the stylesheet, so innerText reads DEAL.
+  ok('labelled by what it is', /\bdeal\b/i.test(inbox), inbox);
   ok('and dated in words', /today|hours? ago|days ago/i.test(inbox), inbox);
 
   eq('only the unread one is tinted',
