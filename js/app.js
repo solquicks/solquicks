@@ -1087,7 +1087,18 @@ try { localStorage.removeItem('foxpoints'); } catch (e) {}
 // Moon Rangers (MNRNG) — certified collection, verified on-chain against
 // items 9D2Cgb… and 6ZKk3k…. Verified creator is EhpKLi9zp7NMMgw1gj1QbnH5XXNEuh1eaUa6Uit3ZuLE.
 const MOON_RANGERS_COLLECTION = '5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz';
-const STAKE_RATE_PER_DAY = 100;
+const STAKE_RATE_PER_DAY = 1000;
+// Time staked before the rate rose is still worth 100 a day. Same split as
+// the worker and the Next page, so all three agree.
+const STAKE_OLD_RATE_PER_DAY = 100;
+const STAKE_RATE_CHANGED_AT = Date.UTC(2026, 11, 23, 0, 0, 0);   // 2026-12-23T00:00:00Z
+function stakePointsPerRanger(since, now) {
+  if (!since || now <= since) return 0;
+  const cut = STAKE_RATE_CHANGED_AT;
+  const before = Math.max(0, Math.min(now, cut) - since);
+  const after = Math.max(0, now - Math.max(since, cut));
+  return (before / DAY_MS) * STAKE_OLD_RATE_PER_DAY + (after / DAY_MS) * STAKE_RATE_PER_DAY;
+}
 const DAY_MS = 86400000;
 // On-chain reads go through our Cloudflare Worker proxy, which holds the
 // Helius API key server-side (encrypted secret) so no key is ever public.
@@ -2811,7 +2822,7 @@ function renderPicker() {
     const days = locked && since ? Math.floor((Date.now() - since) / 86400000) : null;
     const stat = days === null ? ''
       : '<div class="rg-stat">' + (days === 0 ? 'staked today' : days + ' day' + (days === 1 ? '' : 's')) +
-        ' · ' + (days * STAKE_RATE_PER_DAY).toLocaleString() + ' pts</div>';
+        ' · ' + Math.floor(stakePointsPerRanger(Date.now() - days * DAY_MS, Date.now())).toLocaleString() + ' pts</div>';
     return '<div class="' + cls + '" data-mint="' + escapeHtml(r.mint) + '" ' +
       (locked ? '' : 'onclick="togglePick(this)"') + '>' +
       img + '<div class="rg-name">' + escapeHtml(r.name) + '</div>' + stat +
@@ -2879,7 +2890,7 @@ function loadStake() {
   // migrate the old single-Ranger record (claimed counter, no count/banked)
   if (s.claimed !== undefined && s.banked === undefined) {
     const earned = s.staked && s.since
-      ? Math.max(0, Math.floor(((Date.now() - s.since) / DAY_MS) * STAKE_RATE_PER_DAY) - s.claimed)
+      ? Math.max(0, Math.floor(stakePointsPerRanger(s.since, Date.now())) - s.claimed)
       : 0;
     s = { staked: !!s.staked, since: s.staked ? Date.now() : 0, count: 1, banked: earned };
   }
@@ -2889,13 +2900,13 @@ function loadStake() {
 }
 function saveStake(s) { try { localStorage.setItem(stakeKey(), JSON.stringify(s)); } catch (e) {} }
 
-// 100 points per day, per Ranger held
+// 1,000 points per day, per Ranger held (100 before 2026-12-23)
 function stakeRate(s) { return STAKE_RATE_PER_DAY * (s.count || 0); }
 
 function stakeAccrued(s) {
   if (!s.staked) return s.banked || 0;
-  const elapsed = Date.now() - (s.since || Date.now());
-  return (s.banked || 0) + Math.max(0, Math.floor((elapsed / DAY_MS) * stakeRate(s)));
+  return (s.banked || 0) +
+    Math.max(0, Math.floor(stakePointsPerRanger(s.since || Date.now(), Date.now()) * (s.count || 0)));
 }
 
 // Holdings changed mid-stake: bank what was earned at the old rate, then
@@ -8092,13 +8103,13 @@ async function claimStakePoints() {
   if (FoxPoints.token && FoxPoints.server) {
     const r = await FoxPoints.api('/api/claim', { method: 'POST' });
     if (r && r.player) FoxPoints.server = r.player;
-    if (r && r.awarded === 0) alert('Nothing to claim yet — points accrue at 100 per day, per Ranger.');
+    if (r && r.awarded === 0) alert('Nothing to claim yet — points accrue at ' + STAKE_RATE_PER_DAY.toLocaleString() + ' per day, per Ranger.');
     FoxPoints.render(); renderStaking(); renderLeaderboard();
     return;
   }
   const s = loadStake();
   const pending = stakeAccrued(s);
-  if (pending <= 0) { alert('Nothing to claim yet — points accrue at 100 per day, per Ranger.'); return; }
+  if (pending <= 0) { alert('Nothing to claim yet — points accrue at ' + STAKE_RATE_PER_DAY.toLocaleString() + ' per day, per Ranger.'); return; }
   s.banked = 0;
   s.since = Date.now();
   saveStake(s);
@@ -8176,7 +8187,7 @@ function renderStaking() {
     if (rateEl) {
       rateEl.textContent = rangerCount > 0
         ? 'would earn ' + (STAKE_RATE_PER_DAY * rangerCount).toLocaleString() + ' / day'
-        : '100 / day, per Ranger';
+        : STAKE_RATE_PER_DAY.toLocaleString() + ' / day, per Ranger';
     }
     status.textContent = rangerCount > 0 ? 'Ready to stake' :
       (rangerCount === null ? 'Checking wallet…' : 'Not staked yet');

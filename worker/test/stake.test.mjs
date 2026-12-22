@@ -1,7 +1,7 @@
 // Off-chain Ranger staking (security fix 2026-10-29, H1): one active stake per
 // Ranger, and ownership re-checked when points are claimed. Harness in harness.mjs.
 
-import { chain, freshEnv, call, signIn, wallet, ok, eq, section, finish, advance, HOUR } from './harness.mjs';
+import { chain, freshEnv, call, signIn, wallet, ok, eq, section, finish, advance, setClock, HOUR, START } from './harness.mjs';
 
 const COLLECTION = wallet(200);
 const R1 = wallet(301), R2 = wallet(302);
@@ -101,6 +101,75 @@ section('holder perks count only a recently verified stake');
   eq('and a day later without a fresh check it is not again', q3.body.tier, null);
   const v = env2._db.prepare('SELECT verified_at FROM staked_nfts WHERE wallet = ?').get(C);
   ok('visiting the Rangers page stamps the stake as verified', v && v.verified_at > 0);
+}
+
+// ── the rate going from 100 to 1,000 a day ──
+//
+// Accrual is recomputed from `since` on every read, so raising the constant
+// on its own would have paid every existing staker ten times over for days
+// they had already earned at the old rate. The clock is split at a fixed
+// instant instead. These check the split, because getting it wrong hands out
+// points that were never earned and nobody would notice until a payout.
+section('the rate rises without repaying the past');
+{
+  const CUT = Date.UTC(2026, 11, 23, 0, 0, 0);
+  const env3 = freshEnv();
+  const D = wallet(41), E = wallet(42), F = wallet(43);
+  const R = wallet(44), R2 = wallet(45), R3 = wallet(46);
+  chain.rpc.searchAssets = ([params]) => ({
+    items: [{ id: R }, { id: R2 }, { id: R3 }].filter(() =>
+      params && params.ownerAddress && true),
+    total: 3
+  });
+
+  // D stakes ten whole days before the change and reads a day after it.
+  setClock(CUT - 10 * 24 * HOUR);
+  let td = signIn(env3, D);
+  chain.rpc.searchAssets = () => ({ items: [{ id: R }], total: 1 });
+  await call(env3, 'POST', '/api/stake', { token: td, body: { mints: [R] } });
+  setClock(CUT + 1 * 24 * HOUR);
+  td = signIn(env3, D);
+  const d = await call(env3, 'GET', '/api/me', { token: td });
+  // ten days at 100 = 1,000, then one day at 1,000 = 1,000. Two thousand.
+  eq('a stake spanning the change earns the old rate before it and the new rate after',
+    d.body.player.pending, 2000);
+
+  // E stakes entirely after the change: five days, all at the new rate.
+  setClock(CUT + 2 * 24 * HOUR);
+  let te = signIn(env3, E);
+  chain.rpc.searchAssets = () => ({ items: [{ id: R2 }], total: 1 });
+  await call(env3, 'POST', '/api/stake', { token: te, body: { mints: [R2] } });
+  setClock(CUT + 7 * 24 * HOUR);
+  te = signIn(env3, E);
+  const e = await call(env3, 'GET', '/api/me', { token: te });
+  eq('a stake begun after the change earns the new rate throughout', e.body.player.pending, 5000);
+
+  // F stakes and unstakes entirely before the change: untouched by any of it.
+  const env4 = freshEnv();
+  setClock(CUT - 30 * 24 * HOUR);
+  let tf = signIn(env4, F);
+  chain.rpc.searchAssets = () => ({ items: [{ id: R3 }], total: 1 });
+  await call(env4, 'POST', '/api/stake', { token: tf, body: { mints: [R3] } });
+  setClock(CUT - 26 * 24 * HOUR);
+  tf = signIn(env4, F);
+  const f = await call(env4, 'GET', '/api/me', { token: tf });
+  eq('four days wholly before the change are still worth 100 a day', f.body.player.pending, 400);
+
+  // The board has its own copy of the sum, in SQL. If the two ever disagree
+  // a staker sees one number on the page and a different one on the board.
+  // The board joins from `players`, so a wallet that has only ever staked is
+  // not on it at all. Give D a point so the row exists and the sums can be
+  // compared; the point is the stake half, not the join.
+  setClock(CUT + 1 * 24 * HOUR);
+  env3._db.prepare('INSERT INTO players (wallet, points, created_at, updated_at) VALUES (?, ?, ?, ?) ' +
+    'ON CONFLICT(wallet) DO UPDATE SET points = excluded.points').run(D, 1, CUT, CUT);
+  const board = await call(env3, 'GET', '/api/leaderboard');
+  const mine = (board.body.players || []).filter((p) => p.wallet === D)[0];
+  ok('the leaderboard agrees with the balance across the change',
+    mine && mine.points === d.body.player.pending + 1,
+    JSON.stringify({ board: mine && mine.points, me: d.body.player.pending }));
+
+  setClock(START);
 }
 
 finish();
