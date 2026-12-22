@@ -550,11 +550,14 @@ async function ensurePlayer(env, wallet) {
   ).bind(wallet, now, now).run();
 }
 
-async function addPoints(env, wallet, type, points) {
+/// `bought` is how many of them were paid for with USDC. Those can buy things
+/// in the game but cannot be wagered in the flip.
+async function addPoints(env, wallet, type, points, bought) {
   if (points <= 0) return;
   const now = Date.now();
   await env.DB.batch([
-    env.DB.prepare('UPDATE players SET points = points + ?, updated_at = ? WHERE wallet = ?').bind(points, now, wallet),
+    env.DB.prepare('UPDATE players SET points = points + ?, bought = bought + ?, updated_at = ? WHERE wallet = ?')
+      .bind(points, bought || 0, now, wallet),
     env.DB.prepare('INSERT INTO events (wallet, type, points, ts) VALUES (?, ?, ?, ?)').bind(wallet, type, points, now)
   ]);
 }
@@ -840,7 +843,7 @@ async function reconcileStake(env, wallet, owned) {
 }
 
 async function playerState(env, wallet) {
-  const p = await env.DB.prepare('SELECT points, last_visit FROM players WHERE wallet = ?').bind(wallet).first();
+  const p = await env.DB.prepare('SELECT points, bought, last_visit FROM players WHERE wallet = ?').bind(wallet).first();
   const log = await env.DB.prepare('SELECT type, points, ts FROM events WHERE wallet = ? ORDER BY ts DESC LIMIT 50').bind(wallet).all();
   const s = await loadStake(env, wallet);
   const staked = await env.DB.prepare('SELECT mint FROM staked_nfts WHERE wallet = ?').bind(wallet).all();
@@ -851,6 +854,7 @@ async function playerState(env, wallet) {
     wallet,
     stakedMints: (staked.results || []).map(function (x) { return x.mint; }),
     points: claimed,
+    bought: p ? p.bought : 0,
     pending: pending,
     total: claimed + pending,
     lastVisit: p ? p.last_visit : null,
@@ -4794,7 +4798,7 @@ async function creditPointPurchase(env, row, signature) {
   ).bind(signature, Date.now(), row.ref).run();
   if (paid.meta.changes !== 1) return false;
   await ensurePlayer(env, row.wallet);
-  await addPoints(env, row.wallet, 'purchase', row.points);
+  await addPoints(env, row.wallet, 'purchase', row.points, row.points);
   await alert(env, '🪙 Points bought — ' + row.ref + ' — $' + row.usd + ' for ' +
     row.points + ' points\n' + row.wallet);
   return true;
@@ -8679,7 +8683,8 @@ export default {
           // Said plainly, because it is the thing a buyer most needs to know
           // and the thing a page like this is most tempted to leave out.
           note: 'Points are a score. They are not money and they cannot be cashed out. ' +
-            'They unlock guns, traits and skins in the Moon Rangers game.',
+            'They unlock guns, traits and skins in the Moon Rangers game. ' +
+            'Points you buy cannot be wagered in the points flip.',
           payTo: await treasuryFor(env, siteOf(url, null))
         });
       }
@@ -9165,17 +9170,21 @@ export default {
         if (wager < FLIP_MIN) return json(request, env, { error: 'Minimum wager is ' + FLIP_MIN + ' points.' }, 400);
         if (wager > FLIP_MAX) return json(request, env, { error: 'Maximum wager is ' + FLIP_MAX + ' points.' }, 400);
 
-        const p = await env.DB.prepare('SELECT points FROM players WHERE wallet = ?').bind(wallet).first();
-        const balance = p ? p.points : 0;
-        if (balance < wager) {
-          return json(request, env, { error: 'Not enough points. You have ' + balance + '.' }, 400);
+        // Earned points only (owner's decision, 2026-12-22): points bought with
+        // USDC now buy things in the game, so they never go on a coin toss.
+        const p = await env.DB.prepare('SELECT points, bought FROM players WHERE wallet = ?').bind(wallet).first();
+        const earned = p ? p.points - p.bought : 0;
+        if (earned < wager) {
+          return json(request, env, { error: p && p.bought
+            ? 'Only earned points can be wagered. You have ' + earned + ' of those.'
+            : 'Not enough points. You have ' + earned + '.' }, 400);
         }
 
         // take the wager first, so a crash mid-flip can never pay out for free.
         // The balance check is part of the write (security fix 2026-10-29,
         // M1): two flips racing past the SELECT above used to both deduct and
         // drive the balance negative. Only a write that changed a row may flip.
-        const took = await env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ? AND points >= ?')
+        const took = await env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ? AND points - bought >= ?')
           .bind(wager, Date.now(), wallet, wager).run();
         if (!took.meta || took.meta.changes !== 1) {
           return json(request, env, { error: 'Not enough points for that wager.' }, 400);

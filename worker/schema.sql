@@ -1,6 +1,9 @@
 CREATE TABLE IF NOT EXISTS players (
   wallet     TEXT PRIMARY KEY,
   points     INTEGER NOT NULL DEFAULT 0,
+  -- how many of `points` were bought with USDC and not yet spent. The points
+  -- flip can only wager the rest (migration 014)
+  bought     INTEGER NOT NULL DEFAULT 0,
   last_visit TEXT,
   migrated   INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,

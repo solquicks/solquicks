@@ -453,7 +453,8 @@ function workerAnswer(p, url, body) {
     ],
     perDollar: 1000, minUsd: 5, maxUsd: 500,
     note: 'Points are a score. They are not money and they cannot be cashed out. ' +
-      'They unlock guns, traits and skins in the Moon Rangers game.',
+      'They unlock guns, traits and skins in the Moon Rangers game. ' +
+      'Points you buy cannot be wagered in the points flip.',
     payTo: TREASURY
   };
   if (p === '/api/points/buy') {

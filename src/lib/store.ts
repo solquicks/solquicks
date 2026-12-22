@@ -25,6 +25,8 @@ export interface WalletOption {
 export interface Player {
   points: number;
   total?: number;
+  /** How many of `points` were bought with USDC and not yet spent. */
+  bought?: number;
   pending?: number;
   log?: { e: string; t: number; p: number }[];
   [key: string]: unknown;

@@ -16,6 +16,10 @@ let cfCall = 'heads';
 let cfWager = 10;
 let cfBusy = false;
 
+// Bought points can't be wagered; the server enforces it.
+function cfBought() { return (FoxPoints.server && FoxPoints.server.bought) || 0; }
+function cfBalance() { return FoxPoints.total() - cfBought(); }
+
 function cfPick(side) {
   cfCall = side;
   document.getElementById('cf-heads').classList.toggle('on', side === 'heads');
@@ -25,7 +29,7 @@ function cfPick(side) {
 function cfRenderWagers() {
   const wrap = document.getElementById('cf-wagers');
   if (!wrap) return;
-  const balance = FoxPoints.total();
+  const balance = cfBalance();
   wrap.innerHTML = CF_WAGERS.map(function (w) {
     const afford = balance >= w;
     return '<button class="cf-wager' + (w === cfWager ? ' on' : '') + '"' +
@@ -44,11 +48,12 @@ function cfRender() {
   if (card.hidden) return;
   cfRenderWagers();
   const go = document.getElementById('cf-go');
-  const canAfford = FoxPoints.total() >= cfWager;
+  const canAfford = cfBalance() >= cfWager;
   go.disabled = cfBusy || !canAfford;
   go.textContent = cfBusy ? 'Flipping…' : ('Flip ' + cfWager.toLocaleString());
   if (!canAfford && !cfBusy) {
-    document.getElementById('cf-outcome').textContent = 'Not enough points for that wager.';
+    document.getElementById('cf-outcome').textContent = cfBought()
+      ? 'Not enough earned points for that wager.' : 'Not enough points for that wager.';
   }
 }
 

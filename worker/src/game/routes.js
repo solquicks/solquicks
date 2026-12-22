@@ -500,7 +500,10 @@ export async function handleGameRequest(path, request, env, h) {
           .bind(wallet, id, price, now),
         env.DB.prepare("INSERT INTO events (wallet, type, points, ts) VALUES (?, 'game_shop', (SELECT -? FROM players WHERE wallet = ? AND points >= ?), ?)")
           .bind(wallet, price, wallet, price, now),
-        env.DB.prepare('UPDATE players SET points = points - ?, updated_at = ? WHERE wallet = ?').bind(price, now, wallet)
+        // Bought points go first, so a purchase never uses up the earned
+        // points the flip can wager while bought ones are left.
+        env.DB.prepare('UPDATE players SET points = points - ?, bought = MAX(0, bought - ?), updated_at = ? WHERE wallet = ?')
+          .bind(price, price, now, wallet)
       ]);
     } catch (e) {
       if (await env.DB.prepare('SELECT 1 AS o FROM game_shop_owned WHERE wallet = ? AND item_id = ?').bind(wallet, id).first()) {
