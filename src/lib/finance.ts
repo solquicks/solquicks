@@ -50,6 +50,8 @@ export interface SafetyAnswer {
     holders: number | null; mcap: number | null; createdAt: string | null; score: string | null } | null;
   checks: SafetyCheck[];
   summary: 'standard' | 'minor' | 'caution' | 'high' | 'issuer';
+  /** Why the issuer holds its powers, when summary is 'issuer'. */
+  issuerKind?: 'xstock' | 'stablecoin' | null;
 }
 
 export interface YieldPool { protocol: string; asset: string; mint: string; apy: number; tvlUsd: number; url: string }

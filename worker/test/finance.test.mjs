@@ -290,7 +290,26 @@ section('token safety');
     extensions: [{ extension: 'permanentDelegate', state: {} }, { extension: 'transferHook', state: { programId: null } }] } } } } });
   r = await call(env, 'GET', '/api/finance/token?mint=' + SPY);
   eq('an xStock is issuer-controlled, not "high risk"', r.body.summary, 'issuer');
+  eq('and says it is a stock, so the page explains the right thing', r.body.issuerKind, 'xstock');
   ok('a hook with no program is not flagged', !r.body.checks.some((c) => /transfer runs/.test(c.text)));
+
+  // A regulated dollar's issuer holds the same powers on purpose. Saying
+  // "be careful" about USDC in the same words used for an anonymous
+  // memecoin made the safest asset on the page read as one of the riskiest.
+  const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+  const FAKE_USDC = wallet(69);
+  chain.rpc.getAccountInfo = () => ({ value: { owner: SPL, data: { parsed: { type: 'mint', info: {
+    decimals: 6, supply: '1000', mintAuthority: wallet(1), freezeAuthority: wallet(1) } } } } });
+  r = await call(env, 'GET', '/api/finance/token?mint=' + USDC_MINT);
+  eq('USDC is issuer-controlled, not "be careful"', r.body.summary, 'issuer');
+  eq('and is named as a stablecoin, not a stock', r.body.issuerKind, 'stablecoin');
+  ok('the powers are still listed, not hidden',
+    r.body.checks.some((c) => /mint more/.test(c.text)) && r.body.checks.some((c) => /freeze/i.test(c.text)));
+
+  // The tier keys on the mint, not the symbol: anyone can mint a "USDC".
+  r = await call(env, 'GET', '/api/finance/token?mint=' + FAKE_USDC);
+  eq('an imposter dollar gets no issuer tier', r.body.summary, 'caution');
+  eq('and no issuerKind', r.body.issuerKind, null);
   chain.rpc.getAccountInfo = () => ({ value: { owner: SPL, data: { parsed: { type: 'account', info: {} } } } });
   eq('a token account is not a mint', (await call(env, 'GET', '/api/finance/token?mint=' + wallet(67))).status, 404);
   chain.rpc.getAccountInfo = () => { throw new Error('rpc down'); };

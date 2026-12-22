@@ -2954,6 +2954,10 @@
 .fi-verdict.minor { background: var(--cream); }
 .fi-verdict.caution { background: var(--orange-soft); }
 .fi-verdict.high { background: var(--pink-soft); }
+/* Issuer-controlled is its own tier, not a caution: an xStock's issuer and a
+   regulated dollar's hold these powers on purpose. Same amber as the swap
+   panel's issuer tag so the two read as one idea. */
+.fi-verdict.issuer { background: var(--orange-soft); }
 .fi-checks { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 .fi-check { font-size: 0.84rem; color: var(--ink); display: flex; gap: 8px; }
 .fi-check span { flex: 0 0 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 0.7rem; font-weight: 900; color: #fff; }

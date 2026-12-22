@@ -21,10 +21,19 @@ export const SUMMARY: Record<SafetyAnswer['summary'], { title: string; cls: stri
   high: { title: 'High risk', cls: 'high', text: 'Someone other than you can take, block or tax these tokens.' },
   issuer: {
     title: 'Issuer-controlled',
-    cls: 'caution',
+    cls: 'issuer',
     text: 'A tokenized stock. Backed Finance, the issuer, can freeze, pause, recover and mint these tokens to follow securities rules. That is normal for this kind of token, and it means you rely on the issuer.',
   },
 };
+
+/**
+ * A regulated dollar is issuer-controlled for a different reason than a
+ * tokenized stock, so it gets its own sentence rather than being told it is a
+ * stock. Both are still "normal for this kind of token, and you rely on the
+ * issuer" — that is the point of the tier.
+ */
+const STABLECOIN_TEXT =
+  'A regulated dollar. The issuer can freeze and mint these tokens to follow the rules it operates under — the same power that lets them return stolen funds. That is normal for a stablecoin, and it means you rely on the issuer.';
 
 export const ICON: Record<string, string> = { ok: '✓', low: '•', medium: '!', high: '✕' };
 
@@ -56,8 +65,11 @@ export default function TokenSafety({ mint, symbol }: { mint?: string | null; sy
   }, [mint]);
 
   if (!result) return null;
-  const s = SUMMARY[result.summary];
-  if (!s) return null;
+  const base = SUMMARY[result.summary];
+  if (!base) return null;
+  const s = result.summary === 'issuer' && result.issuerKind === 'stablecoin'
+    ? { ...base, text: STABLECOIN_TEXT }
+    : base;
   // Only the powers that are still switched on. The clean ones are the point
   // of the full tab, not of a line you read on the way to a swap.
   const risky = [...result.checks].filter((c) => c.level !== 'ok').sort((a, b) => order(b.level) - order(a.level));
