@@ -79,50 +79,60 @@ const load = async (safety, verdict) => {
   });
   ok('the price strip comes after the swap card, not before it', after);
 
+  // One safety box, not two. The card used to carry its own copy of the
+  // verdict; the page said the same thing twice a few inches apart.
+  eq('there is exactly one safety box on the page',
+    await b.page.locator('#sw-safety, #sw-safe').count(), 1);
+  const inSide = await b.page.evaluate(() =>
+    !!document.querySelector('#sw-side #sw-safety') && !document.querySelector('.sw-card #sw-safety'));
+  ok('and it sits in the panel, not in the card', inSide);
+
   // The tier: explained, not alarmed about.
-  eq('a regulated dollar is tagged issuer-controlled',
-    (await b.page.$eval('#sw-safe .sw-safe-tag', (e) => e.textContent)).trim(), 'Issuer-controlled');
-  const cls = await b.page.$eval('#sw-safe', (e) => e.className);
-  ok('and carries the issuer styling', /sw-safe-issuer/.test(cls));
-  const note = await b.page.$eval('#sw-safe .sw-safe-note', (e) => e.textContent);
-  ok('the note says what the issuer can do', /freeze or mint/i.test(note));
-  ok('and why that power exists', /regulated dollar/i.test(note));
+  const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
+  ok('a regulated dollar is tagged issuer-controlled', /Issuer-controlled/i.test(v.text));
+  ok('and carries the issuer styling, not a caution',
+    /\bissuer\b/.test(v.cls) && !/\bcaution\b/.test(v.cls));
+  ok('it reads as a regulated dollar, not a tokenized stock',
+    /regulated dollar/i.test(v.text) && !/tokenized stock/i.test(v.text));
+  ok('and never says "be careful" about it', !/be careful/i.test(v.text));
+  ok('the powers are still listed, not hidden',
+    /mint more/i.test(v.text) && /freeze/i.test(v.text));
   eq('the loud warning box stays hidden for it',
     await b.page.$eval('#sw-warnbox', (e) => e.hidden), true);
+
+  // The faults the user named: nothing mismatched by a few pixels.
+  const even = await b.page.evaluate(() => {
+    const h = [...document.querySelectorAll('.sw-leg')].map((e) => Math.round(e.getBoundingClientRect().height));
+    const w = [...document.querySelectorAll('.sw-pick')].map((e) => Math.round(e.getBoundingClientRect().width));
+    return { legs: new Set(h).size, legCount: h.length, pills: new Set(w).size, pillCount: w.length };
+  });
+  eq('both legs are exactly the same height', even.legs, 1);
+  eq('and both token pills the same width', even.pills, 1);
+
+  // The unit toggle had "1px solid var(--line)", and --line is itself a full
+  // shorthand, so the whole declaration was invalid and the border vanished —
+  // which is why a button read as a second copy of the token's name.
+  const unit = await b.page.$eval('#sw-unit', (e) => getComputedStyle(e).borderBottomWidth);
+  ok('the unit toggle has a visible border, so it reads as a button', parseFloat(unit) >= 1);
 
   await b.close();
 }
 
 {
-  const b = await load(CLEAN);
-  eq('a token that gave up its powers reads Locked down',
-    (await b.page.$eval('#sw-safe .sw-safe-tag', (e) => e.textContent)).trim(), 'Locked down');
+  const b = await load(CLEAN, { mint: USDC.mint, summary: 'standard', issuerKind: null, checks: [] });
+  const t = await b.page.$eval('#sw-safety', (e) => e.innerText);
+  ok('a token that gave up its powers reads as standard', /Looks standard/i.test(t));
   eq('with no loud box either', await b.page.$eval('#sw-warnbox', (e) => e.hidden), true);
   await b.close();
 }
 
 {
-  const b = await load(CAUTION);
-  const cls = await b.page.$eval('#sw-safe', (e) => e.className);
-  ok('a risky token carries the caution styling', /sw-safe-caution/.test(cls));
-  const items = await b.page.$$eval('#sw-safe .sw-safe-list li', (ns) => ns.map((n) => n.textContent.trim()));
-  eq('and lists every warning', items.length, 2);
-  ok('including the thin liquidity one', items.some((t) => /Thin liquidity/.test(t)));
-  eq('no page errors', b.errors.length, 0);
-  await b.close();
-}
-
-// The in-card safety box has to tell the same story as the panel beside it.
-{
-  const b = await load(ISSUER);
+  const b = await load(CAUTION, SAFETY.memecoin);
   const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
-  ok('the in-card box calls USDC issuer-controlled', /Issuer-controlled/i.test(v.text));
-  ok('and no longer says "be careful"', !/be careful/i.test(v.text));
-  ok('it reads as a regulated dollar, not a tokenized stock',
-    /regulated dollar/i.test(v.text) && !/tokenized stock/i.test(v.text));
-  ok('and is styled as its own tier rather than a caution', /\bissuer\b/.test(v.cls) && !/\bcaution\b/.test(v.cls));
-  ok('the powers are still listed, not hidden',
-    /mint more/i.test(v.text) && /freeze/i.test(v.text));
+  ok('a risky token carries the caution styling', /\bcaution\b/.test(v.cls));
+  ok('and still says to be careful', /be careful/i.test(v.text));
+  ok('listing the powers that are on', /mint more/i.test(v.text) && /freeze/i.test(v.text));
+  eq('no page errors', b.errors.length, 0);
   await b.close();
 }
 
