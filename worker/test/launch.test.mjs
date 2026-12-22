@@ -451,4 +451,53 @@ section('the picture');
     await status('data:image/png;base64,' + 'A'.repeat(500000)), 400);
 }
 
+section('their colours and typeface');
+{
+  const fine = { bg: '#F2EEFF', card: '#FFFFFF', ink: '#1E1238', accent: '#7C3AED', font: 'space', pixel: true };
+  let n = 0;
+  const launch = async (brand, env = freshEnv()) => {
+    const slug = 'brand' + (++n);
+    const made = await create(env, { slug, brand });
+    const read = made.status === 200 ? (await call(env, 'GET', '/api/site?slug=' + slug)).body.site.brand : undefined;
+    return { made, read, env, slug };
+  };
+
+  const kept = await launch(fine);
+  eq('a brand is accepted', kept.made.status, 200);
+  eq('and comes back with the site', JSON.stringify(kept.read),
+    JSON.stringify({ bg: '#f2eeff', card: '#ffffff', ink: '#1e1238', accent: '#7c3aed', font: 'space', pixel: true }));
+  eq('a site without one says so', (await launch(undefined)).read, null);
+  eq('a dark one is fine too', (await launch({ bg: '#0B0B14', card: '#16162A', ink: '#F4F2FF', accent: '#22D3EE' })).made.status, 200);
+  eq('no typeface means the house one', (await launch({ ...fine, font: undefined })).read.font, 'baloo');
+
+  const refused = async (name, brand) => eq(name, (await launch(brand)).made.status, 400);
+  await refused('text too faint for the page', { ...fine, ink: '#9C90B8' });
+  await refused('text too faint for a card', { ...fine, card: '#5A4A80' });
+  await refused('a colour that is a style', { ...fine, bg: 'red;} body{display:none' });
+  await refused('a colour with a url in it', { ...fine, bg: 'url(https://evil.test/x)' });
+  await refused('a colour hidden in a list', { ...fine, bg: ['#F2EEFF'] });
+  await refused('a missing colour', { ...fine, accent: undefined });
+  await refused('a typeface that is not on the list', { ...fine, font: 'Comic Sans' });
+  await refused('a setting nobody asked for', { ...fine, css: 'body{}' });
+  await refused('a pixel flag that is not a yes or a no', { ...fine, pixel: 'yes' });
+  await refused('a list instead of a brand', [fine]);
+
+  // A refused brand must not cost them their one invite.
+  const env = freshEnv();
+  await launch({ ...fine, bg: 'nope' }, env);
+  eq('a refused brand does not spend the invite', (await launch(fine, env)).made.status, 200);
+
+  // Checked on the way out as well: a row edited by hand reaches nobody.
+  const set = (text) => kept.env._db.prepare('UPDATE sites SET brand = ? WHERE slug = ?').run(text, kept.slug);
+  const out = async () => { const r = await call(kept.env, 'GET', '/api/site?slug=' + kept.slug); return [r.status, r.body.site && r.body.site.brand]; };
+  for (const [name, text] of [['a bad colour', JSON.stringify({ ...fine, bg: 'red;}' })], ['an unknown typeface', JSON.stringify({ ...fine, font: 'gone' })],
+    ['an extra field', JSON.stringify({ ...fine, logo: 'https://evil.test' })], ['text that is not JSON', '{oops']]) {
+    set(text);
+    eq(name + ' in the row gives the house look', JSON.stringify(await out()), '[200,null]');
+  }
+
+  const fonts = (await call(freshEnv(), 'GET', '/api/launch/features')).body.fonts;
+  ok('the setup page is told the typefaces', fonts.length === 7 && fonts.every((f) => /^[A-Za-z0-9 ]+$/.test(f.name)), JSON.stringify(fonts));
+}
+
 finish();

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { headers } from 'next/headers';
 import './globals.css';
+import './brand.css';
 
 // Same head as the old index.html. Differences, all deliberate:
 //  - No Content-Security-Policy meta tag. As on main, the one policy is the header

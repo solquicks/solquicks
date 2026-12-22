@@ -543,7 +543,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
   const m = Math.floor(left / 60000);
   const s = Math.floor(left / 1000) % 60;
   return (
-    <div className="bk-flow">
+    <div className="bk-flow house">
       <Back onClick={onBack} />
       <div className="bk-step">Pay · reference {d.ref}</div>
       {q && (q.rushPct || q.discountPct) ? (
