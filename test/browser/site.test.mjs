@@ -446,14 +446,14 @@ function workerAnswer(p, url, body) {
   }
   if (p === '/api/points/packs') return {
     packs: [
-      { usd: 5,   bonusPct: 0,  points: 50000,   perDollar: 10000 },
-      { usd: 20,  bonusPct: 10, points: 220000,  perDollar: 11000 },
-      { usd: 50,  bonusPct: 20, points: 600000,  perDollar: 12000 },
-      { usd: 100, bonusPct: 30, points: 1300000, perDollar: 13000 }
+      { usd: 5,   bonusPct: 0,  points: 5000,   perDollar: 1000 },
+      { usd: 20,  bonusPct: 10, points: 22000,  perDollar: 1100 },
+      { usd: 50,  bonusPct: 20, points: 60000,  perDollar: 1200 },
+      { usd: 100, bonusPct: 30, points: 130000, perDollar: 1300 }
     ],
-    perDollar: 10000, minUsd: 5, maxUsd: 500,
+    perDollar: 1000, minUsd: 5, maxUsd: 500,
     note: 'Points are a score. They are not money, they cannot be cashed out, ' +
-      'and buying them does not buy anything else on this site.',
+      'and the only thing they buy is guns and skins in the Moon Rangers game.',
     payTo: TREASURY
   };
   if (p === '/api/points/buy') {
@@ -1337,7 +1337,7 @@ try {
     const note = (await page.textContent('#pts-note')).replace(/\s+/g, ' ');
     ok('it says points are not money', /not money/i.test(note), note);
     ok('and that they cannot be cashed out', /cashed out/i.test(note), note);
-    ok('and that they buy nothing else here', /does not buy anything else/i.test(note), note);
+    ok('and what they are for', /only thing they buy is guns and skins/i.test(note), note);
 
     // Buying more is never worse value, read off the screen.
     const per = packs.map((t) => {
@@ -1357,7 +1357,7 @@ try {
   {
     await page.evaluate(() => { FoxPoints.token = 'test-session'; switchTab('store'); return loadPointsPacks(); });
     await page.waitForSelector('.pts-pack', { timeout: 15000 });
-    await page.locator('.pts-pack', { hasText: '600,000 pts' }).click();
+    await page.locator('.pts-pack', { hasText: '60,000 pts' }).click();
 
     await page.waitForSelector('#pay-wallet', { timeout: 10000 });
     const asked = (await page.textContent('#bk-flow')).replace(/\s+/g, ' ');

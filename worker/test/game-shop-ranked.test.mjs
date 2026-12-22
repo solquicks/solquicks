@@ -31,19 +31,19 @@ section('the shop: price is the server\'s');
   const token = signIn(env, me);
   give(env, me, 3000);
 
-  const r = await buy(env, token, { item_id: 'rf_carbon', price: 1 });
+  const r = await buy(env, token, { item_id: 'ranger_rifle_rare', price: 1 });
   eq('a purchase answers 200', r.status, 200);
-  eq('costs the listed price, not the one in the body', balance(env, me), 3000 - SHOP_ITEMS.rf_carbon);
-  eq('the skin is owned', owned(env, me).join(','), 'rf_carbon');
+  eq('costs the listed price, not the one in the body', balance(env, me), 3000 - SHOP_ITEMS.ranger_rifle_rare);
+  eq('the skin is owned', owned(env, me).join(','), 'ranger_rifle_rare');
   const ledger = env._db.prepare("SELECT points FROM events WHERE wallet = ? AND type = 'game_shop'").all(me);
-  eq('and the spend is in the ledger', ledger.map((e) => e.points).join(','), String(-SHOP_ITEMS.rf_carbon));
+  eq('and the spend is in the ledger', ledger.map((e) => e.points).join(','), String(-SHOP_ITEMS.ranger_rifle_rare));
 
-  for (const [why, id] of [['a free skin', 'rf_default'], ['a holder skin', 'rf_nft'], ['an unknown id', 'rf_gold'],
+  for (const [why, id] of [['a gun that is free', 'gun_ranger_rifle'], ['a skin from the old shop', 'rf_default'], ['an unknown id', 'ranger_rifle_gold'],
     ['a prototype key', '__proto__'], ['a non-string', 42]]) {
     const bad = await buy(env, token, { item_id: id });
     eq(why + ' is refused', bad.status, 400);
   }
-  eq('and none of them cost anything', balance(env, me), 3000 - SHOP_ITEMS.rf_carbon);
+  eq('and none of them cost anything', balance(env, me), 3000 - SHOP_ITEMS.ranger_rifle_rare);
 }
 
 section('the shop: no double buying, no overspending');
@@ -53,11 +53,11 @@ section('the shop: no double buying, no overspending');
   const token = signIn(env, me);
   give(env, me, 2600);
 
-  eq('the first Legendary is bought', (await buy(env, token, { item_id: 'rf_voidwalker' })).status, 200);
-  const again = await buy(env, token, { item_id: 'rf_voidwalker' });
+  eq('the first Legendary is bought', (await buy(env, token, { item_id: 'ranger_rifle_legendary' })).status, 200);
+  const again = await buy(env, token, { item_id: 'ranger_rifle_legendary' });
   eq('buying it again is refused', again.status, 409);
   eq('and charged nothing', balance(env, me), 100);
-  const poor = await buy(env, token, { item_id: 'sn_sunshot' });
+  const poor = await buy(env, token, { item_id: 'moon_sniper_legendary' });
   eq('a skin the balance can\'t cover is refused', poor.status, 402);
   eq('saying what it costs', poor.body.price, 2500);
   eq('and the balance is untouched', balance(env, me), 100);
@@ -69,15 +69,50 @@ section('the shop: two purchases at the same moment');
   const me = wallet(3);
   const token = signIn(env, me);
   give(env, me, 1300);
-  const both = await Promise.all([buy(env, token, { item_id: 'sn_darkmatter' }), buy(env, token, { item_id: 'tk_volcano' })]);
+  const both = await Promise.all([buy(env, token, { item_id: 'moon_sniper_epic' }), buy(env, token, { item_id: 'meteor_minigun_epic' })]);
   eq('only one of two 1,200-point skins fits in 1,300', both.filter((r) => r.status === 200).length, 1);
   eq('the balance never goes below zero', balance(env, me), 100);
   eq('and one skin is owned', owned(env, me).length, 1);
 
   give(env, me, 5000);
-  const same = await Promise.all([1, 2, 3].map(() => buy(env, token, { item_id: 'hl_aurora' })));
+  const same = await Promise.all([1, 2, 3].map(() => buy(env, token, { item_id: 'star_gun_legendary' })));
   eq('three buys of the same skin at once: one goes through', same.filter((r) => r.status === 200).length, 1);
-  eq('and only it is charged', balance(env, me), 5000 - SHOP_ITEMS.hl_aurora);
+  eq('and only it is charged', balance(env, me), 5000 - SHOP_ITEMS.star_gun_legendary);
+}
+
+section('the shop: guns');
+{
+  const env = freshEnv({ SERVER_TO_WORKER_SECRET: SECRET });
+  const me = wallet(7);
+  const token = signIn(env, me);
+  eq('12 guns with 3 skins each, and 4 guns to unlock', Object.keys(SHOP_ITEMS).length, 40);
+  give(env, me, SHOP_ITEMS.gun_eclipse_rifle - 1);
+  eq('one point short is refused', (await buy(env, token, { item_id: 'gun_eclipse_rifle' })).status, 402);
+  eq('nothing is owned', owned(env, me).length, 0);
+  eq('nothing is in the ledger', env._db.prepare("SELECT COUNT(*) AS n FROM events WHERE type = 'game_shop'").get().n, 0);
+  give(env, me, SHOP_ITEMS.gun_eclipse_rifle);
+  eq('the exact price is enough', (await buy(env, token, { item_id: 'gun_eclipse_rifle' })).status, 200);
+  eq('and leaves nothing', balance(env, me), 0);
+  give(env, me, 500);
+  await buy(env, token, { item_id: 'ranger_rifle_rare' });
+  const t = await call(env, 'POST', '/api/game/ticket', { token });
+  const claims = JSON.parse(Buffer.from(t.body.ticket.split('.')[0], 'base64url').toString());
+  eq('the game ticket lists bought guns, not skins', JSON.stringify(claims.g), '["eclipse_rifle"]');
+}
+
+section('the shop: a failure half way takes nothing');
+for (const [what, table, when] of [['the ledger', 'events', 'INSERT'], ['the balance', 'players', 'UPDATE']]) {
+  const env = freshEnv();
+  const me = wallet(8);
+  const token = signIn(env, me);
+  give(env, me, 5000);
+  env._db.exec(`CREATE TRIGGER broken BEFORE ${when} ON ${table} BEGIN SELECT RAISE(ABORT, 'disk trouble'); END`);
+  const r = await buy(env, token, { item_id: 'gun_void_cannon' });
+  ok(what + ' failing is an error, not a sale', r.status >= 500, r.status);
+  env._db.exec('DROP TRIGGER broken');
+  eq('the points are still there', balance(env, me), 5000);
+  eq('and nothing is owned', owned(env, me).length, 0);
+  eq('so trying again works', (await buy(env, token, { item_id: 'gun_void_cannon' })).status, 200);
 }
 
 section('the shop: pending game points are not spendable');
@@ -87,7 +122,7 @@ section('the shop: pending game points are not spendable');
   const token = signIn(env, me);
   give(env, me, 0);
   env._db.prepare("INSERT INTO game_pending_points (wallet, source, source_id, base_fp, status, created_at) VALUES (?, 'share', 'x', 5000, 'earned', ?)").run(me, clock);
-  const r = await buy(env, token, { item_id: 'cqb_inferno' });
+  const r = await buy(env, token, { item_id: 'moon_shotgun_rare' });
   eq('5,000 points in review buy nothing', r.status, 402);
   eq('nothing is owned', owned(env, me).length, 0);
 }
@@ -97,11 +132,11 @@ section('the shop: needs a session, and it is the session\'s wallet');
   const env = freshEnv();
   const me = wallet(5), victim = wallet(6);
   give(env, victim, 9000);
-  eq('no session: 401', (await buy(env, null, { item_id: 'rf_carbon', wallet: victim })).status, 401);
-  eq('a made-up token: 401', (await buy(env, 'nope', { item_id: 'rf_carbon' })).status, 401);
+  eq('no session: 401', (await buy(env, null, { item_id: 'ranger_rifle_rare', wallet: victim })).status, 401);
+  eq('a made-up token: 401', (await buy(env, 'nope', { item_id: 'ranger_rifle_rare' })).status, 401);
   const token = signIn(env, me);
   give(env, me, 0);
-  await buy(env, token, { item_id: 'rf_carbon', wallet: victim });
+  await buy(env, token, { item_id: 'ranger_rifle_rare', wallet: victim });
   eq('naming another wallet spends nothing of theirs', balance(env, victim), 9000);
   const list = await call(env, 'GET', '/api/game/shop/owned', { token });
   eq('owned lists only this wallet', JSON.stringify(list.body.items), '[]');
