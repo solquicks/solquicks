@@ -552,6 +552,45 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq('and nobody can be asked to pay until SP3ND says it is ready', asked.status, 404);
   }
 
+  section('only the buyer\'s own payment, for this order, once');
+  {
+    const env = withSp3nd();
+    const { buyerToken, buyerWallet, item } = await listed(env);
+    const quote = async (id) => {
+      await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id } });
+      const [claim, t] = linkIn(env._sent[env._sent.length - 1]);
+      await call(env, 'POST', '/api/wishlist/address', {
+        body: { claim, token: t, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+      });
+      await call(env, 'POST', '/api/wishlist/pay', { token: buyerToken, body: { claim } });
+      return claim;
+    };
+    const paid = (claim, signature) => call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim, signature } });
+    const good = { from: buyerWallet, usdc: 42500000, to: SP3ND_WALLET, memo: 'sp3nd:ord_1' };
+
+    const early = pay(good);
+    advance(10 * MIN);
+    const claim = await quote(item);
+    const statusOf = (id) => env._db.prepare('SELECT status FROM wishlist_claims WHERE id = ?').get(id).status;
+
+    eq('a payment older than the order is refused', (await paid(claim, early)).status, 409);
+    eq("a stranger's payment is refused", (await paid(claim, pay({ ...good, from: wallet(99) }))).status, 409);
+    eq("another order's memo is refused", (await paid(claim, pay({ ...good, memo: 'sp3nd:ord_2' }))).status, 409);
+    eq('a payment with no memo is refused', (await paid(claim, pay({ ...good, memo: null }))).status, 409);
+    eq('and the order is still waiting', statusOf(claim), 'quoted');
+
+    const sig = pay(good);
+    const both = await Promise.all([paid(claim, sig), paid(claim, sig)]);
+    eq('sent twice at once, both are told it is paid', both.map((r) => r.body.status).join(), 'paid,paid');
+    eq('and it is recorded once', env._db.prepare('SELECT COUNT(*) AS n FROM payments WHERE signature = ?').get(sig).n, 1);
+
+    const again = await joinByEmail(env, 'second-owner@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', { token: again, body: Object.assign({ url: AMZN2, title: 'Two' }, HERE) });
+    const next = await quote(added.body.id);
+    eq('the same payment cannot settle a second order', (await paid(next, sig)).status, 409);
+    eq('which stays unpaid', statusOf(next), 'quoted');
+  }
+
   section('paying for it');
   {
     const env = withSp3nd();
@@ -573,12 +612,12 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq('paid to the treasury', owed.body.fee.to, TREASURY);
     eq('in USDC base units', owed.body.fee.amount, '420000');
 
-    const short = pay({ from: buyerWallet, usdc: 1000000, to: SP3ND_WALLET });
+    const short = pay({ from: buyerWallet, usdc: 1000000, to: SP3ND_WALLET, memo: 'sp3nd:ord_1' });
     const tooLittle = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: short } });
     eq('a payment that is short is not a payment', tooLittle.status, 409);
     eq('and the shop is told nothing', env._sp3nd.filter((c) => c.fn === 'getPartnerOrder').length, 0);
 
-    const sig = pay({ from: buyerWallet, usdc: 42500000, to: SP3ND_WALLET });
+    const sig = pay({ from: buyerWallet, usdc: 42500000, to: SP3ND_WALLET, memo: 'sp3nd:ord_1' });
     const done = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: sig } });
     eq('the full amount settles it', done.body.status, 'paid');
     eq('and the buyer gets the order number', done.body.order, 'SP-1001');
