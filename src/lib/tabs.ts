@@ -35,7 +35,10 @@ export interface TabDef {
 }
 
 export const TABS: TabDef[] = [
-  { tab: 'links', name: 'Contact', note: 'Links, socials, and how to reach me', icon: '⌂' },
+  // The Contact half of Book The Fox, and still the page the bare address opens.
+  // Hidden because the bar lists the pair once, under `book`. A creator's site
+  // has no such pair, so it lists Contact in its menu (see SiteApp).
+  { tab: 'links', name: 'Contact', note: 'Links, socials, and how to reach me', icon: '⌂', hidden: true },
   { tab: 'swap', name: 'Token Swap', quick: true, quickLabel: { pre: 'Token ', short: 'Swap' } },
   { tab: 'store', name: 'Merch', quick: true, quickLabel: { short: 'Merch' } },
   { tab: 'book', name: 'Book The Fox', quick: true, quickLabel: { short: 'Book', long: ' The Fox' } },
@@ -125,9 +128,11 @@ export function tabName(tab: string): string {
  */
 const TAB_HASHES: Partial<Record<TabId, string>> = { defi: 'savings' };
 export const hashFor = (tab: string): string => TAB_HASHES[tab as TabId] || tab;
+/** The names on the two halves of Book The Fox, for links people type or share. */
+const HASH_ALIASES: Record<string, TabId> = { contact: 'links', services: 'book' };
 export function tabForHash(name: string): string {
   for (const tab in TAB_HASHES) if (TAB_HASHES[tab as TabId] === name) return tab;
-  return name;
+  return Object.hasOwn(HASH_ALIASES, name) ? HASH_ALIASES[name] : name;
 }
 
 /** Contact first, the rest of the menu alphabetical (a rule, so it is sorted, not typed). */

@@ -64,8 +64,8 @@ try {
     await b.page.waitForTimeout(500);
     let n = 0;
     await b.page.route('**/referrals.json', (r) => { n++; return r.continue(); });
-    await b.page.click('#nav-trigger');
-    await b.page.click('.nav-item[data-tab="links"]');
+    await b.page.evaluate(() => { location.hash = '#links'; }); // Contact is a half of Book The Fox now, not a menu row
+    await b.page.waitForSelector('#panel-links.active');
     await b.page.click('#nav-trigger');
     await b.page.click('.nav-item[data-tab="referrals"]');
     await b.page.waitForTimeout(400);

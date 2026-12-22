@@ -35,7 +35,7 @@ const read = async (page, tag) => {
     // No spaces: a card on a closed tab has no layout, so innerText falls back to the raw text.
     card: await page.$eval('#pts-card', (e) => (e.hidden ? 'hidden' : e.innerText.replace(/\s+/g, ''))),
     tab: await page.$eval('.panel.active', (e) => e.id),
-    book: await page.$eval('#panel-book', (e) => (e.classList.contains('active') ? e.innerText.replace(/held \d+:\d\d/, 'held ·').replace(/\s+/g, ' ').trim() : '')),
+    book: await page.$eval('#panel-book', (e) => (e.classList.contains('active') ? e.innerText.replace(/^Services\s+Contact\s+/, '').replace(/held \d+:\d\d/, 'held ·').replace(/\s+/g, ' ').trim() : '')),
     modal: !!(await page.$('#wm-backdrop')),
   });
 };
