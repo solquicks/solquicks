@@ -43,7 +43,10 @@ try {
     await b.page.waitForSelector('.wm-option');
     seen[who].offered = await b.page.$$eval('.wm-option', (els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim()));
     await b.page.click('.wm-option:has-text("Test Wallet")');
-    await b.page.waitForFunction(() => !/Connect/.test(document.querySelector('#wallet-chip-label')?.textContent || 'Connect'));
+    await b.page.waitForFunction(() => {
+      const t = (document.querySelector('#wallet-chip-label')?.textContent || '').trim();
+      return !!t && t !== 'Log in' && t !== 'Account' && t !== 'Connect';
+    });
     seen[who].remembered = !!(await b.page.evaluate(() => localStorage.getItem('wallet_last')));
     // The wallet locks: it reports no accounts.
     await b.page.evaluate(() => {
@@ -75,8 +78,10 @@ try {
   ok('new page: no anonymous "Solana Wallet" row', !seen.new.offered.some((n) => /^Solana Wallet/i.test(n) || !n), seen.new.offered.join(','));
   eq('new page offers the same wallets as the old', JSON.stringify(seen.new.offered), JSON.stringify(seen.old.offered));
   eq('new page remembers a connected wallet', seen.new.remembered, true);
-  eq('a wallet going quiet ends the connection (same as old)', seen.new.chipAfterQuiet, seen.old.chipAfterQuiet);
+  // The two pages word it differently now: the old one has no member profile,
+  // so it can only ever be asking for a wallet. Both mean "signed out".
   ok('…the old page shows Connect again (the reference)', /Connect/.test(seen.old.chipAfterQuiet), seen.old.chipAfterQuiet);
+  eq('a wallet going quiet ends the connection', seen.new.chipAfterQuiet, 'Log in');
   eq('but is still remembered, so a reload picks it up', seen.new.stillRemembered, true);
   eq('old page agrees', seen.old.stillRemembered, true);
   eq('the desktop test browser has a real keyboard', seen.new.desktop, 'keyboard');

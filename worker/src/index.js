@@ -326,6 +326,20 @@ async function heldNft(env, wallet, mint) {
   };
 }
 
+/// Who may post to a site's announcements. A creator's storefront belongs to
+/// the wallet it pays into; the main site belongs to the treasury wallet, or
+/// to whoever holds the admin token. Keyed on the wallet rather than the admin
+/// token so the owner can post from the site itself, without a secret ever
+/// being handed to a browser.
+async function ownsAnnouncements(request, env, site) {
+  if (tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) return true;
+  const wallet = await getSession(request, env);
+  if (!wallet) return false;
+  if (!site) return !!env.TREASURY_WALLET && wallet === env.TREASURY_WALLET;
+  const owner = await treasuryFor(env, site).catch(function () { return null; });
+  return !!owner && owner === wallet;
+}
+
 function publicProfile(row) {
   if (!row) return null;
   return {
@@ -925,6 +939,8 @@ const RATE_RULES = [
   { match: ['/api/launch/invite'], name: 'launchinvite', by: 'ip', limit: 8, windowMs: 60000 },
   { match: ['/api/launch/create'], name: 'launchcreate', by: 'ip', limit: 5, windowMs: 3600000 },
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
+  // Public: anyone can read a site's announcements without signing in.
+  { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
   // transaction is a deliberate act and far rarer.
   { match: ['/api/reflect/apy', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
@@ -1146,7 +1162,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'swap-splits-with-the-creator-2026-12-21';
+const BUILD = 'inbox-nav-and-login-2026-12-21';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -5556,7 +5572,11 @@ export default {
           path === '/api/collectible' || path === '/api/collectible/claim' ||
           path === '/api/nonce' || path === '/api/session' ||
           path === '/api/banner/event' || path === '/api/banner/stats' ||
-          path === '/api/game/leaderboard' || path === '/api/game/ranked/leaderboard') {
+          path === '/api/game/leaderboard' || path === '/api/game/ranked/leaderboard' ||
+          // Announcements are public, so the read is open to anyone. The rule
+          // is keyed on the exact path, which is why it is named here rather
+          // than only declared above.
+          path === '/api/announcements') {
         if (await rateLimited(request, env, path, null)) return tooMany(request, env);
       }
 
@@ -6528,6 +6548,119 @@ export default {
       // A picture is set here rather than through /api/profile, because the
       // two sources need different checks: a photo is validated as bytes, an
       // NFT is validated against the chain.
+      // ── the owner's line to their community ──────────────────────────
+      //
+      // News, deals and promos, posted by whoever owns a site and read by its
+      // members in their profile. A creator's post is scoped to their slug, so
+      // it can only ever appear on their own storefront.
+
+      if (path === '/api/announcements' && request.method === 'GET') {
+        const site = siteOf(url, null) || '';
+        const rows = await env.DB.prepare(
+          'SELECT id, kind, title, body, created_at FROM announcements ' +
+          // `id` breaks the tie: two posts written in the same millisecond
+          // would otherwise come back in whatever order the table felt like.
+          'WHERE site = ? ORDER BY created_at DESC, id DESC LIMIT 50'
+        ).bind(site).all();
+        const items = (rows && rows.results) || [];
+
+        // The unread count needs to know who is asking, but the list itself
+        // does not: announcements are public, and a signed-out visitor seeing
+        // them is the point.
+        const profile = await getProfile(request, env, site).catch(function () { return null; });
+        const seen = (profile && profile.announcements_seen_at) || 0;
+        return json(request, env, {
+          announcements: items.map(function (a) {
+            return {
+              id: a.id, kind: a.kind, title: a.title, body: a.body,
+              at: a.created_at, unread: profile ? a.created_at > seen : false
+            };
+          }),
+          unread: profile ? items.filter(function (a) { return a.created_at > seen; }).length : 0,
+          signedIn: !!profile,
+          // Whether to show the compose box. The server decides, and checks
+          // again on the way in: this only governs what is drawn.
+          owner: await ownsAnnouncements(request, env, site)
+        });
+      }
+
+      if (path === '/api/announcements/seen' && request.method === 'POST') {
+        const profile = await getProfile(request, env, siteOf(url, null));
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        await env.DB.prepare('UPDATE profiles SET announcements_seen_at = ? WHERE id = ?')
+          .bind(Date.now(), profile.id).run();
+        return json(request, env, { ok: true, unread: 0 });
+      }
+
+      if (path === '/api/announcements' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body) || '';
+
+        // Who may post. The main site's own announcements need the admin
+        // token; a creator's need the wallet that site pays into, which is
+        // the only wallet that can prove it owns the storefront.
+        if (!(await ownsAnnouncements(request, env, site))) {
+          return json(request, env, { error: 'Only the owner of this site can post here.' }, 403);
+        }
+
+        const title = String(body.title || '').trim().slice(0, 120);
+        const text = String(body.body || '').trim().slice(0, 2000);
+        const kind = ['news', 'deal', 'promo'].indexOf(String(body.kind)) >= 0 ? String(body.kind) : 'news';
+        if (!title) return json(request, env, { error: 'Give it a headline.' }, 400);
+        if (!text) return json(request, env, { error: 'Say something in it.' }, 400);
+
+        const id = crypto.randomUUID();
+        const now = Date.now();
+        const wantsEmail = body.email === true;
+
+        // Mail only ever goes to members who ticked the box, and only to
+        // confirmed addresses. An unconfirmed one is somebody else's inbox
+        // until it is proven otherwise.
+        let sent = 0;
+        if (wantsEmail) {
+          const to = await env.DB.prepare(
+            'SELECT email FROM profiles WHERE newsletter = 1 AND email IS NOT NULL ' +
+            'AND email_ok = 1 LIMIT 500'
+          ).all().catch(function () { return null; });
+          for (const r of (to && to.results) || []) {
+            const res = await sendEmail(env, {
+              to: r.email,
+              subject: title,
+              text: text + '\n\n—\nYou are getting this because you asked for news from this site. ' +
+                'Turn it off on your profile.'
+            }).catch(function () { return { sent: false }; });
+            if (res && res.sent) sent++;
+          }
+        }
+
+        await env.DB.prepare(
+          'INSERT INTO announcements (id, site, kind, title, body, emailed, email_sent, created_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, site, kind, title, text, wantsEmail ? 1 : 0, sent, now).run();
+
+        return json(request, env, {
+          announcement: { id: id, kind: kind, title: title, body: text, at: now, unread: true },
+          // Reported rather than assumed: with no mail sender configured this
+          // is 0, and the owner should see that instead of believing it went.
+          emailed: sent
+        });
+      }
+
+      if (path.startsWith('/api/announcements/') && request.method === 'DELETE') {
+        const id = path.slice('/api/announcements/'.length);
+        const row = await env.DB.prepare('SELECT site FROM announcements WHERE id = ?').bind(id).first();
+        if (!row) return json(request, env, { error: 'No such announcement.' }, 404);
+
+        if (!(await ownsAnnouncements(request, env, row.site))) {
+          return json(request, env, { error: 'Only the owner of this site can take this down.' }, 403);
+        }
+
+        await env.DB.prepare('DELETE FROM announcements WHERE id = ?').bind(id).run();
+        // An email already sent cannot be recalled, and saying so is better
+        // than letting the owner think deleting it undid that.
+        return json(request, env, { ok: true, emailRecalled: false });
+      }
+
       if (path === '/api/profile/avatar' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const site = siteOf(url, body);

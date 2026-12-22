@@ -1413,6 +1413,32 @@
     .acct button:disabled { opacity: 0.5; cursor: default; }
     .acct-msg { margin-top: 10px; color: var(--ink-soft); }
 
+    /* The owner's announcements. Unread is tinted rather than badged per row:
+       the count on the tab already says how many there are. */
+    .acct-dot { display: inline-block; margin-left: 6px; padding: 1px 6px;
+      font-size: 0.72em; font-weight: 800; border-radius: 999px;
+      background: var(--crimson); color: #fff; }
+    .acct-tab.on .acct-dot { background: var(--orange); }
+    .acct-note { border: var(--line); border-radius: 14px; padding: 11px 13px;
+      background: var(--cream); margin-top: 10px; }
+    .acct-note.unread { background: var(--pink-soft); }
+    .acct-note-from { font-size: 0.72em; font-weight: 800; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--ink-soft); }
+    .acct-note-title { font-weight: 800; font-size: 0.98em; margin: 2px 0 0; }
+    .acct-note-body { color: var(--ink-soft); margin: 2px 0 0; white-space: pre-wrap; }
+
+    /* The owner's compose box. Only drawn for whoever owns the site. */
+    .acct-compose { border: var(--line); border-radius: 14px; padding: 12px 13px;
+      background: var(--orange-soft); margin-bottom: 12px; }
+    .acct-compose select { font: inherit; font-weight: 700; padding: 8px 10px;
+      border: var(--line); border-radius: 12px; background: var(--card); color: var(--ink); }
+    .acct-inline { display: flex; gap: 8px; align-items: center; font-size: 0.86em; font-weight: 700; }
+    .acct-inline input { width: 18px !important; height: 18px; margin: 0; padding: 0 !important;
+      accent-color: var(--orange); }
+    .acct-note-down { font-size: 0.78em !important; padding: 4px 10px !important; margin-top: 8px !important; }
+
+
+
     /* The profile hub. The identity banner stays put whichever tab is open,
        because it is the answer to "whose page is this". */
     .acct-hero { display: flex; gap: 16px; align-items: flex-start;
