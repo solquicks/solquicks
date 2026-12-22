@@ -46,13 +46,18 @@ export const TABS: TabDef[] = [
   // once, under `portfolio`; #cleanup still opens it, on the cleanup side.
   { tab: 'cleanup', name: 'Wallet Manager', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup', hidden: true },
   // Moved into the Profile, which is where a member's own things now live.
-  // Hidden from the nav rather than removed, so #leaderboard, #portfolio
-  // and #wishlist still open what they always did.
+  // Hidden from the nav rather than removed, so #leaderboard still opens what
+  // it always did.
+  //
+  // Wallet Manager is NOT one of them. It earns its own money — a share of
+  // the rent reclaimed from dead accounts — so burying it behind a profile
+  // tab cost it the visitors who had never heard of it. It is a feature the
+  // site sells, not a member's own page, and it belongs in the menu.
   { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆', hidden: true },
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
   { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
-  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔', hidden: true },
+  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔' },
   // Runs by itself inside the swap now, against the token you are about to
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
@@ -97,7 +102,11 @@ export const TABS: TabDef[] = [
   },
   { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
   {
-    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto', hidden: true,
+    // In the menu AND in the Profile, which is the right shape for it: the
+    // Profile copy is where a member edits their own listings, and the menu
+    // row is how someone just browsing finds the wishlist to buy from. It is
+    // a shopfront as much as a member's page, so it needs both doors.
+    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto',
     soon: {
       lead: 'Wishlist',
       what: 'My Amazon wishlist, so anything on it can be sent straight from a ' +

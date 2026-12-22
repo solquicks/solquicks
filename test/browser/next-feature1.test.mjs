@@ -81,6 +81,13 @@ try {
     ok('every link has its icon', (await page.locator('#panel-links .link-icon svg path').count()) === 7);
     ok('my Telegram and Email are shown', await page.locator('#site-contact').isVisible());
     eq('Contact is not a menu row any more', await page.locator('.nav-item[data-tab="links"]').count(), 0);
+    // Wallet Manager is back out of the Profile: it takes a cut of the rent it
+    // reclaims, so it has to be findable by someone who has never signed in.
+    eq('Wallet Manager is a menu row again', await page.locator('.nav-item[data-tab="portfolio"]').count(), 1);
+    eq('named in full', (await page.textContent('.nav-item[data-tab="portfolio"] .nav-item-name')).trim(), 'Wallet Manager');
+    // The Wishlist is in BOTH: the menu row is how a browser finds something
+    // to buy, the Profile copy is where a member edits their own listings.
+    eq('the Wishlist is a menu row too', await page.locator('.nav-item[data-tab="wishlist"]').count(), 1);
     const sides = () => page.$$eval('.panel.active .bk-switch button', (b) => b.map((x) => x.textContent.trim() + (x.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '));
     eq('it is a half of Book The Fox', await sides(), 'Services | Contact*');
     await page.click('.panel.active .bk-switch button:has-text("Services")');

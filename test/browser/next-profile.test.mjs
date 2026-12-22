@@ -80,7 +80,14 @@ try {
 
   // ── the tabs, and the owner's inbox ──
   eq('the moved tabs are here', await b.page.isVisible('#acct-tab-points'), true);
-  eq('and the wallet manager with them', await b.page.isVisible('#acct-tab-wallet'), true);
+  // Wallet Manager went back to the menu: it earns a share of the rent it
+  // reclaims, and a profile tab is no place to sell something from. The
+  // profile points at where it went instead of pretending it never moved.
+  eq('the wallet manager is no longer a tab here', await b.page.isVisible('#acct-tab-wallet'), false);
+  eq('but the profile says where it went', await b.page.isVisible('#acct-to-portfolio'), true);
+  // The Wishlist stays here as well as in the menu: a member edits their own
+  // listings from the Profile, while the menu row is for someone browsing.
+  eq('the wishlist is still a tab here', await b.page.isVisible('#acct-tab-wishlist'), true);
 
   // The badge is right before the tab has ever been opened, because the list
   // is fetched with the profile rather than when the tab is clicked.
