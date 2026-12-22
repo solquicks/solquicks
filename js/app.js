@@ -5179,7 +5179,7 @@ async function doSwap() {
     step('Check your wallet…');
     let sig;
     try {
-      const extras = await swapFeeInstructions(d.feeTransfer);
+      const extras = await swapFeeInstructions(d.feeTransfer, d.creatorTransfer);
       sig = swapProtect
         ? await sendProtectedSwap(d.swapTransaction, d.lastValidBlockHeight, extras, step)
         : await sendVersionedTx(await swapWithFee(d.swapTransaction, extras), d.lastValidBlockHeight, step);
@@ -5246,11 +5246,21 @@ async function doSwap() {
 /// room left for network fees and new token accounts. If not, the swap still
 /// goes through, without the fee.
 const SWAP_SOL_RESERVE_LAMPORTS = 5000000;
-async function swapFeeInstructions(feeTransfer) {
-  if (!feeTransfer || !(feeTransfer.lamports > 0) || !feeTransfer.to) return [];
+// On a creator's storefront the fee arrives as two transfers — the
+// storefront's three quarters and our quarter. Weighed against the balance
+// together and included together: paying one and dropping the other would
+// either rob the creator or waive our own cut.
+async function swapFeeInstructions(feeTransfer, creatorTransfer) {
+  const wanted = [feeTransfer, creatorTransfer].filter(function (t) {
+    return t && t.lamports > 0 && t.to;
+  });
+  if (!wanted.length) return [];
+  const total = wanted.reduce(function (n, t) { return n + Number(t.lamports); }, 0);
   const sol = await tokenBalance(Wallet.pubkey, SOL_MINT).catch(function () { return null; });
-  if (sol === null || sol * 1e9 < feeTransfer.lamports + SWAP_SOL_RESERVE_LAMPORTS) return [];
-  return [systemTransferIx(Wallet.pubkey, feeTransfer.to, feeTransfer.lamports)];
+  if (sol === null || sol * 1e9 < total + SWAP_SOL_RESERVE_LAMPORTS) return [];
+  return wanted.map(function (t) {
+    return systemTransferIx(Wallet.pubkey, t.to, Number(t.lamports));
+  });
 }
 
 /// Silent failures cannot be fixed. Cancellations are not failures, so they

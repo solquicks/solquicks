@@ -36,7 +36,10 @@ try {
   ok('old page logs out on the server (the reference)', seen.old.logout === 'POST Bearer …', seen.old.logout);
   eq('new page: Log out POSTs /api/logout with the session token', seen.new.logout, seen.old.logout);
   eq('new page: no session left in this browser', seen.new.tokenLeft, seen.old.tokenLeft);
-  eq('new page: chip reads Connect again', seen.new.chip, seen.old.chip);
+  // Not compared against the old page any more: that one still says Connect,
+  // because it has no member profile and no way to join with an email.
+  ok('old page: chip reads Connect again (the reference)', /Connect/.test(seen.old.chip), seen.old.chip);
+  eq('new page: chip is back to its signed-out label', seen.new.chip, 'Log in');
 } finally {
   await env.stop();
 }

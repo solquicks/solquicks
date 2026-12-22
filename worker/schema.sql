@@ -231,6 +231,9 @@ CREATE TABLE IF NOT EXISTS sites (
   -- what they typed rather than stored as typed, so the page never has to
   -- decide what a handle means.
   socials TEXT NOT NULL DEFAULT '[]',
+  -- Their colours, heading typeface and pixel-art flag as JSON (cleanBrand).
+  -- Null is the house look.
+  brand TEXT,
   domain TEXT,
   invite_code TEXT NOT NULL,
   usdc_pct INTEGER NOT NULL,
@@ -399,6 +402,9 @@ CREATE TABLE IF NOT EXISTS profiles (
   -- be sent to a 0.
   newsletter    INTEGER NOT NULL DEFAULT 0,
   newsletter_at INTEGER,
+  -- "Everything before this is read": one write when they open the tab,
+  -- instead of a row per message.
+  announcements_seen_at INTEGER,
   site_slug   TEXT,
   created_at  INTEGER NOT NULL,
   updated_at  INTEGER NOT NULL
@@ -411,6 +417,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS profiles_handle ON profiles(handle) WHERE hand
 -- Rewarding a Moon Ranger used as a profile picture: 10 points a day on top of
 -- the 100 a staked Ranger already earns. One row per profile per day, so a job
 -- that runs twice cannot pay twice.
+-- The owner's line to their community: news, deals and promos, read by
+-- members in their profile.
+CREATE TABLE IF NOT EXISTS announcements (
+  id         TEXT PRIMARY KEY,
+  -- '' is the main site, so one index serves both and a creator's post can
+  -- never leak onto another's page.
+  site       TEXT NOT NULL DEFAULT '',
+  kind       TEXT NOT NULL DEFAULT 'news',
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  emailed    INTEGER NOT NULL DEFAULT 0,
+  email_sent INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_announcements_site ON announcements(site, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS avatar_bonus_days (
   profile_id TEXT NOT NULL,
   day        TEXT NOT NULL,

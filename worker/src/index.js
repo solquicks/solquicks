@@ -326,6 +326,20 @@ async function heldNft(env, wallet, mint) {
   };
 }
 
+/// Who may post to a site's announcements. A creator's storefront belongs to
+/// the wallet it pays into; the main site belongs to the treasury wallet, or
+/// to whoever holds the admin token. Keyed on the wallet rather than the admin
+/// token so the owner can post from the site itself, without a secret ever
+/// being handed to a browser.
+async function ownsAnnouncements(request, env, site) {
+  if (tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) return true;
+  const wallet = await getSession(request, env);
+  if (!wallet) return false;
+  if (!site) return !!env.TREASURY_WALLET && wallet === env.TREASURY_WALLET;
+  const owner = await treasuryFor(env, site).catch(function () { return null; });
+  return !!owner && owner === wallet;
+}
+
 function publicProfile(row) {
   if (!row) return null;
   return {
@@ -925,6 +939,8 @@ const RATE_RULES = [
   { match: ['/api/launch/invite'], name: 'launchinvite', by: 'ip', limit: 8, windowMs: 60000 },
   { match: ['/api/launch/create'], name: 'launchcreate', by: 'ip', limit: 5, windowMs: 3600000 },
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
+  // Public: anyone can read a site's announcements without signing in.
+  { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
   // transaction is a deliberate act and far rarer.
   { match: ['/api/reflect/apy', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
@@ -1146,7 +1162,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'creator-brand-kits-2026-12-21';
+const BUILD = 'creator-branding-2026-12-22';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2679,7 +2695,7 @@ const LAUNCH_SOCIALS = [
 ];
 
 const LAUNCH_FEATURES = [
-  { id: 'swap',      name: 'Token Swap', earns: true, live: false, blurb: 'Every Solana token, routed by Jupiter. You take a fee on every swap.' },
+  { id: 'swap',      name: 'Token Swap', earns: true, live: true,  blurb: 'Every Solana token, routed by Jupiter. You keep three quarters of the fee on every swap, paid to your wallet as the swap lands.' },
   { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Sell merch or anything physical, paid in crypto.' },
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
   { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
@@ -2713,30 +2729,29 @@ function avatarProblem(avatar) {
   return 'that is not a picture';
 }
 
-// ── a creator's brand, as the colours the stylesheet already reads ────────
+// ── a creator's brand ─────────────────────────────────────────────────────
 //
-// The whole site is written against CSS variables, so a site's own palette is
-// an override of six of them and nothing else has to change. The roles are the
-// ones a brand kit names: a background, a surface, a dark used for text and
-// borders, a softer version of it, and one bold accent for anything you click.
+// Four colours, one heading typeface, and whether their picture is pixel art.
+// The site is written against CSS variables, so the page turns these into the
+// dozen it needs (src/lib/brand.ts). Only the four are stored: a creator
+// should not have to pick nine shades, and a derived one cannot be wrong.
 //
-// A font is picked from a list rather than typed. A creator naming any
-// typeface would have us serving something we have no licence to serve.
+// A typeface is an id from this list, never a name that was typed: these are
+// all on Google Fonts, which we may serve.
 const BRAND_FONTS = [
-  { id: 'baloo', name: 'Baloo 2', stack: "'Baloo 2', system-ui, sans-serif" },
-  { id: 'nunito', name: 'Nunito', stack: "'Nunito', system-ui, sans-serif" },
-  { id: 'inter', name: 'Inter', stack: "'Inter', system-ui, sans-serif" },
-  { id: 'space', name: 'Space Grotesk', stack: "'Space Grotesk', system-ui, sans-serif" },
-  { id: 'dm', name: 'DM Sans', stack: "'DM Sans', system-ui, sans-serif" },
-  { id: 'fraunces', name: 'Fraunces', stack: "'Fraunces', Georgia, serif" },
-  { id: 'jet', name: 'JetBrains Mono', stack: "'JetBrains Mono', ui-monospace, monospace" }
+  { id: 'baloo', name: 'Baloo 2' },
+  { id: 'nunito', name: 'Nunito' },
+  { id: 'inter', name: 'Inter' },
+  { id: 'space', name: 'Space Grotesk' },
+  { id: 'dm', name: 'DM Sans' },
+  { id: 'fraunces', name: 'Fraunces' },
+  { id: 'jet', name: 'JetBrains Mono' }
 ];
-
-const BRAND_ROLES = ['bg', 'bgDeep', 'card', 'ink', 'inkSoft', 'accent'];
+const BRAND_ROLES = ['bg', 'card', 'ink', 'accent'];
+const BRAND_FIELDS = BRAND_ROLES.concat(['font', 'pixel']);
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
-/// Relative luminance, as WCAG defines it. Used only to keep a creator from
-/// choosing two colours that make their own text unreadable.
+/// Relative luminance, as WCAG defines it.
 function luminance(hex) {
   const n = parseInt(hex.slice(1), 16);
   const parts = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(function (v) {
@@ -2751,53 +2766,47 @@ function contrast(a, b) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-/// A palette sampled from a logo can easily be two mid-greys, which would
-/// leave a creator with a site they cannot read. These are the pairs that
-/// actually carry words, checked at the ordinary WCAG AA ratio; the accent is
-/// held to the large-text ratio because it only ever sits under a button
-/// label. Returns a sentence naming the pair, or null.
+/// What is wrong with a brand, as a sentence, or null. Text is held to 7:1
+/// rather than the usual 4.5:1 because the softer text on the page is mixed
+/// from it, and the mix has to be readable too.
 function brandProblem(brand) {
-  if (!brand || typeof brand !== 'object') return 'that is not a palette';
+  if (!brand || typeof brand !== 'object' || Array.isArray(brand)) return 'that is not a set of colours';
+  for (const key of Object.keys(brand)) {
+    if (BRAND_FIELDS.indexOf(key) < 0) return 'there is a setting in there we do not know';
+  }
   for (const role of BRAND_ROLES) {
-    if (!HEX_RE.test(String(brand[role] || ''))) {
-      return 'every colour needs to be a hex code like #2E2440 (' + role + ')';
+    // Strings only: a one-item array passes a regex test once it is turned into text.
+    if (typeof brand[role] !== 'string' || !HEX_RE.test(brand[role])) {
+      return 'every colour needs to be a code like #2E2440 (' + role + ')';
     }
   }
-  if (brand.font && !BRAND_FONTS.some(function (f) { return f.id === brand.font; })) {
+  if (brand.font !== undefined && !BRAND_FONTS.some(function (f) { return f.id === brand.font; })) {
     return 'pick one of the typefaces on the list';
   }
-  const pairs = [
-    ['ink', 'bg', 4.5, 'your text on the page background'],
-    ['ink', 'card', 4.5, 'your text on a card'],
-    ['inkSoft', 'card', 4.5, 'your softer text on a card']
-  ];
-  for (const [a, b, want, what] of pairs) {
-    const got = contrast(brand[a], brand[b]);
-    if (got < want) {
-      return what + ' would be too faint to read (' + got.toFixed(1) + ':1, needs ' + want + ':1)';
-    }
-  }
-  // A button's label is white or the dark, whichever the accent can carry, so
-  // the accent only fails when neither works.
-  const onAccent = Math.max(contrast('#ffffff', brand.accent), contrast(brand.ink, brand.accent));
-  if (onAccent < 3) {
-    return 'nothing readable fits on your accent colour (' + onAccent.toFixed(1) + ':1, needs 3:1)';
+  if (brand.pixel !== undefined && typeof brand.pixel !== 'boolean') return 'pixel art is a yes or a no';
+  for (const [on, what] of [['bg', 'the page background'], ['card', 'a card']]) {
+    if (contrast(brand.ink, brand[on]) < 7) return 'your text would be too faint to read on ' + what;
   }
   return null;
 }
 
-/// What gets stored. Built field by field rather than kept as sent, so a
-/// creator cannot smuggle anything extra into the row that the page will
-/// later put into a stylesheet.
+/// What gets stored, and what is sent out again. Built field by field, so
+/// nothing extra can ride along into the page. Null for anything not right.
 function cleanBrand(raw) {
-  if (!raw || typeof raw !== 'object') return null;
+  if (brandProblem(raw)) return null;
   const out = {};
-  for (const role of BRAND_ROLES) out[role] = String(raw[role]).toLowerCase();
-  out.font = BRAND_FONTS.some(function (f) { return f.id === raw.font; }) ? raw.font : 'baloo';
-  // Pixel art has to be scaled with hard edges or it turns to mush, and only
-  // the creator knows which theirs is.
-  out.pixel = !!raw.pixel;
+  for (const role of BRAND_ROLES) out[role] = raw[role].toLowerCase();
+  out.font = raw.font || 'baloo';
+  out.pixel = raw.pixel === true;
   return out;
+}
+
+/// The stored brand, checked again on the way out: a row written before a
+/// typeface left the list, or edited by hand, gives the house colours rather
+/// than a broken page.
+function storedBrand(text) {
+  if (!text) return null;
+  try { return cleanBrand(JSON.parse(text)); } catch (e) { return null; }
 }
 
 /// The links a creator typed, turned into what the page will show. Anything
@@ -3583,6 +3592,50 @@ async function treasuryFor(env, siteSlug) {
   const row = await env.DB.prepare("SELECT wallet FROM sites WHERE slug = ? AND status = 'live'")
     .bind(siteSlug).first();
   return row ? row.wallet : null;
+}
+
+/// A swap on a creator's storefront earns both of us.
+///
+/// Jupiter takes exactly one fee account per swap, and it must be a token
+/// account of a Jupiter referral account for that one mint, so Jupiter itself
+/// can never split a fee between two parties. Paying the creator in the
+/// swapped token is worse: it would mean creating a token account for every
+/// creator against every token anybody ever swaps, at about a third of a
+/// dollar of rent each, for ever.
+///
+/// So on a creator's storefront the fee does not go through Jupiter at all.
+/// It is charged in SOL instead — the same path this worker already takes for
+/// any pair Jupiter has no fee account for — and appended to the swapper's own
+/// transaction as two plain transfers: three quarters to the wallet the
+/// storefront is already paid at, one quarter to us. One signature, both paid
+/// the moment the swap lands, and nothing of the creator's is ever held here.
+///
+/// The swapper pays the same rate as on solquicks.com itself. A Moon Ranger
+/// still pays half.
+const CREATOR_SWAP_SHARE_PCT = 75;
+
+/// Floor our side, so the rounding of an odd total falls to the creator rather
+/// than to us.
+function splitLamports(lamports) {
+  const total = Number(lamports) || 0;
+  if (total <= 0) return { ours: 0, creator: 0 };
+  const ours = Math.floor((total * (100 - CREATOR_SWAP_SHARE_PCT)) / 100);
+  return { ours: ours, creator: total - ours };
+}
+
+/// The wallet a storefront's share of a swap fee is paid to, or null when
+/// there is nobody to pay — solquicks.com itself, a slug with no row, a
+/// storefront that is not live, or one with no wallet on it.
+///
+/// Returning null is what keeps the fee whole: everywhere this is null the
+/// swap keeps its ordinary single fee, all of it ours. A half-answer here —
+/// a creator share with nobody to send it to — would take Jupiter's cut away
+/// and pay the difference to no one, which is a discount we never agreed to.
+async function swapCreatorWallet(env, siteSlug) {
+  if (!siteSlug) return null;
+  const wallet = await treasuryFor(env, siteSlug).catch(function () { return null; });
+  if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
+  return wallet;
 }
 
 async function inspectPayment(env, signature, treasury) {
@@ -5461,7 +5514,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58 };
+export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -5599,7 +5652,11 @@ export default {
           path === '/api/collectible' || path === '/api/collectible/claim' ||
           path === '/api/nonce' || path === '/api/session' ||
           path === '/api/banner/event' || path === '/api/banner/stats' ||
-          path === '/api/game/leaderboard' || path === '/api/game/ranked/leaderboard') {
+          path === '/api/game/leaderboard' || path === '/api/game/ranked/leaderboard' ||
+          // Announcements are public, so the read is open to anyone. The rule
+          // is keyed on the exact path, which is why it is named here rather
+          // than only declared above.
+          path === '/api/announcements') {
         if (await rateLimited(request, env, path, null)) return tooMany(request, env);
       }
 
@@ -6571,6 +6628,119 @@ export default {
       // A picture is set here rather than through /api/profile, because the
       // two sources need different checks: a photo is validated as bytes, an
       // NFT is validated against the chain.
+      // ── the owner's line to their community ──────────────────────────
+      //
+      // News, deals and promos, posted by whoever owns a site and read by its
+      // members in their profile. A creator's post is scoped to their slug, so
+      // it can only ever appear on their own storefront.
+
+      if (path === '/api/announcements' && request.method === 'GET') {
+        const site = siteOf(url, null) || '';
+        const rows = await env.DB.prepare(
+          'SELECT id, kind, title, body, created_at FROM announcements ' +
+          // `id` breaks the tie: two posts written in the same millisecond
+          // would otherwise come back in whatever order the table felt like.
+          'WHERE site = ? ORDER BY created_at DESC, id DESC LIMIT 50'
+        ).bind(site).all();
+        const items = (rows && rows.results) || [];
+
+        // The unread count needs to know who is asking, but the list itself
+        // does not: announcements are public, and a signed-out visitor seeing
+        // them is the point.
+        const profile = await getProfile(request, env, site).catch(function () { return null; });
+        const seen = (profile && profile.announcements_seen_at) || 0;
+        return json(request, env, {
+          announcements: items.map(function (a) {
+            return {
+              id: a.id, kind: a.kind, title: a.title, body: a.body,
+              at: a.created_at, unread: profile ? a.created_at > seen : false
+            };
+          }),
+          unread: profile ? items.filter(function (a) { return a.created_at > seen; }).length : 0,
+          signedIn: !!profile,
+          // Whether to show the compose box. The server decides, and checks
+          // again on the way in: this only governs what is drawn.
+          owner: await ownsAnnouncements(request, env, site)
+        });
+      }
+
+      if (path === '/api/announcements/seen' && request.method === 'POST') {
+        const profile = await getProfile(request, env, siteOf(url, null));
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        await env.DB.prepare('UPDATE profiles SET announcements_seen_at = ? WHERE id = ?')
+          .bind(Date.now(), profile.id).run();
+        return json(request, env, { ok: true, unread: 0 });
+      }
+
+      if (path === '/api/announcements' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body) || '';
+
+        // Who may post. The main site's own announcements need the admin
+        // token; a creator's need the wallet that site pays into, which is
+        // the only wallet that can prove it owns the storefront.
+        if (!(await ownsAnnouncements(request, env, site))) {
+          return json(request, env, { error: 'Only the owner of this site can post here.' }, 403);
+        }
+
+        const title = String(body.title || '').trim().slice(0, 120);
+        const text = String(body.body || '').trim().slice(0, 2000);
+        const kind = ['news', 'deal', 'promo'].indexOf(String(body.kind)) >= 0 ? String(body.kind) : 'news';
+        if (!title) return json(request, env, { error: 'Give it a headline.' }, 400);
+        if (!text) return json(request, env, { error: 'Say something in it.' }, 400);
+
+        const id = crypto.randomUUID();
+        const now = Date.now();
+        const wantsEmail = body.email === true;
+
+        // Mail only ever goes to members who ticked the box, and only to
+        // confirmed addresses. An unconfirmed one is somebody else's inbox
+        // until it is proven otherwise.
+        let sent = 0;
+        if (wantsEmail) {
+          const to = await env.DB.prepare(
+            'SELECT email FROM profiles WHERE newsletter = 1 AND email IS NOT NULL ' +
+            'AND email_ok = 1 LIMIT 500'
+          ).all().catch(function () { return null; });
+          for (const r of (to && to.results) || []) {
+            const res = await sendEmail(env, {
+              to: r.email,
+              subject: title,
+              text: text + '\n\n—\nYou are getting this because you asked for news from this site. ' +
+                'Turn it off on your profile.'
+            }).catch(function () { return { sent: false }; });
+            if (res && res.sent) sent++;
+          }
+        }
+
+        await env.DB.prepare(
+          'INSERT INTO announcements (id, site, kind, title, body, emailed, email_sent, created_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, site, kind, title, text, wantsEmail ? 1 : 0, sent, now).run();
+
+        return json(request, env, {
+          announcement: { id: id, kind: kind, title: title, body: text, at: now, unread: true },
+          // Reported rather than assumed: with no mail sender configured this
+          // is 0, and the owner should see that instead of believing it went.
+          emailed: sent
+        });
+      }
+
+      if (path.startsWith('/api/announcements/') && request.method === 'DELETE') {
+        const id = path.slice('/api/announcements/'.length);
+        const row = await env.DB.prepare('SELECT site FROM announcements WHERE id = ?').bind(id).first();
+        if (!row) return json(request, env, { error: 'No such announcement.' }, 404);
+
+        if (!(await ownsAnnouncements(request, env, row.site))) {
+          return json(request, env, { error: 'Only the owner of this site can take this down.' }, 403);
+        }
+
+        await env.DB.prepare('DELETE FROM announcements WHERE id = ?').bind(id).run();
+        // An email already sent cannot be recalled, and saying so is better
+        // than letting the owner think deleting it undid that.
+        return json(request, env, { ok: true, emailRecalled: false });
+      }
+
       if (path === '/api/profile/avatar' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const site = siteOf(url, body);
@@ -7390,14 +7560,6 @@ export default {
       // Everything here is public: a creator has no account until they have a
       // site, and the invite code is what stands in for one.
 
-      // The typefaces a site may use. Served rather than hardcoded in the
-      // setup page so the list cannot drift from what the worker accepts.
-      if (path === '/api/launch/fonts' && request.method === 'GET') {
-        return json(request, env, { fonts: BRAND_FONTS.map(function (f) {
-          return { id: f.id, name: f.name };
-        }) });
-      }
-
       if (path === '/api/launch/invite' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const code = String(body.code || '').trim().toUpperCase();
@@ -7485,7 +7647,7 @@ export default {
         if (badAvatar) return json(request, env, { error: badAvatar }, 400);
         const socials = cleanSocials(body.socials);
 
-        // A palette is optional: a site with none gets the house colours.
+        // A brand is optional: a site with none gets the house colours.
         let brand = null;
         if (body.brand) {
           const badBrand = brandProblem(body.brand);
@@ -7559,9 +7721,7 @@ export default {
             // Re-cleaned on the way out as well as in. A row written before a
             // platform was removed from the list should not still render one.
             socials: cleanSocials(JSON.parse(row.socials || '[]')),
-            // Re-cleaned on the way out, like the socials above: a row written
-            // before a typeface left the list should not still name one.
-            brand: row.brand ? cleanBrand(JSON.parse(row.brand)) : null
+            brand: storedBrand(row.brand)
           }
         });
       }
@@ -7709,6 +7869,7 @@ export default {
         return json(request, env, {
           features: LAUNCH_FEATURES,
           socials: LAUNCH_SOCIALS,
+          fonts: BRAND_FONTS,
           avatarMaxBytes: AVATAR_MAX_BYTES,
           tokensLive: LAUNCH_TOKENS_LIVE,
           tokenMaxPct: LAUNCH_TOKEN_MAX_PCT,
@@ -7762,7 +7923,14 @@ export default {
         // failed would overcharge the very people owed the discount. Take no
         // platform fee at all rather than the wrong one.
         const holder = holderOrUnknown === UNKNOWN ? null : holderOrUnknown;
-        const fee = holderOrUnknown === UNKNOWN ? null : feeAccount;
+        // On a creator's storefront the fee skips Jupiter and is charged in SOL
+        // instead, so it can be split between the creator and us inside the
+        // swapper's own transaction. Deliberately before `fee` is settled: a
+        // fee account here would send the whole cut to us in the output token,
+        // where it cannot be divided.
+        const creatorPayTo = await swapCreatorWallet(env, siteOf(url, null))
+          .catch(function () { return null; });
+        const fee = holderOrUnknown === UNKNOWN || creatorPayTo ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
           inputMint: inputMint, outputMint: outputMint,
@@ -7799,6 +7967,9 @@ export default {
           ? 0
           : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
         const charged = fee || feeLamports > 0;
+        // What the creator's storefront earns of that, shown so the page can
+        // say so rather than leaving it as an unexplained SOL charge.
+        const creatorCut = creatorPayTo && feeLamports ? splitLamports(feeLamports).creator : 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
         return json(request, env, {
@@ -7809,6 +7980,8 @@ export default {
           holder: !!holder,
           tier: holder,
           feeMint: fee ? fee.mint : feeLamports ? SOL_MINT : null,
+          creatorLamports: creatorCut,
+          creatorSharePct: creatorCut ? CREATOR_SWAP_SHARE_PCT : 0,
           slippageBps: slippageBps,
           autoSlippage: auto,
           routeOptions: route.options,
@@ -7829,9 +8002,12 @@ export default {
         // quote now succeeds (see above) and this returned a 500: a price on
         // screen and a failure on Swap.
         const UNKNOWN_TIER = Symbol('holder unknown');
-        const [feeAccount, tierOrUnknown] = await Promise.all([
+        const [feeAccount, tierOrUnknown, creatorPayTo] = await Promise.all([
           swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
-          perkTier(env, user).catch(function () { return UNKNOWN_TIER; })
+          perkTier(env, user).catch(function () { return UNKNOWN_TIER; }),
+          // Resolved here and not taken from the body: the client naming its
+          // own payout wallet would be the client choosing where our fee goes.
+          swapCreatorWallet(env, siteOf(url, body)).catch(function () { return null; })
         ]);
         const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
@@ -7840,7 +8016,9 @@ export default {
         // signs, so quoting as a holder's address and swapping from another
         // wallet does not carry the discount across.
         const entitled = tierUnknown ? 0 : swapFeeBpsFor(tierOrUnknown);
-        const fee = tierUnknown ? null : feeAccount;
+        // Same rule as the quote: a creator's storefront takes no Jupiter fee,
+        // because a cut in the output token cannot be divided.
+        const fee = tierUnknown || creatorPayTo ? null : feeAccount;
         const quoted = quote.platformFee ? Number(quote.platformFee.feeBps) : 0;
         if (tierUnknown) {
           // Our own lookup failed, so which rate is owed is unknown and must
@@ -7859,6 +8037,10 @@ export default {
           }
         }
         const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
+        // Three quarters to the storefront, our quarter to the treasury. With
+        // no creator the whole thing stays ours, exactly as before.
+        const cut = creatorPayTo ? splitLamports(feeLamports) : { ours: feeLamports, creator: 0 };
+        const ourLamports = cut.ours;
 
         const payload = {
           quoteResponse: quote,
@@ -7893,7 +8075,10 @@ export default {
           swapTransaction: out.swapTransaction,
           lastValidBlockHeight: out.lastValidBlockHeight,
           prioritizationFeeLamports: out.prioritizationFeeLamports,
-          feeTransfer: feeLamports ? { to: env.TREASURY_WALLET, lamports: feeLamports } : null,
+          feeTransfer: ourLamports ? { to: env.TREASURY_WALLET, lamports: ourLamports } : null,
+          // Appended to the same transaction as the swap, so the storefront is
+          // paid on the swapper's one signature and we never hold their share.
+          creatorTransfer: cut.creator ? { to: creatorPayTo, lamports: cut.creator } : null,
           rent: await rentCheck
         });
       }

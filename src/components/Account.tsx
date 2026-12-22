@@ -44,14 +44,37 @@ export interface AccountProps {
   onSwitch: (tab: string) => void;
 }
 
-type Pane = 'profile' | 'points' | 'wallet' | 'wishlist';
+type Pane = 'profile' | 'points' | 'wallet' | 'wishlist' | 'inbox';
 
 const PANES: { id: Pane; name: string }[] = [
   { id: 'profile', name: 'Profile' },
   { id: 'points', name: 'Fox Points' },
   { id: 'wallet', name: 'Wallet manager' },
   { id: 'wishlist', name: 'Wishlist' },
+  { id: 'inbox', name: 'Inbox' },
 ];
+
+interface Note {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  at: number;
+  unread: boolean;
+}
+
+const KIND_LABEL: Record<string, string> = { news: 'News', deal: 'Deal', promo: 'Promo' };
+
+/// "today", "2 days ago". Precise enough for an announcement, and it never
+/// shows a time somebody has to convert out of a timezone that is not theirs.
+function ago(at: number): string {
+  const days = Math.floor((Date.now() - at) / 86400000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 14) return days + ' days ago';
+  if (days < 60) return Math.floor(days / 7) + ' weeks ago';
+  return new Date(at).toLocaleDateString();
+}
 
 /**
  * A photo, shrunk to a 256px square in the browser before it is sent. The
@@ -89,6 +112,14 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
   const [pane, setPane] = useState<Pane>('profile');
   const [editing, setEditing] = useState(false);
 
+  // The owner's announcements, and how many this member has not seen.
+  const [notes, setNotes] = useState<Note[] | null>(null);
+  const [unread, setUnread] = useState(0);
+  // Only the owner of this site sees the compose box. The server decides, and
+  // checks again when the post arrives.
+  const [owner, setOwner] = useState(false);
+  const [post, setPost] = useState({ title: '', body: '', kind: 'news', email: false });
+
   // Choosing a picture.
   const [picking, setPicking] = useState(false);
   const [nfts, setNfts] = useState<Nft[] | null>(null);
@@ -125,10 +156,53 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
     }
   }, [dirty]);
 
+  const loadNotes = useCallback(async () => {
+    const r = await profileApi<{ announcements?: Note[]; unread?: number; owner?: boolean }>(
+      '/api/announcements' + siteParam('?'));
+    setNotes((r && r.announcements) || []);
+    setUnread((r && r.unread) || 0);
+    setOwner(!!(r && r.owner));
+  }, []);
+
+  async function publish() {
+    setBusy(true);
+    setMsg('');
+    const r = await profileApi<{ announcement?: Note; emailed?: number; error?: string }>(
+      '/api/announcements', { method: 'POST', body: withSite(post) });
+    setBusy(false);
+    if (r && r.announcement) {
+      setPost({ title: '', body: '', kind: 'news', email: false });
+      // The count is reported rather than assumed: with no mail sender set up
+      // this is 0, and saying "sent to 0" beats implying it went out.
+      setMsg(post.email ? 'Posted, and emailed to ' + (r.emailed || 0) + '.' : 'Posted.');
+      await loadNotes();
+    } else {
+      setMsg((r && r.error) || 'That could not be posted.');
+    }
+  }
+
+  async function takeDown(id: string) {
+    setBusy(true);
+    await profileApi('/api/announcements/' + id, { method: 'DELETE', body: withSite({}) });
+    setBusy(false);
+    setMsg('Taken down. An email already sent cannot be recalled.');
+    await loadNotes();
+  }
+
   useEffect(() => {
     if (!active) return;
     void load();
-  }, [active, walletToken, load]);
+    // Fetched with the profile rather than when the tab opens, so the badge
+    // is already right the first time they look at it.
+    void loadNotes();
+  }, [active, walletToken, load, loadNotes]);
+
+  // Opening the tab marks everything read. One write, not one per message.
+  useEffect(() => {
+    if (pane !== 'inbox' || !unread) return;
+    setUnread(0);
+    void profileApi('/api/announcements/seen', { method: 'POST', body: withSite({}) });
+  }, [pane, unread]);
 
   async function save() {
     setBusy(true);
@@ -340,6 +414,9 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
             onClick={() => setPane(p.id)}
           >
             {p.name}
+            {p.id === 'inbox' && unread > 0 && (
+              <span className="acct-dot" id="acct-unread">{unread}</span>
+            )}
           </button>
         ))}
       </div>
@@ -482,6 +559,74 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
       {pane === 'wishlist' && (
         <div className="acct-pane" id="acct-pane-wishlist">
           <Wishlist active onConnect={onConnect} />
+        </div>
+      )}
+
+      {pane === 'inbox' && (
+        <div className="acct-pane" id="acct-pane-inbox">
+          <div className="acct-card">
+            <h3>From the owner</h3>
+            <p className="acct-why">
+              News, deals and anything else worth telling you. Tick the box on your profile to
+              get these by email too.
+            </p>
+            {notes === null && <p className="acct-meta">Loading…</p>}
+            {owner && (
+              <div className="acct-compose" id="acct-compose">
+                <p className="mini acct-label">Post to your community</p>
+                <input
+                  id="acct-post-title" type="text" placeholder="Headline" maxLength={120}
+                  value={post.title} onChange={(e) => setPost({ ...post, title: e.target.value })}
+                />
+                <textarea
+                  id="acct-post-body" rows={3} maxLength={2000} placeholder="What do you want them to know?"
+                  value={post.body} onChange={(e) => setPost({ ...post, body: e.target.value })}
+                />
+                <div className="acct-pick-row">
+                  <select
+                    id="acct-post-kind" value={post.kind}
+                    onChange={(e) => setPost({ ...post, kind: e.target.value })}
+                  >
+                    <option value="news">News</option>
+                    <option value="deal">Deal</option>
+                    <option value="promo">Promo</option>
+                  </select>
+                  <label className="acct-inline" htmlFor="acct-post-email">
+                    <input
+                      id="acct-post-email" type="checkbox" checked={post.email}
+                      onChange={(e) => setPost({ ...post, email: e.target.checked })}
+                    />
+                    <span>Email it to members who opted in</span>
+                  </label>
+                  <button
+                    type="button" id="acct-post-send"
+                    disabled={busy || !post.title.trim() || !post.body.trim()}
+                    onClick={publish}
+                  >
+                    Post
+                  </button>
+                </div>
+              </div>
+            )}
+            {notes !== null && notes.length === 0 && (
+              <p className="acct-meta" id="acct-no-notes">Nothing yet.</p>
+            )}
+            {(notes || []).map((n) => (
+              <div key={n.id} className={'acct-note' + (n.unread ? ' unread' : '')}>
+                <span className="acct-note-from">
+                  {KIND_LABEL[n.kind] || 'News'} · {ago(n.at)}
+                </span>
+                <p className="acct-note-title">{n.title}</p>
+                <p className="acct-note-body">{n.body}</p>
+                {owner && (
+                  <button type="button" className="acct-ghost acct-note-down"
+                    disabled={busy} onClick={() => takeDown(n.id)}>
+                    Take down
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

@@ -1,0 +1,44 @@
+/* A creator's own look. src/lib/brand.ts sets --bg, --card, --ink, --orange,
+   --on-accent and --font-head on <html>; everything softer is mixed here. */
+html[data-brand] {
+  --bg-deep: color-mix(in srgb, var(--bg) 88%, var(--ink));
+  --cream: color-mix(in srgb, var(--card) 55%, var(--bg));
+  --ink-soft: color-mix(in srgb, var(--ink) 86%, var(--card));
+  --muted: color-mix(in srgb, var(--ink) 74%, var(--card));
+  /* The accent as words: pulled towards the text colour so it stays readable. */
+  --orange-deep: color-mix(in srgb, var(--orange) 45%, var(--ink));
+  --orange-soft: color-mix(in srgb, var(--orange) 20%, var(--card));
+  --on-ink: var(--card);
+}
+
+/* Solid accent buttons darken a little on hover, not towards the text colour
+   (which on a dark site is light). */
+html[data-brand] :is(.iv-copy, .ref-go, .buy-btn, .moon-btn, .daily-claim, .cf-go, .bk-cart-go, .bk-go, .an-look button, .mission-claim, .fi-buy, .fi-lookup button):hover:not(:disabled, .ghost, .ended) {
+  background: color-mix(in srgb, var(--orange) 88%, #000);
+}
+
+html[data-pixel] #site-avatar { image-rendering: pixelated; }
+
+/* The house colours, whatever a creator picked. Two reasons, both on purpose:
+   - Paying, connecting a wallet, being warned: these look the same on every
+     site, so no site can fade a warning or restyle what somebody signs.
+   - The badge, and the few panels drawn on a fixed light or dark background,
+     whose text has to match that background and not the page. */
+html[data-brand] :is(
+  .house, .wm-backdrop, .powered,
+  .sw-warnbox, .sw-moved, .sw-safety, .cl-confirm, .cl-row.on, .cl-danger-tag,
+  .df-receipt, .df-pos-gain, .lb-hero, .moon-hero, .biz-status
+) {
+  --bg: #D9E4EB; --bg-deep: #C6D7E1; --card: #FFFFFF; --cream: #FBF7EF;
+  --ink: #2E2440; --ink-soft: #55486B; --muted: #8B819D;
+  --orange: #F0821E; --orange-deep: #D96B0A; --orange-soft: #FFE3C4;
+  --on-accent: #fff; --on-ink: #fff;
+  --line: 2.5px solid #2E2440;
+}
+/* Text colour is inherited from the page, so it has to be put back by hand. */
+html[data-brand] :is(.house, .wm-sheet, .sw-warnbox, .cl-confirm, .cl-row.on, .df-receipt, .lb-hero) { color: var(--ink); }
+html[data-brand] .house { background: var(--card); border: var(--line); border-radius: var(--radius); padding: 18px; }
+
+/* Chosen and hovered cards drawn on plain white in the main stylesheet. */
+html[data-brand] :is(.pts-pack:hover:not(:disabled), .bk-choice button.on, .bk-go.ghost:hover, .rc-ghost:hover:not(:disabled), .card-buy-go:hover:not(:disabled)) { background: var(--orange-soft); }
+html[data-brand] :is(.sw-go:disabled, .bk-go.ended) { background: var(--cream); color: var(--muted); }

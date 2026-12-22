@@ -1550,4 +1550,105 @@ section('the SOL fee needs two price sources that agree (STRIDE E2/E3)');
   globalThis.fetch = realFetch;
 }
 
+section('a swap on a creator storefront pays them three quarters, in the same transaction');
+{
+  // Jupiter takes exactly one fee account per swap and it must be a token
+  // account for one mint, so a cut taken there cannot be divided. On a
+  // creator's storefront the fee skips Jupiter and is charged in SOL instead,
+  // as two transfers appended to the swapper's own transaction.
+  const env = blankEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+  const theirs = wallet(91);
+  const site = (slug, w, status) => env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
+    'usdc_pct, token_pct, platform_pct, status, created_at) ' +
+    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, ?, ?)"
+  ).run(slug, w, slug, 'inv-' + slug, status, Date.now());
+  site('nova', theirs, 'live');
+  site('draft', wallet(92), 'pending');
+  site('nowallet', TREASURY, 'live');
+
+  const ask = (s) => call(env, 'GET', '/api/swap/quote?in=' + USDC + '&out=' + BONK +
+    '&amount=1000000&slippage=50' + (s ? '&site=' + s : ''));
+  const sentTo = () => {
+    const u = chain.jupCalls.filter((c) => c.url.includes('/swap/v1/quote')).pop().url;
+    return new URL(u).searchParams.get('platformFeeBps');
+  };
+  const made = async (q, s) => {
+    const r = await call(env, 'POST', '/api/swap/build',
+      { body: s ? { quote: q, user: wallet(1), site: s } : { quote: q, user: wallet(1) } });
+    const sent = chain.jupCalls.filter((c) => c.url.includes('/swap/v1/swap')).pop().body;
+    return { r, sent };
+  };
+
+  // ── solquicks.com itself is untouched ──
+  const main = await ask(null);
+  eq('on our own site Jupiter still takes the fee', sentTo(), '20');
+  const mainBuilt = await made(main.body.quote, null);
+  ok('and it goes to our own fee account', !!mainBuilt.sent.feeAccount, JSON.stringify(mainBuilt.sent.feeAccount));
+  eq('with nothing owed to any creator', mainBuilt.r.body.creatorTransfer, null);
+  eq('and no SOL charged on top', mainBuilt.r.body.feeTransfer, null);
+
+  // ── a live storefront splits it ──
+  const nova = await ask('nova');
+  eq('on a storefront Jupiter is asked for no fee at all', sentTo(), null);
+  eq('the whole fee is quoted in SOL instead', nova.body.feeLamports, 2000000);
+  eq('the rate shown to the swapper is unchanged', nova.body.feeBps, 20);
+  eq('and the page is told the storefront earns three quarters', nova.body.creatorLamports, 1500000);
+  eq('named as a share, for the page to say so', nova.body.creatorSharePct, 75);
+
+  const built = await made(nova.body.quote, 'nova');
+  ok('the swap carries no Jupiter fee account', !built.sent.feeAccount, JSON.stringify(built.sent.feeAccount));
+  eq('the storefront is paid three quarters', built.r.body.creatorTransfer.lamports, 1500000);
+  eq('to the wallet it is already paid at', built.r.body.creatorTransfer.to, theirs);
+  eq('and we keep a quarter', built.r.body.feeTransfer.lamports, 500000);
+  eq('ours goes to the treasury', built.r.body.feeTransfer.to, TREASURY);
+  eq('nothing is lost between the two',
+    built.r.body.creatorTransfer.lamports + built.r.body.feeTransfer.lamports, 2000000);
+
+  // ── a storefront that cannot be paid never costs us the fee ──
+  const draft = await ask('draft');
+  eq('a storefront that is not live gets no cut, and Jupiter takes ours', sentTo(), '20');
+  const draftBuilt = await made(draft.body.quote, 'draft');
+  eq('with nothing sent to it', draftBuilt.r.body.creatorTransfer, null);
+  ok('and our own fee account still used', !!draftBuilt.sent.feeAccount, 'the fee was waived');
+
+  const unknown = await ask('nosuchsite');
+  eq('a slug with no storefront behind it is the same', sentTo(), '20');
+
+  const same = await ask('nowallet');
+  eq('a storefront paid at our own treasury is not a creator', sentTo(), '20');
+
+  // ── the client does not get to name the wallet ──
+  const spoof = await call(env, 'POST', '/api/swap/build',
+    { body: { quote: main.body.quote, user: wallet(1), site: 'nova', creatorTransfer: { to: wallet(93), lamports: 9e9 } } });
+  ok('a payout wallet sent by the client is ignored',
+    !spoof.body.creatorTransfer || spoof.body.creatorTransfer.to === theirs,
+    JSON.stringify(spoof.body.creatorTransfer));
+
+  // ── a holder still pays half, and half still splits ──
+  const holder = wallet(94);
+  env._db.prepare('INSERT INTO holder_positions (wallet, count, first_seen, updated_at) VALUES (?, 1, 1, 1)').run(holder);
+  const cheap = await call(env, 'GET', '/api/swap/quote?in=' + USDC + '&out=' + BONK +
+    '&amount=1000000&slippage=50&site=nova&wallet=' + holder);
+  eq('a Moon Ranger is still charged half', cheap.body.feeBps, 10);
+  eq('on half the SOL', cheap.body.feeLamports, 1000000);
+  eq('and the storefront still takes three quarters of it', cheap.body.creatorLamports, 750000);
+}
+
+section('the split never rounds in our favour');
+{
+  const { splitLamports } = _internals;
+  eq('an even fee halves cleanly', JSON.stringify(splitLamports(2000000)), JSON.stringify({ ours: 500000, creator: 1500000 }));
+  eq('an odd one rounds to the creator', JSON.stringify(splitLamports(7)), JSON.stringify({ ours: 1, creator: 6 }));
+  eq('one lamport goes to the creator', JSON.stringify(splitLamports(1)), JSON.stringify({ ours: 0, creator: 1 }));
+  eq('three lamports keep nothing back', JSON.stringify(splitLamports(3)), JSON.stringify({ ours: 0, creator: 3 }));
+  eq('nothing splits to nothing', JSON.stringify(splitLamports(0)), JSON.stringify({ ours: 0, creator: 0 }));
+  ok('and the two always add up to the whole fee',
+    [1, 3, 7, 99, 100, 12345, 2000000, 999999999].every((n) => {
+      const s = splitLamports(n);
+      return s.ours + s.creator === n && s.creator >= s.ours;
+    }), 'a split lost or gained lamports');
+}
+
 finish();

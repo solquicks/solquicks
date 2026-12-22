@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { sortedMenu, tabDef, tabName, type TabDef } from '@/lib/tabs';
 import { short } from '@/lib/wallet/wallet';
+import { signedIn } from '@/lib/profile';
 import { useSiteState } from '@/lib/store';
 
 // The top bar: the menu trigger (named after the open tab), the quick buttons
@@ -46,7 +47,11 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
   const navRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const { wallet } = useSiteState();
+  const { wallet, session } = useSiteState();
+  // Signed in by wallet, or by email with no wallet at all. `session.token` is
+  // read from the store so this re-renders when somebody signs in; signedIn()
+  // additionally covers a session restored from storage on the first render.
+  const member = !!(wallet.pubkey || session.token || signedIn());
 
   // Click outside or Escape closes the menu (Escape returns focus to the trigger).
   useEffect(() => {
@@ -111,20 +116,33 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
       </div>
       <div className="wallet-wrap">
         <button
-          className={'wallet-chip' + (wallet.pubkey ? ' connected' : '')} id="wallet-chip"
-          onClick={() => (wallet.pubkey ? setWalletOpen((o) => !o) : onWalletClick())}
-          aria-haspopup={wallet.pubkey ? 'true' : undefined}
-          aria-expanded={wallet.pubkey ? walletOpen : undefined}
-          aria-controls={wallet.pubkey ? 'wallet-menu' : undefined}
-          title={wallet.pubkey ? wallet.pubkey : 'Connect a Solana wallet'}
+          className={'wallet-chip' + (member ? ' connected' : '')} id="wallet-chip"
+          onClick={() => (member ? setWalletOpen((o) => !o) : onWalletClick())}
+          aria-haspopup={member ? 'true' : undefined}
+          aria-expanded={member ? walletOpen : undefined}
+          aria-controls={member ? 'wallet-menu' : undefined}
+          title={wallet.pubkey ? wallet.pubkey : member ? 'Your profile' : 'Log in'}
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <rect x="2" y="7" width="20" height="14" rx="2" />
             <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" />
           </svg>
-          <span id="wallet-chip-label">{wallet.pubkey ? short(wallet.pubkey) : 'Connect'}</span>
+          {/* "Log in" rather than "Connect": you can join with an email, and a
+              wallet is not what most people are being asked for. */}
+          <span id="wallet-chip-label">
+            {wallet.pubkey ? short(wallet.pubkey) : member ? 'Account' : 'Log in'}
+          </span>
         </button>
         <div className="wallet-menu" id="wallet-menu" role="menu" hidden={!walletOpen}>
+          {/* A member who joined with an email has no wallet yet. The chip
+              opens this menu for them, so adding one has to live here or
+              there is no way to do it at all. */}
+          {!wallet.pubkey && (
+            <button type="button" className="wallet-item" role="menuitem" id="wallet-connect"
+              onClick={() => { setWalletOpen(false); onWalletClick(); }}>
+              Connect a wallet
+            </button>
+          )}
           <button type="button" className="wallet-item" role="menuitem" id="wallet-profile"
             onClick={() => { setWalletOpen(false); onProfile(); }}>
             Profile

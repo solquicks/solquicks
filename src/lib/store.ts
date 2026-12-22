@@ -30,6 +30,16 @@ export interface Player {
   [key: string]: unknown;
 }
 
+/** A creator's look, as the Worker's cleanBrand() sends it. */
+export interface CreatorBrand {
+  bg: string;
+  card: string;
+  ink: string;
+  accent: string;
+  font: string;
+  pixel: boolean;
+}
+
 /** One row from /api/site — a creator's site config. */
 export interface CreatorSite {
   slug: string;
@@ -40,6 +50,8 @@ export interface CreatorSite {
   socials?: { name: string; label: string; href: string }[];
   topTabs: string[];
   moreTabs: string[];
+  /** Null: the house look. */
+  brand?: CreatorBrand | null;
 }
 
 export interface SiteState {

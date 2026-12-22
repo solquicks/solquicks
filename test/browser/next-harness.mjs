@@ -162,8 +162,16 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
 /** Connects the fake wallet through the connect sheet (same on both pages). */
 export async function connect(page) {
   await page.click('#wallet-chip');
+  // Somebody already signed in by email gets their own menu from the chip
+  // rather than the wallet sheet, so the way to a wallet is one step further.
+  if (await page.isVisible('#wallet-connect')) await page.click('#wallet-connect');
   await page.click('.wm-option:has-text("Test Wallet")');
-  await page.waitForFunction(() => !/Connect/.test(document.querySelector('#wallet-chip-label')?.textContent || 'Connect'));
+  // Waits for an actual address. Testing for the absence of "Connect" would
+  // pass before anything happened, now that the signed-out label says Log in.
+  await page.waitForFunction(() => {
+    const t = (document.querySelector('#wallet-chip-label')?.textContent || '').trim();
+    return !!t && t !== 'Log in' && t !== 'Account' && t !== 'Connect';
+  });
 }
 
 /** Visible text of an element ('' if hidden), whitespace collapsed. */

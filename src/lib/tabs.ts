@@ -42,11 +42,14 @@ export const TABS: TabDef[] = [
   // The cleanup half of Wallet Manager. Hidden because the menu lists the pair
   // once, under `portfolio`; #cleanup still opens it, on the cleanup side.
   { tab: 'cleanup', name: 'Wallet Manager', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup', hidden: true },
-  { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆' },
+  // Moved into the Profile, which is where a member's own things now live.
+  // Hidden from the nav rather than removed, so #leaderboard, #portfolio
+  // and #wishlist still open what they always did.
+  { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆', hidden: true },
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
   { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
-  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔' },
+  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔', hidden: true },
   // Runs by itself inside the swap now, against the token you are about to
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
@@ -91,7 +94,7 @@ export const TABS: TabDef[] = [
   },
   { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
   {
-    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto',
+    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto', hidden: true,
     soon: {
       lead: 'Wishlist',
       what: 'My Amazon wishlist, so anything on it can be sent straight from a ' +
