@@ -85,7 +85,7 @@ section('the shop: guns');
   const env = freshEnv({ SERVER_TO_WORKER_SECRET: SECRET });
   const me = wallet(7);
   const token = signIn(env, me);
-  eq('12 guns with 3 skins each, and 4 guns to unlock', Object.keys(SHOP_ITEMS).length, 40);
+  eq('12 guns with 3 skins each, 4 guns and 6 traits to unlock', Object.keys(SHOP_ITEMS).length, 46);
   give(env, me, SHOP_ITEMS.gun_eclipse_rifle - 1);
   eq('one point short is refused', (await buy(env, token, { item_id: 'gun_eclipse_rifle' })).status, 402);
   eq('nothing is owned', owned(env, me).length, 0);

@@ -54,7 +54,7 @@ const LEADERBOARD_DEFAULT_LIMIT = 100;
 const LEADERBOARD_MAX_LIMIT = 100;
 
 // ── Shop ────────────────────────────────────────────────────────────────────
-// What each gun and gun skin costs, decided here (the game's own list is
+// What each gun, trait and gun skin costs, decided here (the game's own list is
 // src/cosmetics/ShopItems.js in moon-rangers-fps). Guns that come free with a
 // class are not listed. Only the approved balance can be spent: points still in
 // review are not the player's yet.
@@ -63,7 +63,8 @@ const GUNS = ['ranger_rifle', 'moon_rifle', 'moon_sniper', 'eclipse_rifle',
   'star_gun', 'moon_pistol', 'lifeline_carbine', 'nebula_beam',
   'meteor_minigun', 'moon_shotgun', 'crater_maker', 'void_cannon'];
 export const SHOP_ITEMS = {
-  gun_lifeline_carbine: 2000, gun_eclipse_rifle: 3000, gun_nebula_beam: 3000, gun_void_cannon: 4000
+  gun_lifeline_carbine: 2000, gun_eclipse_rifle: 3000, gun_nebula_beam: 3000, gun_void_cannon: 4000,
+  trait_dash: 1000, trait_adrenaline: 1000, trait_frag: 1500, trait_shockwave: 1500, trait_phase: 2000, trait_ghost: 2500
 };
 for (const gun of GUNS) for (const tier in SKIN_PRICES) SHOP_ITEMS[gun + '_' + tier] = SKIN_PRICES[tier];
 
@@ -469,7 +470,7 @@ export async function handleGameRequest(path, request, env, h) {
     return json(Object.assign({ wallet }, row, { tier: rankedTier(row.rating) }));
   }
 
-  // GET /api/game/shop/owned — the guns and skins this wallet has bought, and its balance
+  // GET /api/game/shop/owned — the guns, traits and skins this wallet has bought, and its balance
   if (path === '/api/game/shop/owned' && request.method === 'GET') {
     const rows = ((await env.DB.prepare('SELECT item_id FROM game_shop_owned WHERE wallet = ? ORDER BY bought_at').bind(wallet).all()).results) || [];
     return json({ items: rows.map(function (r) { return r.item_id; }), points: await pointsOf(env, wallet) });

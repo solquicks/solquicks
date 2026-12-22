@@ -4972,8 +4972,8 @@ async function calendarRemove(env, ref) {
 // has to be on chain before a single point is credited.
 //
 // THE RATE IS THE WHOLE DECISION, and it is one number. Lowered by the owner
-// from 10,000 to 1,000 on 2026-12-22: points now buy Moon Rangers guns and
-// skins, and at the old rate about $2 bought every one of them.
+// from 10,000 to 1,000 on 2026-12-22: points now buy Moon Rangers guns,
+// traits and skins, and at the old rate about $2 bought every one of them.
 //
 // Worth knowing rather than discovering: swapping earns 1 point per dollar and
 // caps at 500 a day, so $5 here is around 10 days of maxed-out swapping. The
@@ -8544,7 +8544,7 @@ export default {
           // Said plainly, because it is the thing a buyer most needs to know
           // and the thing a page like this is most tempted to leave out.
           note: 'Points are a score. They are not money, they cannot be cashed out, ' +
-            'and the only thing they buy is guns and skins in the Moon Rangers game.',
+            'and the only thing they buy is guns, traits and skins in the Moon Rangers game.',
           payTo: await treasuryFor(env, siteOf(url, null))
         });
       }

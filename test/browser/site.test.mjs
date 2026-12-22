@@ -453,7 +453,7 @@ function workerAnswer(p, url, body) {
     ],
     perDollar: 1000, minUsd: 5, maxUsd: 500,
     note: 'Points are a score. They are not money, they cannot be cashed out, ' +
-      'and the only thing they buy is guns and skins in the Moon Rangers game.',
+      'and the only thing they buy is guns, traits and skins in the Moon Rangers game.',
     payTo: TREASURY
   };
   if (p === '/api/points/buy') {
@@ -1337,7 +1337,7 @@ try {
     const note = (await page.textContent('#pts-note')).replace(/\s+/g, ' ');
     ok('it says points are not money', /not money/i.test(note), note);
     ok('and that they cannot be cashed out', /cashed out/i.test(note), note);
-    ok('and what they are for', /only thing they buy is guns and skins/i.test(note), note);
+    ok('and what they are for', /only thing they buy is guns, traits and skins/i.test(note), note);
 
     // Buying more is never worse value, read off the screen.
     const per = packs.map((t) => {
