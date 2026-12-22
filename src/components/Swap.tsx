@@ -28,8 +28,24 @@ interface Token {
   icon?: string | null;
   verified?: boolean;
   warnings?: string[];
+  /** The tiered read of a token's powers. See tokenSafety in the worker. */
+  safety?: Safety;
   usd?: number;
   amount?: number;
+}
+
+/**
+ * Why a token is or is not worth worrying about.
+ *
+ * `issuer` is a regulated stablecoin whose issuer can freeze and mint, which
+ * is normal and gets explained rather than alarmed about. `clean` holds no
+ * such powers at all. `caution` keeps the list.
+ */
+interface Safety {
+  tier: 'issuer' | 'clean' | 'caution';
+  label: string;
+  note?: string | null;
+  warnings?: string[];
 }
 type Section = { title: string | null; tokens: Token[] | null; hidden?: number; empty?: string };
 type Msg = { cls: string; kind: string; nodes: ReactNode[] };
@@ -68,6 +84,7 @@ const tokenRecord = (t: Token): Token => ({
   icon: t.icon || null,
   verified: !!t.verified,
   warnings: t.warnings || [],
+  safety: t.safety,
 });
 function fmtAmount(n: number | null | undefined): string {
   if (n === null || n === undefined || !isFinite(n)) return '–';
@@ -1241,7 +1258,12 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
             warn: false,
           };
   }
-  const warnTokens = [pin, pout].filter((t): t is Token => !!t && !!t.warnings && t.warnings.length > 0);
+  // Only a token whose tier is `caution` gets the loud box. A regulated
+  // stablecoin is explained in the panel beside the card instead, which is
+  // what stopped USDC reading as dangerous as an anonymous memecoin.
+  const warnTokens = [pin, pout].filter(
+    (t): t is Token => !!t && (t.safety ? t.safety.tier === 'caution' : !!(t.warnings && t.warnings.length)),
+  );
   const recent = m.ready ? storedList('sq.swap.pairs') : [];
   const held: Record<string, Token> = {};
   if (m.holdings) for (const h of m.holdings.tokens) held[h.mint] = h;
@@ -1293,18 +1315,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
       <div className="bk-intro">
         <div className="bk-lead">Token Swap</div>
       </div>
-      <div className="mk-strip" id="mk-strip" hidden={!m.market} aria-label="Popular token prices, tap one to buy it">
-        {(m.market || []).map((t) => (
-          <button className="mk-chip" type="button" key={t.mint} data-mint={t.mint} onClick={() => void marketPick(t.mint)} title={'Buy ' + t.name}>
-            <span className="mk-sym">
-              {t.symbol}
-              {fmtMarketChange(t.change24h)}
-            </span>
-            <span className="mk-p">{fmtMarketPrice(t.price)}</span>
-            <span className="mk-v">{'24h vol ' + fmtCompactUsd(t.volume24h)}</span>
-          </button>
-        ))}
-      </div>
+      <div className="sw-layout">
       <div className="sw-card" style={{ position: 'relative' }}>
         <div className="sw-picker" id="sw-picker" hidden={!m.pickerSide}>
           <div className="sw-picker-top">
@@ -1536,43 +1547,6 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           </div>
         </div>
 
-        <div className="sw-token" id="sw-token" hidden={!tp}>
-          {tp ? (
-            <>
-              <div className="sw-token-head">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {tp.icon ? <img src={tp.icon} alt="" loading="lazy" /> : null}
-                <strong>{tp.symbol || tp.fallback}</strong>
-                {tp.verified ? (
-                  <span className="sw-tick" title={TICK}>
-                    ✓
-                  </span>
-                ) : null}
-                <span className="sw-token-price">
-                  {(tp.price ? '$' + Number(tp.price).toLocaleString(undefined, { maximumSignificantDigits: 4 }) : '–') + ' '}
-                  {tp.change24h === null || tp.change24h === undefined ? null : (
-                    <span className={tp.change24h >= 0 ? 'sw-up' : 'sw-down'}>{(tp.change24h >= 0 ? '+' : '') + tp.change24h.toFixed(2) + '% 24h'}</span>
-                  )}
-                </span>
-              </div>
-              <div className="sw-token-stats">
-                <div>
-                  <span>Market cap</span>
-                  <b>{fmtCompactUsd(tp.mcap)}</b>
-                </div>
-                <div>
-                  <span>Liquidity</span>
-                  <b>{fmtCompactUsd(tp.liquidity)}</b>
-                </div>
-                <div>
-                  <span>Holders</span>
-                  <b>{tp.holders ? Number(tp.holders).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 }) : '–'}</b>
-                </div>
-              </div>
-            </>
-          ) : null}
-        </div>
-
         <div className="sw-warnbox" id="sw-warnbox" hidden={!warnTokens.length}>
           {warnTokens.map((t, i) => (
             <Fragment key={i}>
@@ -1614,6 +1588,78 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
         <p className="sw-foot">
           Routed by <b>Jupiter</b> across every Solana DEX, with <b>Titan</b> routing to come. Non-custodial — the swap happens in your own wallet.
         </p>
+      </div>
+
+      {/* Beside the card on a laptop, under it on a phone. Keeping the price,
+          the numbers and the safety read out of the card is what stops the
+          button being pushed below the fold the moment a token is picked. */}
+      <aside className="sw-side" id="sw-side" hidden={!tp}>
+        <div className="sw-token" id="sw-token">
+          {tp ? (
+            <>
+              <div className="sw-token-head">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {tp.icon ? <img src={tp.icon} alt="" loading="lazy" /> : null}
+                <strong>{tp.symbol || tp.fallback}</strong>
+                {tp.verified ? (
+                  <span className="sw-tick" title={TICK}>
+                    ✓
+                  </span>
+                ) : null}
+                <span className="sw-token-price">
+                  {(tp.price ? '$' + Number(tp.price).toLocaleString(undefined, { maximumSignificantDigits: 4 }) : '–') + ' '}
+                  {tp.change24h === null || tp.change24h === undefined ? null : (
+                    <span className={tp.change24h >= 0 ? 'sw-up' : 'sw-down'}>{(tp.change24h >= 0 ? '+' : '') + tp.change24h.toFixed(2) + '% 24h'}</span>
+                  )}
+                </span>
+              </div>
+              <div className="sw-token-stats">
+                <div>
+                  <span>Market cap</span>
+                  <b>{fmtCompactUsd(tp.mcap)}</b>
+                </div>
+                <div>
+                  <span>Liquidity</span>
+                  <b>{fmtCompactUsd(tp.liquidity)}</b>
+                </div>
+                <div>
+                  <span>Holders</span>
+                  <b>{tp.holders ? Number(tp.holders).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 }) : '–'}</b>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        {tp && tp.safety ? (
+          <div className={'sw-safe sw-safe-' + tp.safety.tier} id="sw-safe">
+            <span className="sw-safe-tag">{tp.safety.label}</span>
+            {tp.safety.note ? <p className="sw-safe-note">{tp.safety.note}</p> : null}
+            {(tp.safety.warnings || []).length ? (
+              <ul className="sw-safe-list">
+                {(tp.safety.warnings || []).map((w: string, i: number) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </aside>
+      </div>
+
+      {/* Prices read as a grid instead of a strip you have to drag sideways,
+          and they sit below the swap because they are for browsing. */}
+      <div className="mk-strip" id="mk-strip" hidden={!m.market} aria-label="Popular token prices, tap one to buy it">
+        {(m.market || []).map((t) => (
+          <button className="mk-chip" type="button" key={t.mint} data-mint={t.mint} onClick={() => void marketPick(t.mint)} title={'Buy ' + t.name}>
+            <span className="mk-sym">
+              {t.symbol}
+              {fmtMarketChange(t.change24h)}
+            </span>
+            <span className="mk-p">{fmtMarketPrice(t.price)}</span>
+            <span className="mk-v">{'24h vol ' + fmtCompactUsd(t.volume24h)}</span>
+          </button>
+        ))}
       </div>
 
       <div className="sw-history mk-trend" id="mk-trend" hidden={!m.trend}>
