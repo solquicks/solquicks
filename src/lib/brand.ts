@@ -32,9 +32,9 @@ export function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** White, or near-black when white would be faint: whichever reads better on the accent. */
+/** White or near-black, whichever reads better on the accent. */
 export const onAccent = (accent: string): string =>
-  contrast('#ffffff', accent) >= 3 || contrast('#ffffff', accent) >= contrast('#15101f', accent) ? '#ffffff' : '#15101f';
+  contrast('#ffffff', accent) >= contrast('#15101f', accent) ? '#ffffff' : '#15101f';
 
 const rgb = (hex: string): number[] => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 /** `share` of b in a. */

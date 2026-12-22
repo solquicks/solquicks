@@ -316,7 +316,7 @@
     const vars = {
       '--bg': b.bg, '--card': b.card, '--ink': b.ink, '--orange': b.accent,
       '--cream': mix(b.bg, b.card, 0.55), '--ink-soft': mix(b.card, b.ink, 0.86), '--muted': mix(b.card, b.ink, 0.74),
-      '--orange-deep': mix(b.ink, b.accent, 0.45), '--pv-on': white >= 3 || white >= black ? '#ffffff' : '#15101f'
+      '--orange-deep': mix(b.ink, b.accent, 0.45), '--pv-on': white >= black ? '#ffffff' : '#15101f'
     };
     const font = FONTS.find((f) => f.id === b.font);
     if (font) {
