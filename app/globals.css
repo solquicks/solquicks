@@ -54,7 +54,7 @@
 
     h1, h2, h3, .handle, .tab, .moon-title, .product-name, .biz-name,
     .section-label, .buy-btn, .moon-btn, .lb-title, .stat-num {
-      font-family: 'Baloo 2', 'Nunito', sans-serif;
+      font-family: var(--font-head);
     }
 
     #particle-canvas {

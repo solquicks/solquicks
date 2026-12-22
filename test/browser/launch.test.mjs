@@ -67,6 +67,8 @@ const FEATURES = [
   { id: 'referrals', name: 'Referrals', earns: true, live: false, blurb: 'Platforms you use.' }
 ];
 
+const FONTS = [{ id: 'baloo', name: 'Baloo 2' }, { id: 'inter', name: 'Inter' }, { id: 'space', name: 'Space Grotesk' }];
+
 const SOCIALS = [
   { id: 'x', name: 'X (Twitter)', hint: 'yourhandle', url: 'https://x.com/' },
   { id: 'youtube', name: 'YouTube', hint: '@yourchannel', url: 'https://youtube.com/' },
@@ -84,7 +86,7 @@ function answer(p, url, body, auth) {
     return { token: 'tok-' + body.wallet, expires: Date.now() + 86400000, player: {} };
   }
   if (p === '/api/launch/features') {
-    return { features: FEATURES, socials: SOCIALS, avatarMaxBytes: 400000,
+    return { features: FEATURES, socials: SOCIALS, fonts: FONTS, avatarMaxBytes: 400000,
       root: 'solquicks.com', tokensLive: false, tokenMaxPct: 49, platformPct: 1 };
   }
   if (p === '/api/launch/invite') {
@@ -431,6 +433,70 @@ try {
       return { avatar: getComputedStyle(document.getElementById('pv-avatar')).backgroundColor, frame: pv };
     });
     eq('the picture sits on the same colour as the site behind it', bg.avatar, bg.frame);
+  }
+
+  section('their colours and font');
+  {
+    const brand = () => page.evaluate(() => draft.brand);
+    const frame = (v) => page.evaluate((n) => getComputedStyle(document.querySelector('.pv-frame')).getPropertyValue(n).trim(), v);
+    const reads = () => page.evaluate(() => Math.min(contrast(draft.brand.ink, draft.brand.bg), contrast(draft.brand.ink, draft.brand.card)));
+    eq('nothing is chosen for them', await brand(), null);
+
+    // The picture uploaded above is one flat orange.
+    await page.click('button:has-text("From my picture, light")');
+    await page.waitForFunction(() => draft.brand);
+    eq('the accent comes out of their picture', (await brand()).accent, '#f0821e');
+    eq('and the preview wears it', await frame('--orange'), '#f0821e');
+    ok('with text that reads', (await reads()) >= 7, await reads());
+    await page.click('button:has-text("From my picture, dark")');
+    await page.waitForFunction(() => lum(draft.brand.bg) < 0.05);
+    ok('the dark one reads too', (await reads()) >= 7, await reads());
+
+    const paste = async (t) => {
+      if (await page.locator('#look-paste').isHidden()) await page.click('button:has-text("Paste a brand kit")');
+      await page.fill('#look-text', t); await page.click('text=Use these');
+      return brand();
+    };
+    let b = await paste('Background: #F2EEFF\nText: #1E1238\nAccent: #7C3AED\nTypeface: Space Grotesk\nPixel art: no');
+    eq('a labelled kit lands where it says', [b.bg, b.ink, b.accent, b.font, b.pixel].join(), '#f2eeff,#1e1238,#7c3aed,space,false');
+    ok('with cards worked out from the page', (await reads()) >= 7);
+    b = await paste('#0b0b14 background, #f4f2ff text, #22d3ee accent. Pixel art.');
+    eq('labels after the code work too', [b.bg, b.ink, b.accent, b.pixel].join(), '#0b0b14,#f4f2ff,#22d3ee,true');
+    ok('and a dark page gets dark cards', await page.evaluate(() => lum(draft.brand.card) < 0.1));
+    b = await paste('{"colors":["#111827","#FEFCE8","#DC2626"]}');
+    eq('bare codes are worked out', [b.bg, b.ink, b.accent].join(), '#fefce8,#111827,#dc2626');
+    b = await paste('background #808080 text #909090 accent #0af');
+    ok('two greys are adjusted until they read', (await reads()) >= 7, JSON.stringify(b));
+    ok('and they are told', /adjusted/.test(await page.textContent('#look-msg')));
+    const before = JSON.stringify(b);
+    await paste('no colours in here; url(https://evil.test/x)');
+    eq('nonsense changes nothing', JSON.stringify(await brand()), before);
+    await page.click('button:has-text("Paste a brand kit")');
+
+    await paste('Background #F2EEFF, text #1E1238, accent #7C3AED');
+    await page.fill('#x-ink', '#c9bfe6');
+    ok('text too faint to read is caught', /too faint/.test(await page.textContent('#look-msg')));
+    eq('and never shown in the preview', await frame('--ink'), '#1e1238');
+    await page.click('#brand-go');
+    eq('nor allowed through', await page.locator('#s-feats').isVisible(), false);
+    await page.click('#look-fix');
+    ok('one press makes it readable', (await reads()) >= 7);
+    await page.fill('#x-ink', 'red');
+    ok('a colour that is not a code is refused', /needs a colour code/.test(await page.textContent('#look-msg')));
+    eq('with nothing to fix by itself', await page.locator('#look-fix').isVisible(), false);
+    await page.fill('#x-ink', '1E1238');
+    eq('a code without its # is fine', (await brand()).ink, '#1e1238');
+
+    await page.selectOption('#look-font', 'space');
+    ok('the font shows on the name', /Space Grotesk/.test(await page.evaluate(() => getComputedStyle(document.getElementById('pv-name')).fontFamily)));
+    await page.check('#look-pixel');
+    eq('pixel art is kept crisp', await page.evaluate(() => getComputedStyle(document.getElementById('pv-avatar')).imageRendering), 'pixelated');
+    eq('our badge keeps our colours', await page.evaluate(() => getComputedStyle(document.querySelector('.pv-badge')).backgroundColor), 'rgb(46, 36, 64)');
+
+    await page.click('#look-reset');
+    eq('and there is a way back to the standard look', await brand(), null);
+    eq('the preview goes back too', await page.evaluate(() => document.querySelector('.pv-frame').getAttribute('style') || ''), '');
+    await paste('Background #F2EEFF, text #1E1238, accent #7C3AED, font Space Grotesk');
   }
 
   section('a name is not optional');
@@ -860,6 +926,7 @@ try {
     'x=@ripple,email=hi@ripple.io');
   eq('and the picture they uploaded', net.created.avatar.slice(0, 22), 'data:image/png;base64,');
   eq('at the address they chose', net.created.slug, 'ripple');
+  eq('in the colours and font they chose', [net.created.brand.bg, net.created.brand.ink, net.created.brand.accent, net.created.brand.font].join(), '#f2eeff,#1e1238,#7c3aed,space');
   eq('paying into the wallet they connected', net.created.wallet, WALLET);
   eq('with three in the bar', net.created.topTabs.join(','), 'swap,store,book');
   eq('and the rest in the menu', net.created.moreTabs.join(','), 'cleanup');
