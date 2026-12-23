@@ -857,7 +857,8 @@ section('a creator sells their own merch, never mine');
   eq('under their name', one.body.products[0].name, 'Their Hoodie');
   eq('at their price', one.body.products[0].priceUsdc, 65);
   eq('pointing where they sell it', one.body.products[0].url, 'https://shop.test/hoodie');
-  eq('with their stock', one.body.products[0].available, 10);
+  eq('and saying where the money changes hands', one.body.products[0].paidOn, 'the linked site');
+  eq('but never a count of what is left', one.body.products[0].available, undefined);
   eq('their shop is no longer empty', one.body.empty, false);
   eq('and my product is still not in it', one.body.product, null);
 }
@@ -926,27 +927,36 @@ section('what a product may be');
 
   eq('no stock count at all is fine', (await bad({ ref: 'poster', quantity: '' })).status, 200);
   const p = (await call(env, 'GET', '/api/store?site=ripple')).body.products[0];
-  eq('and it does not pretend to know what is left', p.available, null);
-  eq('nor that it is sold out', p.soldOut, false);
+  eq('and it is not sold out', p.soldOut, false);
 }
 
-section('how many are left, and taking a thing down');
+section('a shop never counts stock it cannot see');
 {
+  // Buying happens on the creator's own linked site, so nothing here ever
+  // learns that something sold. A count would say "3 left" forever, and keep
+  // saying it after the last one went.
   const env = freshEnv();
   await create(env, {});
   await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, quantity: 3 });
   const shop = async () => (await call(env, 'GET', '/api/store?site=ripple')).body.products;
 
-  eq('three listed, three left', (await shop())[0].available, 3);
-  eq('and not sold out', (await shop())[0].soldOut, false);
+  const row = (await shop())[0];
+  eq('a shopper is told no number of what is left', row.available, undefined);
+  eq('nor how many have gone', row.sold, undefined);
+  eq('nor how many were listed', row.quantity, undefined);
+  eq('and not sold out while they have stock set', row.soldOut, false);
 
   // sold is a count of what happened, not a field a creator can type.
   await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, quantity: 3, sold: 99 });
-  eq('a creator cannot type over what has sold', (await shop())[0].sold, 0);
+  const own = async () => (await call(env, 'GET', '/api/site/products?site=ripple',
+    { token: signIn(env, CREATOR) })).body.products;
+  eq('a creator cannot type over what has sold', (await own())[0].sold, 0);
+  eq('though their own page still shows the stock they set', (await own())[0].quantity, 3);
 
-  env._db.prepare('UPDATE site_products SET sold = 3 WHERE site_slug = ? AND ref = ?').run('ripple', 'hoodie');
-  eq('once they are gone it says none left', (await shop())[0].available, 0);
-  eq('and sold out', (await shop())[0].soldOut, true);
+  // Setting it to none is the one stock fact this side really knows, because
+  // the creator said it themselves.
+  await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, quantity: 0 });
+  eq('and they can mark a thing gone themselves', (await shop())[0].soldOut, true);
 
   const off = () => call(env, 'POST', '/api/site/products/remove', { token: signIn(env, CREATOR), body: { site: 'ripple', ref: 'hoodie' } });
   eq('taking it down works', (await off()).status, 200);
@@ -956,7 +966,9 @@ section('how many are left, and taking a thing down');
   const still = await call(env, 'GET', '/api/site/products?site=ripple', { token: signIn(env, CREATOR) });
   eq('the creator can still see it', still.body.products.length, 1);
   eq('marked as down', still.body.products[0].active, false);
-  eq('with what it sold still counted', still.body.products[0].sold, 3);
+  // Nothing sells through this side yet, so the count is zero rather than
+  // unknown -- and it is the creator's own view, not a shopper's.
+  eq('with what it sold still counted, which is nothing yet', still.body.products[0].sold, 0);
 }
 
 section('a creator keeps their own diary');

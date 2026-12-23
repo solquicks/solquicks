@@ -1272,7 +1272,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-creator-booking-stays-on-their-own-site-2026-12-23';
+const BUILD = 'a-shop-never-counts-stock-it-cannot-see-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1606,15 +1606,22 @@ async function siteProducts(env, site) {
   ).bind(site).all();
   return (got.results || []).map(function (r) {
     const q = r.quantity === null || r.quantity === undefined ? null : Number(r.quantity);
-    const sold = Number(r.sold) || 0;
+    // No count is published, and this is why: buying happens on the creator's
+    // own linked site, so nothing here ever learns that something sold. A
+    // number we cannot maintain would say "3 left" forever, including after
+    // the last one went -- a shopper would be reading a promise nobody is
+    // keeping. The creator marks a thing gone by setting its quantity to 0,
+    // which is the only stock fact this side actually knows.
+    //
+    // When a real checkout exists, sold becomes a count of what happened here
+    // and the number can come back.
     return {
       ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
       url: r.url || null, image: r.image || null,
-      quantity: q, sold: sold,
-      // Null quantity means they do not count stock, which is not the same as
-      // none left -- so neither available nor soldOut pretends to know.
-      available: q === null ? null : Math.max(0, q - sold),
-      soldOut: q === null ? false : sold >= q
+      soldOut: q !== null && q <= 0,
+      // Where the money actually changes hands, so a page never implies we
+      // take it.
+      paidOn: 'the linked site'
     };
   });
 }
