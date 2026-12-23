@@ -849,7 +849,13 @@ section('mail goes out over an ordinary API, with no nameserver move');
     const got = await call(env, 'GET', row.photo);
     eq('the picture is there', got.status, 200);
     eq('and says what it is', got.headers.get('Content-Type'), 'image/png');
-    ok('cached hard', /immutable/.test(got.headers.get('Cache-Control') || ''), got.headers.get('Cache-Control'));
+    const cc = got.headers.get('Cache-Control') || '';
+    ok('cached hard', /immutable/.test(cc), cc);
+    // The word that makes removal work. Under public, a shared cache in front
+    // of the worker would keep handing a taken-down picture to people who had
+    // never seen it, and the 404 below would never get the chance to run.
+    ok('but only in the viewer own browser, never a shared cache',
+      /private/.test(cc) && !/public/.test(cc), cc);
     ok('and never sniffed into something else',
       /nosniff/.test(got.headers.get('X-Content-Type-Options') || ''));
 

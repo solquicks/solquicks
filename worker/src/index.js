@@ -7355,15 +7355,28 @@ export default {
         if (request.headers.get('If-None-Match') === tag) {
           return new Response(null, {
             status: 304,
-            headers: { ETag: tag, 'Cache-Control': 'public, max-age=31536000, immutable' }
+            headers: { ETag: tag, 'Cache-Control': 'private, max-age=31536000, immutable' }
           });
         }
         return new Response(bytes, {
           headers: {
             'Content-Type': m[1],
-            // Safe to keep forever because the address carries updated_at: a
-            // changed picture is a different address.
-            'Cache-Control': 'public, max-age=31536000, immutable',
+            // `private`, and that word is the whole point of this line.
+            //
+            // A long life is safe on its own, because the address carries a
+            // fingerprint of the picture: a changed picture is a different
+            // address. What a long life is NOT safe for is removal. Under
+            // `public` a shared cache in front of this worker would go on
+            // handing a taken-down picture to people who had never seen it,
+            // and the 404 below would never get a chance to run. Shortening
+            // the life would only narrow that window; `private` closes it.
+            //
+            // The cost is nothing that matters: the only cache left is the
+            // viewer's own browser, which is the one place the picture
+            // already is. Someone who has seen it keeps their copy either
+            // way -- that is true of every picture ever served -- but nobody
+            // new is served one after it comes down.
+            'Cache-Control': 'private, max-age=31536000, immutable',
             ETag: tag,
             'Access-Control-Allow-Origin': '*',
             // It is a picture and nothing else, whatever the bytes claim.
