@@ -54,7 +54,6 @@ are the only items Claude cannot do.
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
-| **0.12** | **Should being paid and signing in stay the same wallet?** — *building on joined for now, so this is a change of mind, not a blocker* | Moving a creator's payout address also moves who can open their dashboard — one column does both jobs. Decides whether a creator can be paid into a cold wallet, and what a backup wallet is backing up. See §5c.5. | A yes leaves it as built. A no splits owner from payee, which is cheap now and expensive once creators have sites. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
 ---
@@ -618,36 +617,59 @@ is locked.
 
 **If the wallet is gone.** Two ways back, approved 2026-12-23:
 
+Both of these recover the **signing-in** wallet, which is the one that cannot
+be replaced any other way. A lost *payout* wallet needs none of this: the owner
+simply names a new one, which is the point of keeping the two apart.
+
 1. **A backup wallet**, added at setup or later. Adding, changing or removing it
-   is itself signed by the main wallet, and the backup signs when it is added.
-   If the main wallet is lost, the backup and the new wallet together move the
-   payout address.
+   is itself signed by the signing-in wallet, and the backup signs when it is
+   added. If the signing-in wallet is lost, the backup and the new wallet
+   together hand the site over.
 2. **No backup: a request, then a wait of seven days.** The current wallet can
    cancel it at any point in that week, and nothing moves unless the user
    approves it themselves at the end. An unapproved request lapses. Identity is
    checked by the creator getting in touch through the account already listed on
    their own site — we ask for no identity documents and keep none.
 
-**Being paid and signing in are the same wallet — joined for now.**
-`sites.wallet` is both who owns a site and who gets paid, so moving the payout
-address also moves who can open the dashboard: the old wallet stops seeing the
-site, and its existing session can no longer add a service, change the hours,
-or move the money again. That is tested, not assumed.
+**A creator can be paid somewhere other than where they sign in — the user's
+call, 2026-12-23.** Their words: *"yea add the feature for creators to add a
+seperate wallet if they want."*
 
-Kept joined deliberately. It is what the approved community takeover already
-does — everything moves to the proposer's account in one step — and it means
-recovering the payout wallet recovers the account too, so the backup route
-hands somebody their dashboard back with nothing extra built. The cost is that
-a creator cannot be paid into a cold wallet without handing it their dashboard.
+Three wallets, and the screen should name them exactly like this:
 
-**So the screen must say this before either wallet signs:** *"This wallet also
-signs you in. After the change, only the new wallet can open this dashboard."*
-The recovery and backup screens need the same line.
+| | What it does |
+|---|---|
+| **Signs in** | `sites.wallet`. Owns the site, edits it, moderates its lists. |
+| **Gets paid** | `sites.payout_wallet`, optional. Receives money and nothing else. Null means the signing-in wallet is paid, which is the default. |
+| **Backup** | Not built. Recovers the **signing-in** wallet. |
 
-**Possible later addition, if a creator asks for it:** a separate payout
-address, with an owner wallet that signs in and a payout wallet that only
-receives. Not built, and not scheduled — it adds a second thing to lose and a
-second recovery path. §0.12 is the user's chance to ask for it instead.
+**Why that split needed care.** `treasuryFor()` was answering both "who owns
+this site" and "who gets paid", which was only ever safe because they were the
+same wallet by definition. It is now two functions — `ownerOf()` and
+`payeeFor()` — and every one of the seventeen callers was gone through. Four
+meant ownership: posting announcements as the owner, the wishlist moderator
+flag, the owner's own unlimited wishlist, and removing a wishlist item. The
+rest are money. Left as one function, a wallet whose only job was to receive
+money would have gained moderator powers over somebody else's wishlist.
+
+**What it takes to change each.** Both need a signature, never just a session.
+
+- **Gets paid**: the owner signs, and any newly named wallet signs too — that
+  second signature is what proves somebody holds it. Immediate the first time.
+  Replacing one that already exists waits 24 hours, and either the owner or the
+  wallet currently being paid can cancel in that window, with no signing flow
+  needed to stop it. So a lost payout wallet is simply replaced by the owner —
+  no recovery request.
+- **Signs in**: the two-signature flow, unchanged. It deliberately does *not*
+  move the payout wallet, and the screen must say so. It does record when
+  ownership moved, so a payout change in the next 24 hours waits as well — a
+  stolen signing-in wallet must not be able to redirect the money as its next
+  step.
+- The two sign **different words**, and their requests live in **different
+  tables**, so neither can be presented as the other.
+
+**For a community takeover (§4.7, not built):** ownership transfers to the
+proposer and the payout wallet is cleared, so the new owner is paid.
 
 **Still to settle before this is built:**
 

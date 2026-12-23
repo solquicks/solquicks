@@ -245,6 +245,12 @@ CREATE TABLE IF NOT EXISTS sites (
   -- Their own opening hours. Null hours_tz means not set up, and a service
   -- that needs a time then offers none rather than offering mine.
   -- hours_days is a JSON array of weekday numbers, Sunday 0 to Saturday 6.
+  -- Where the money goes, when that is not the owner wallet. Null means the
+  -- owner is paid. Only ever a destination: it never signs in, edits the site
+  -- or moderates anything. See ownerOf and payeeFor.
+  payout_wallet TEXT,
+  -- When ownership last moved, so a payout change can be held after it.
+  owner_changed_at INTEGER,
   hours_tz TEXT,
   hours_open INTEGER,
   hours_close INTEGER,
@@ -659,3 +665,30 @@ CREATE TABLE IF NOT EXISTS payout_nonces (
   used_at    INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_payout_nonces_site ON payout_nonces(site_slug, expires);
+
+-- A payout change waiting out its 24 hours. new_wallet null means going back
+-- to being paid at the owner wallet.
+CREATE TABLE IF NOT EXISTS payout_changes (
+  id            TEXT PRIMARY KEY,
+  site_slug     TEXT NOT NULL,
+  new_wallet    TEXT,
+  requested_by  TEXT NOT NULL,
+  effective_at  INTEGER NOT NULL,
+  applied_at    INTEGER,
+  cancelled_at  INTEGER,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payout_changes_due
+  ON payout_changes(site_slug, applied_at, cancelled_at, effective_at);
+
+-- Requests to change where the money goes, apart from the ones that hand a
+-- whole site over, so neither endpoint can find the other's.
+CREATE TABLE IF NOT EXISTS payee_nonces (
+  nonce       TEXT PRIMARY KEY,
+  site_slug   TEXT NOT NULL,
+  owner       TEXT NOT NULL,
+  new_wallet  TEXT,
+  expires     INTEGER NOT NULL,
+  used_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_payee_nonces_site ON payee_nonces(site_slug, expires);
