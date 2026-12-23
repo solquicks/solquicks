@@ -12,6 +12,7 @@ import {
   type EditorProps,
 } from './DashboardEditors';
 import DashboardAttention from './DashboardAttention';
+import DashboardEarnings from './DashboardEarnings';
 import DashboardWallets from './DashboardWallets';
 
 // A creator's own dashboard. Not in the menu: reached at #dashboard, and
@@ -176,6 +177,10 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
             {/* Above the editors on purpose: what is waiting on a creator
                 matters more than what they could change, and a task list
                 below six rows of settings is a task list nobody reads. */}
+            {/* Earnings first: the question a creator opens this page with
+                is how much they made. What is waiting on them comes next. */}
+            <DashboardEarnings token={token} site={site} />
+
             <DashboardAttention token={token} site={site} onChanged={load} />
 
             <div className="sw-card cd-card">
