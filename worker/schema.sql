@@ -251,6 +251,12 @@ CREATE TABLE IF NOT EXISTS sites (
   payout_wallet TEXT,
   -- When ownership last moved, so a payout change can be held after it.
   owner_changed_at INTEGER,
+  -- When the payout wallet last cancelled a change its owner asked for. Null
+  -- is the ordinary case; set, it means the owner's next request is held.
+  payee_refused_at INTEGER,
+  -- The owner's stop button. Set, the site quotes nothing new; orders already
+  -- quoted still settle, to the address each was shown.
+  payments_paused_at INTEGER,
   hours_tz TEXT,
   hours_open INTEGER,
   hours_close INTEGER,
@@ -676,10 +682,18 @@ CREATE TABLE IF NOT EXISTS payout_changes (
   effective_at  INTEGER NOT NULL,
   applied_at    INTEGER,
   cancelled_at  INTEGER,
+  -- Set when the payout wallet has already stopped a change this owner asked
+  -- for. The row waits for a person instead of for the clock: neither side
+  -- should win a dispute by repeating itself.
+  held_at       INTEGER,
   created_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_payout_changes_due
   ON payout_changes(site_slug, applied_at, cancelled_at, effective_at);
+-- One waiting change per site, enforced here rather than by a read-then-write
+-- at the endpoint, which two requests started at the same instant both pass.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payout_changes_one_waiting
+  ON payout_changes(site_slug) WHERE applied_at IS NULL AND cancelled_at IS NULL;
 
 -- Requests to change where the money goes, apart from the ones that hand a
 -- whole site over, so neither endpoint can find the other's.
