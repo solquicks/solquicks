@@ -226,7 +226,11 @@ export default function SiteApp() {
         ))}
 
         <Footer />
-        <PoweredBadge />
+        {/* Off the dashboard, like the ad banner above it. The badge is how
+            the next creator finds us, and the only person who can open this
+            page is a creator who has already found us -- meanwhile it floats
+            over the Change button beside "Gets paid" on a phone. */}
+        {active !== 'dashboard' && <PoweredBadge />}
       </div>
 
       {noSite && (
