@@ -28,6 +28,7 @@ import Particles from './Particles';
 import WalletManager from './WalletManager';
 import Profile from './Profile';
 import Revenue from './Revenue';
+import Dashboard from './Dashboard';
 import TokenCheck from './TokenCheck';
 import WalletModal from './WalletModal';
 
@@ -158,8 +159,11 @@ export default function SiteApp() {
           onProfile={() => switchTab('account')}
           onLogout={disconnect}
         />
-        <SponsorSlot onBook={() => switchTab('book')} />
-        <Profile collapsed={active !== 'links'} creator={creator} />
+        {/* Not on the dashboard. A creator looking at their own takings should
+            not be sold our advertising space above them -- and the profile
+            header below it belongs to the site, not to the person editing it. */}
+        {active !== 'dashboard' && <SponsorSlot onBook={() => switchTab('book')} />}
+        {active !== 'dashboard' && <Profile collapsed={active !== 'links'} creator={creator} />}
         <div className="divider"></div>
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
@@ -204,6 +208,8 @@ export default function SiteApp() {
               <TokenCheck />
             ) : t.tab === 'revenue' ? (
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
+            ) : t.tab === 'dashboard' ? (
+              <Dashboard active={active === 'dashboard'} onConnect={connectAndWait} />
             ) : t.tab === 'account' ? (
               <Account active={active === 'account'} onConnect={connectAndWait} onSwitch={switchTab} />
             ) : t.tab === 'wishlist' ? (
@@ -220,7 +226,11 @@ export default function SiteApp() {
         ))}
 
         <Footer />
-        <PoweredBadge />
+        {/* Off the dashboard, like the ad banner above it. The badge is how
+            the next creator finds us, and the only person who can open this
+            page is a creator who has already found us -- meanwhile it floats
+            over the Change button beside "Gets paid" on a phone. */}
+        {active !== 'dashboard' && <PoweredBadge />}
       </div>
 
       {noSite && (

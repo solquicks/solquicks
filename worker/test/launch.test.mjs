@@ -2222,4 +2222,122 @@ section('the wallet being paid cannot shut the shop');
     { token: signIn(env, owner.address), body: { site: 'ripple', paused: true } });
   eq('while the owner may', mine.status, 200);
 }
+
+section('Needs attention lists what is waiting, and only that');
+{
+  // The design's rule is that only a deadline or a person waiting belongs
+  // here, because a list that cries wolf stops being read. These assertions
+  // are mostly about what is NOT on the list.
+  const env = freshEnv();
+  await create(env, {});
+  const token = signIn(env, CREATOR);
+  const now = Date.now();
+  const DAY = 24 * HOUR;
+
+  // A real service row, so the list is tested naming it rather than falling
+  // back to its id.
+  await call(env, 'POST', '/api/site/services', {
+    token, body: { site: 'ripple', ref: 'intro', name: 'Intro call', mode: 'slot', minutes: 30, price: 100 },
+  });
+
+  let n = 0;
+  const booking = (o) => {
+    n += 1;
+    env._db.prepare(
+      'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
+      'discount_pct, total_usd, status, name, created_at, site_slug) ' +
+      'VALUES (?, ?, ?, ?, ?, 30, 100, 0, 0, ?, ?, ?, ?, ?)'
+    ).run('bk' + n, o.wallet || null, o.type || 'intro', o.mode, o.startsAt || null,
+      o.total === undefined ? 100 : o.total, o.status, o.who || 'Ada',
+      o.created || now, o.site === undefined ? 'ripple' : o.site);
+    return 'bk' + n;
+  };
+
+  const list = async () => (await call(env, 'GET', '/api/site/attention?site=ripple', { token })).body;
+
+  const enquiry = booking({ mode: 'enquiry', status: 'enquiry', total: 0, created: now - 2 * DAY });
+  const work = booking({ mode: 'async', status: 'paid' });
+  const soon = booking({ mode: 'slot', status: 'confirmed', startsAt: now + 6 * HOUR });
+
+  // Each of these is a thing a creator might think belongs here and does not.
+  booking({ mode: 'slot', status: 'confirmed', startsAt: now + 20 * DAY });
+  booking({ mode: 'slot', status: 'held', startsAt: now + 6 * HOUR });
+  booking({ mode: 'async', status: 'expired' });
+  booking({ mode: 'async', status: 'refund' });
+  booking({ mode: 'slot', status: 'confirmed', startsAt: now - 3 * HOUR });
+  // Somebody else's storefront.
+  booking({ mode: 'enquiry', status: 'enquiry', total: 0, site: 'elsewhere' });
+
+  const first = await list();
+  eq('three things are waiting, and only three', first.items.length, 3);
+  const refs = first.items.map((i) => i.ref);
+  ok('the unanswered question is one', refs.includes(enquiry), refs.join(','));
+  ok('the paid work nobody has done is another', refs.includes(work), refs.join(','));
+  ok('and the hour that is nearly here', refs.includes(soon), refs.join(','));
+
+  const kinds = {};
+  for (const i of first.items) kinds[i.ref] = i.kind;
+  eq('an enquiry is named as one', kinds[enquiry], 'enquiry');
+  eq('paid work is named as work', kinds[work], 'work');
+  eq('a near hour is named as soon', kinds[soon], 'soon');
+  eq('and the service is named, not its id',
+    first.items.find((i) => i.ref === work).service, 'Intro call');
+
+  // What it refuses to count, stated as assertions rather than left implied.
+  ok('a booking three weeks out is in the diary, not on this list', !refs.includes('bk4'), refs.join(','));
+  ok('an unpaid hold is not a person waiting on the creator', !refs.includes('bk5'), refs.join(','));
+  ok('expired work is not waiting on anybody', !refs.includes('bk6'), refs.join(','));
+  ok('nor is a refund', !refs.includes('bk7'), refs.join(','));
+  ok('an hour that has already passed is not coming', !refs.includes('bk8'), refs.join(','));
+  ok("and another storefront's enquiry is theirs, not this creator's", !refs.includes('bk9'), refs.join(','));
+
+  // It says what it cannot count yet rather than letting a creator read an
+  // empty list as nothing waiting.
+  ok('it names what it is not counting', first.notCounted.includes('orders to ship'),
+    JSON.stringify(first.notCounted));
+
+  // Marking one done is the only way anything leaves.
+  const done = (ref, who) => call(env, 'POST', '/api/site/attention/done',
+    { token: who === undefined ? token : who, body: { site: 'ripple', ref: ref } });
+  eq('a stranger cannot clear a creator\'s list', (await done(enquiry, signIn(env, wallet(77)))).status, 404);
+  eq('nor can somebody signed out', (await done(enquiry, null)).status, 401);
+  eq("and a ref from another storefront is not theirs to clear", (await done('bk9')).status, 404);
+  eq('the owner can', (await done(enquiry)).status, 200);
+  eq('and it is gone from the list', (await list()).items.length, 2);
+  eq('clearing the same one twice is refused rather than silently fine',
+    (await done(enquiry)).status, 404);
+
+  // Reading it at all is the owner's alone.
+  eq('a stranger cannot read the list',
+    (await call(env, 'GET', '/api/site/attention?site=ripple', { token: signIn(env, wallet(78)) })).status, 404);
+  eq('nor can somebody signed out',
+    (await call(env, 'GET', '/api/site/attention?site=ripple', { token: null })).status, 401);
+}
+
+section('a paused till and a waiting payout change are on the list too');
+{
+  // Neither has a person waiting, but both cost a creator money every hour
+  // they are forgotten, which is the same test.
+  const env = freshEnv();
+  await create(env, {});
+  const token = signIn(env, CREATOR);
+  const at = async () => (await call(env, 'GET', '/api/site/attention?site=ripple', { token })).body;
+
+  const quiet = await at();
+  eq('nothing is wrong to begin with', quiet.paymentsPaused, false);
+  eq('and nothing is waiting to move', quiet.payoutChange, null);
+
+  await call(env, 'POST', '/api/site/pause', { token, body: { site: 'ripple', paused: true } });
+  eq('a stopped till shows here', (await at()).paymentsPaused, true);
+
+  env._db.prepare(
+    'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)'
+  ).run('pc1', 'ripple', wallet(55), CREATOR, Date.now() + 24 * HOUR, Date.now());
+  const withChange = await at();
+  eq('so does a payout change that has not landed yet', withChange.payoutChange.to, wallet(55));
+  ok('with when it lands', withChange.payoutChange.effectiveAt > Date.now(),
+    String(withChange.payoutChange.effectiveAt));
+}
+
 finish();

@@ -6,7 +6,7 @@
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
-  | 'portfolio' | 'check' | 'revenue' | 'account';
+  | 'portfolio' | 'check' | 'revenue' | 'account' | 'dashboard';
 
 export interface Partner { name: string; logo?: string; what?: string }
 
@@ -62,6 +62,10 @@ export const TABS: TabDef[] = [
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
   { tab: 'revenue', name: 'Revenue', hidden: true },
+  // A creator's own dashboard. Hidden until all three parts of it exist and a
+  // creator can be emailed about their own bookings -- showing them a page
+  // that cannot tell them about a booking would be worse than no page.
+  { tab: 'dashboard', name: 'Your dashboard', hidden: true },
   // Reached from the wallet chip's own menu, not the nav: it is the member's
   // page, not another thing the site sells.
   { tab: 'account', name: 'Profile', note: 'Your name, your email, your wishlist', icon: '☻', hidden: true },
