@@ -46,7 +46,7 @@ async function open(path, { live = null, override = null } = {}) {
     const url = new URL(route.request().url());
     let body = {};
     if (url.pathname === '/api/banner/live') body = { slot: live };
-    if (url.pathname === '/api/wishlist') body = { mine: [], members: [], items: [] };
+    if (url.pathname === '/api/wishlist') body = { community: [], owner: [], buying: false };
     if (url.pathname === '/api/banner/event') events.push(JSON.parse(route.request().postData() || '{}'));
     if (url.pathname === '/api/site') {
       const slug = url.searchParams.get('slug');
