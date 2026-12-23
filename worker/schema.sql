@@ -105,7 +105,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   -- who this was quoted to, read back at settle (migration 020)
   pay_to TEXT,
   -- set when this session was redeemed from a bundle rather than bought on its own
-  bundle_ref TEXT);
+  bundle_ref TEXT,
+  -- when the creator marked it dealt with, so it leaves Needs attention (023)
+  handled_at INTEGER);
 
 -- A basket paid for in one go. The bookings and ad runs inside it each hold
 -- their own slot from the moment they are added; this row only carries the

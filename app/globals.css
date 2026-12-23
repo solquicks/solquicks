@@ -3260,3 +3260,14 @@
   border-left: var(--line);
   border-radius: 0 var(--radius) var(--radius) 0;
 }
+
+/* One thing waiting on the creator: an icon, what it is, and the way to
+   clear it. Same row rhythm as the editors so the page reads as one page. */
+.cd-task {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 0; border-top: 1px solid rgba(46, 36, 64, 0.12);
+}
+.cd-task:first-of-type { border-top: 0; }
+.cd-task-ic { font-size: 1.3rem; line-height: 1; flex: 0 0 auto; }
+.cd-task .cd-t { flex: 1 1 auto; min-width: 0; }
+.cd-not-counted { margin-top: 14px; font-size: 0.82rem; opacity: 0.75; }

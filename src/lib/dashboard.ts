@@ -120,3 +120,43 @@ export function hoursLine(h: Hours | null): string {
   const two = (n: number) => String(n).padStart(2, '0') + ':00';
   return [...h.days].sort().map((d) => DAY[d]).join(' ') + ' · ' + two(h.open) + '–' + two(h.close) + ' · ' + h.tz;
 }
+
+export interface AttentionItem {
+  ref: string;
+  kind: 'enquiry' | 'work' | 'soon';
+  service: string;
+  who: string | null;
+  startsAt: number | null;
+  waitingSince: number;
+  paid: number | null;
+}
+
+export interface Attention {
+  items: AttentionItem[];
+  paymentsPaused: boolean;
+  payoutDisputed: boolean;
+  payoutChange: PayoutChange | null;
+  notCounted: string[];
+}
+
+export const attentionFor = (t: string, site: string) =>
+  send<Attention>('/api/site/attention?site=' + encodeURIComponent(site), t, 'GET');
+export const markHandled = (t: string, site: string, ref: string) =>
+  send<{ ok: true }>('/api/site/attention/done', t, 'POST', { site, ref });
+
+/** "3 days" / "4 hours" / "just now" — how long somebody has been waiting. */
+export function waitedFor(since: number): string {
+  const ms = Date.now() - since;
+  const days = Math.floor(ms / 86400000);
+  if (days >= 1) return days === 1 ? '1 day' : days + ' days';
+  const hours = Math.floor(ms / 3600000);
+  if (hours >= 1) return hours === 1 ? '1 hour' : hours + ' hours';
+  return 'just now';
+}
+
+/** "Friday 2 Jan, 7:00pm", in the reader's own timezone. */
+export function whenLine(at: number): string {
+  return new Date(at).toLocaleString(undefined, {
+    weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+  });
+}

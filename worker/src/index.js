@@ -1141,7 +1141,8 @@ const RATE_RULES = [
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
   // A creator reading and changing their own site. Reading happens on every
   // visit to the dashboard; changing is a deliberate act and far rarer.
-  { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/site/mine', '/api/site/attention'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/site/attention/done'], name: 'siteattention', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Tighter than the rest of the dashboard: this one moves where money goes.
@@ -1463,7 +1464,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-paused-till-takes-nothing-from-anywhere-2026-12-23';
+const BUILD = 'a-list-of-what-is-actually-waiting-on-you-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4302,6 +4303,11 @@ function discountPctFor(tier) {
 }
 const MIN_LEAD_HOURS = 24;
 const HOLD_MINUTES = 20;
+
+/// How near an hour has to be before it is something to act on rather than
+/// something in the diary. Two days: long enough to rearrange a morning,
+/// short enough that a booking three weeks out is not nagging anybody.
+const ATTENTION_SOON_MS = 2 * 24 * 60 * 60 * 1000;
 const BOOKING_HORIZON_DAYS = 30;
 
 // Working hours in the fox's own timezone. Stored as local hours and resolved
@@ -9169,6 +9175,107 @@ export default {
       //
       // Only the owner, not the payout wallet: a wallet that exists to receive
       // money has no business closing the shop.
+      // What is waiting on the creator, and nothing else.
+      //
+      // The rule the design sets is that only a deadline or a person waiting
+      // belongs here, because a list that cries wolf stops being read. So
+      // this counts three things and refuses to pad: somebody who asked a
+      // question and has had no answer, somebody who has paid for work and
+      // is waiting for it, and an hour that is nearly here. Everything else a
+      // creator might like to know is Earnings, not attention.
+      //
+      // Two things the approved design shows are deliberately absent rather
+      // than faked: orders to ship, which cannot exist until the merch
+      // checkout does, and the domain renewal, which needs domains we do not
+      // register yet. They are named as missing by the page instead.
+      if (path === '/api/site/attention' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        // ownsSite, not payeeFor: a wallet that only receives money has no
+        // business reading who asked this creator what.
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const now = Date.now();
+        const rows = await env.DB.prepare(
+          'SELECT ref, type_id, mode, status, starts_at, total_usd, name, created_at ' +
+          'FROM bookings WHERE site_slug = ? AND handled_at IS NULL AND (' +
+          // asked a question, no answer yet
+          "  status = 'enquiry'" +
+          // paid for work and waiting for it
+          "  OR (mode = 'async' AND status IN ('paid', 'confirmed'))" +
+          // an hour that is nearly here
+          "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? AND starts_at < ?)" +
+          ') ORDER BY COALESCE(starts_at, created_at) LIMIT 50'
+        ).bind(site, now, now + ATTENTION_SOON_MS).all();
+
+        const names = {};
+        for (const t of await serviceCard(env, site, true)) names[t.id] = t.name;
+        const items = ((rows && rows.results) || []).map(function (r) {
+          const kind = r.status === 'enquiry' ? 'enquiry' : (r.mode === 'async' ? 'work' : 'soon');
+          return {
+            ref: r.ref, kind: kind,
+            service: names[r.type_id] || r.type_id,
+            who: r.name || null,
+            startsAt: r.starts_at || null,
+            waitingSince: r.created_at,
+            paid: r.status === 'enquiry' ? null : r.total_usd,
+          };
+        });
+
+        // Their own till being off is the one piece of site state that belongs
+        // here: it has no deadline, but every hour it stays on is an hour they
+        // are not being paid, and it is the easiest thing to set and forget.
+        const row = await env.DB.prepare(
+          'SELECT payments_paused_at, payee_refused_at FROM sites WHERE slug = ?'
+        ).bind(site).first();
+        const change = await env.DB.prepare(
+          'SELECT new_wallet, effective_at, held_at FROM payout_changes WHERE site_slug = ? ' +
+          'AND applied_at IS NULL AND cancelled_at IS NULL LIMIT 1'
+        ).bind(site).first();
+
+        return json(request, env, {
+          items: items,
+          paymentsPaused: !!(row && row.payments_paused_at),
+          payoutDisputed: !!(row && row.payee_refused_at),
+          payoutChange: change
+            ? { to: change.new_wallet, effectiveAt: change.held_at ? null : change.effective_at,
+                held: !!change.held_at }
+            : null,
+          // Named so the page can say what it is not showing rather than
+          // leaving a creator to assume nothing is waiting.
+          notCounted: ['orders to ship', 'domain renewal'],
+        });
+      }
+
+      // Marking one dealt with. The only way anything leaves the list above.
+      if (path === '/api/site/attention/done' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const ref = typeof body.ref === 'string' ? body.ref : '';
+        if (!ref) return json(request, env, { error: 'which one?' }, 400);
+        // Scoped to the site as well as the ref: a ref from somebody else's
+        // storefront must not be markable from this one.
+        const hit = await env.DB.prepare(
+          'UPDATE bookings SET handled_at = ? WHERE ref = ? AND site_slug = ? AND handled_at IS NULL'
+        ).bind(Date.now(), ref, site).run();
+        if (hit.meta.changes !== 1) {
+          return json(request, env, { error: 'nothing of yours by that reference' }, 404);
+        }
+        // Deliberately reversible: this marks a creator's own note to
+        // themselves, not the booking's state, and nobody is paid or refunded
+        // by it. Getting it wrong should cost a click, not a support message.
+        return json(request, env, { ok: true });
+      }
+
       if (path === '/api/site/pause' && request.method === 'POST') {
         const wallet = await getSession(request, env);
         if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);

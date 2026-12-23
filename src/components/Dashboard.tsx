@@ -11,6 +11,7 @@ import {
   BrandEditor, HoursEditor, IdentityEditor, MerchEditor, PagesEditor, ServicesEditor,
   type EditorProps,
 } from './DashboardEditors';
+import DashboardAttention from './DashboardAttention';
 import DashboardWallets from './DashboardWallets';
 
 // A creator's own dashboard. Not in the menu: reached at #dashboard, and
@@ -172,6 +173,11 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
         ];
         return (
           <section key={site.slug} className="cd-site">
+            {/* Above the editors on purpose: what is waiting on a creator
+                matters more than what they could change, and a task list
+                below six rows of settings is a task list nobody reads. */}
+            <DashboardAttention token={token} site={site} onChanged={load} />
+
             <div className="sw-card cd-card">
               <div className="cd-hd">
                 {/* The name as well as the address, because a creator with two
