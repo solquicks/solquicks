@@ -15,7 +15,7 @@ whatever order they are numbered in below.
 1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
 2. **Wishlist redesign** — §5 — **shipped and live** (PR 125)
 3. **Creator dashboard** — §5c — **building**; Edit my site API shipped (PR 126)
-4. **Homepage** — §3 — **design approved 2026-12-23**, build after the dashboard
+4. **Homepage** — §3 — **built 2026-12-23**, in review before it goes live
 
 Then, in this order, after all four are done:
 
@@ -118,7 +118,31 @@ volume and liquidity, so the page has what it needs to sort.
 
 ---
 
-## 3 — Homepage  ← **design approved 2026-12-23**
+## 3 — Homepage  ← **built 2026-12-23, waiting on the user's eye**
+
+**Built.** The page is on `feat/homepage-23-12-2026`: `src/components/home/`
+(`Home.tsx`, `BusinessCard.tsx`, `HomeAd.tsx`), `app/home.css`, pictures in
+`public/img/home/`. It is the first tab, and the one a bare URL opens; a
+creator storefront still opens on its own links page. Screenshots of the built
+page, desktop and phone, are in `docs/mockups/homepage/`.
+
+Everything on it is live data: the booking rates come from
+`/api/booking/types`, the plushie price and stock from `/api/store`, the ad
+band from the same slot the rest of the site reads. Both ad states are built,
+and a picture that is not 3/1, a long sponsor name or headline, and a booked
+ad with no picture were each checked in the browser.
+
+**One deviation from the approved design, and why.** The Launch diagram's four
+earning streams were Swap fees, Bookings, Merch and Ad space. Merch still links
+out to our own store with no per-creator checkout (§5c.4 is still queued), so
+that tile would have promised money a creator's site cannot take. It now reads
+**Wishlist**, which is live and already counted in the Earnings card. Put Merch
+back once the creator checkout ships.
+
+**Still open:** whether the new ad band replaces the site-wide `SponsorSlot`
+everywhere, or stays on the homepage only. It is homepage-only today, because
+this section says not to restyle the rest of the site in this PR.
+
 
 Today the homepage is the contact page. It becomes a **scrollable, interactive
 page that connects you to every top feature.**

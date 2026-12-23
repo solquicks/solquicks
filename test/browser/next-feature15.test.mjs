@@ -95,7 +95,7 @@ for (const [name, brand] of [
   await close();
 }
 {
-  const { page, close } = await open(env, env.NEW, '/');
+  const { page, close } = await open(env, env.NEW, '/#links');
   await page.waitForSelector('#site-handle');
   eq('our own site is untouched', await style(page, 'body', 'background-color'), 'rgb(217, 228, 235)');
   eq('and carries no brand mark', await page.evaluate(() => document.documentElement.dataset.brand), undefined);

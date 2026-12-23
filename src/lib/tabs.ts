@@ -4,7 +4,7 @@
 // page cannot drift apart.
 
 export type TabId =
-  | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
+  | 'home' | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
   | 'portfolio' | 'check' | 'revenue' | 'account' | 'dashboard';
 
@@ -35,6 +35,10 @@ export interface TabDef {
 }
 
 export const TABS: TabDef[] = [
+  // solquicks.com's own front page, and what the bare address opens here. A
+  // creator's site does not have it: their front page is their Contact, and
+  // this look -- the fox, the fur orange, the bandana -- is ours, not theirs.
+  { tab: 'home', name: 'Home', note: 'Everything on the site, in one scroll', icon: '⌂', hidden: true },
   // The Contact half of Book The Fox, and still the page the bare address opens.
   // Hidden because the bar lists the pair once, under `book`. A creator's site
   // has no such pair, so it lists Contact in its menu (see SiteApp).

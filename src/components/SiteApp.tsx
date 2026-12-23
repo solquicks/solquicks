@@ -10,6 +10,7 @@ import { onrampReturn } from '@/lib/onramp';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
 import Contact from './Contact';
+import Home from './home/Home';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
 import BookTabs from './BookTabs';
@@ -51,7 +52,14 @@ let started = false; // session/wallet restore runs once, even under React Stric
 
 export default function SiteApp() {
   const { creator, noSite, wallet } = useSiteState();
-  const [active, setActive] = useState('links');
+  // Where the bare address lands. Ours is the homepage; a creator's is their
+  // Contact, which is their front page and always has been. Held in a ref as
+  // well, because the hash listener is set up once and would otherwise close
+  // over whichever value `creator` had before it loaded.
+  const home = creator ? 'links' : 'home';
+  const homeRef = useRef(home);
+  homeRef.current = home;
+  const [active, setActive] = useState('home');
   const [modal, setModal] = useState(false);
   // Anything waiting on the connect sheet (paying with a wallet) carries on once it closes.
   const modalWaiters = useRef<(() => void)[]>([]);
@@ -92,7 +100,8 @@ export default function SiteApp() {
     setActive(tab);
     // Remember the tab so a refresh lands where you were, and a tab can be linked to.
     try {
-      window.history.replaceState(null, '', tab === 'links' ? window.location.pathname : '#' + hashFor(tab));
+      const bare = tab === homeRef.current;
+      window.history.replaceState(null, '', bare ? window.location.pathname : '#' + hashFor(tab));
     } catch {
       /* ignore */
     }
@@ -111,7 +120,7 @@ export default function SiteApp() {
       if (tab && tabDef(tab)) setActive(tab);
     }
     const onHash = () => {
-      const tab = tabForHash(window.location.hash.replace('#', '') || 'links');
+      const tab = tabForHash(window.location.hash.replace('#', '') || homeRef.current);
       if (tabDef(tab)) setActive(tab);
     };
     window.addEventListener('hashchange', onHash);
@@ -120,7 +129,7 @@ export default function SiteApp() {
 
   // A page nobody put on this creator's site is not reachable by its address either.
   useEffect(() => {
-    if (!available.has(active)) setActive('links');
+    if (!available.has(active)) setActive(homeRef.current);
   }, [available, active]);
 
   useEffect(() => {
@@ -162,13 +171,19 @@ export default function SiteApp() {
         {/* Not on the dashboard. A creator looking at their own takings should
             not be sold our advertising space above them -- and the profile
             header below it belongs to the site, not to the person editing it. */}
-        {active !== 'dashboard' && <SponsorSlot onBook={() => switchTab('book')} />}
-        {active !== 'dashboard' && <Profile collapsed={active !== 'links'} creator={creator} />}
-        <div className="divider"></div>
+        {/* The homepage has its own ad band and its own hero, so the shared
+            banner and the profile header would be a second of each. */}
+        {active !== 'dashboard' && active !== 'home' && <SponsorSlot onBook={() => switchTab('book')} />}
+        {active !== 'dashboard' && active !== 'home' && (
+          <Profile collapsed={active !== 'links'} creator={creator} />
+        )}
+        {active !== 'home' && <div className="divider"></div>}
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
-            {t.tab === 'links' ? (
+            {t.tab === 'home' ? (
+              <Home active={active === 'home'} onSwitch={switchTab} />
+            ) : t.tab === 'links' ? (
               <>
                 {!creator && <BookTabs side="links" onSwitch={switchTab} />}
                 <Contact creator={creator} />
@@ -230,7 +245,7 @@ export default function SiteApp() {
             the next creator finds us, and the only person who can open this
             page is a creator who has already found us -- meanwhile it floats
             over the Change button beside "Gets paid" on a phone. */}
-        {active !== 'dashboard' && <PoweredBadge />}
+        {active !== 'dashboard' && active !== 'home' && <PoweredBadge />}
       </div>
 
       {noSite && (

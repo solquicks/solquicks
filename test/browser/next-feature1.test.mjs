@@ -68,7 +68,7 @@ const cards = (page) => page.$$eval('#panel-links .link-card', (els) => els.map(
 try {
   console.log('main site');
   {
-    const { page, errors } = await open('/');
+    const { page, errors } = await open('/#links');
     await page.waitForSelector('#panel-links.active .link-card');
     const mine = await cards(page);
     eq('seven links, as before', mine.map((c) => c.name).join(','),
@@ -96,7 +96,7 @@ try {
     eq('at the address it always had', await page.evaluate(() => location.hash), '#book');
     await page.click('.panel.active .bk-switch button:has-text("Contact")');
     await page.waitForSelector('#panel-links.active');
-    eq('and Contact at the bare address', await page.evaluate(() => location.hash), '');
+    eq('and Contact at its own address', await page.evaluate(() => location.hash), '#links');
     await page.waitForTimeout(600); // the switch's own address change settles first
     for (const [hash, panel] of [['#services', 'book'], ['#contact', 'links'], ['#book', 'book'], ['#links', 'links']]) {
       await page.evaluate((h) => { location.hash = h; }, hash);
@@ -143,7 +143,7 @@ try {
 
   console.log('sponsored slot, unsold');
   {
-    const { page, errors, events } = await open('/');
+    const { page, errors, events } = await open('/#links');
     await page.waitForSelector('#banner.visible');
     eq('says it is available', (await page.textContent('#banner-tag')).trim(), 'Available');
     eq('pitches itself', (await page.textContent('#banner-art')).trim(), 'Your advertising space here');
@@ -160,7 +160,7 @@ try {
   console.log('sponsored slot, booked');
   {
     const live = { sponsor: 'Acme', headline: 'Rockets, cheap', url: 'https://acme.test/go', image_url: 'https://img.test/acme.png' };
-    const { page, errors, events } = await open('/', { live });
+    const { page, errors, events } = await open('/#links', { live });
     await page.waitForSelector('#banner.visible');
     eq('sponsored tag', (await page.textContent('#banner-tag')).trim(), 'Sponsored');
     eq('their headline', (await page.textContent('#banner-headline')).trim(), 'Rockets, cheap');
@@ -182,7 +182,7 @@ try {
 
   console.log('sponsored slot, manual override and a bad link');
   {
-    const { page } = await open('/', { override: { sponsor: 'Off-platform', headline: 'Hi', url: 'javascript:alert(1)', emoji: '🚀' } });
+    const { page } = await open('/#links', { override: { sponsor: 'Off-platform', headline: 'Hi', url: 'javascript:alert(1)', emoji: '🚀' } });
     await page.waitForSelector('#banner.visible');
     eq('banner.json is used when nothing is booked', (await page.textContent('#banner-sponsor')).trim(), 'Off-platform');
     eq('its emoji when it has no image', (await page.textContent('#banner-art')).trim(), '🚀');
@@ -190,7 +190,7 @@ try {
     await page.close();
   }
   {
-    const { page } = await open('/', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
+    const { page } = await open('/#links', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
     await page.waitForSelector('#banner.visible');
     eq('an expired override is not shown', (await page.textContent('#banner-tag')).trim(), 'Available');
     await page.close();

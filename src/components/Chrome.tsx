@@ -33,10 +33,10 @@ export function PoweredBadge() {
   );
 }
 
-interface Slot { sponsor?: string; headline?: string; url?: string; image?: string; emoji?: string }
+export interface Slot { sponsor?: string; headline?: string; url?: string; image?: string; emoji?: string }
 
 /** Live ads come from the booking system; banner.json `active` is the manual override for anything sold off-platform. */
-async function loadSlot(): Promise<Slot | null> {
+export async function loadSlot(): Promise<Slot | null> {
   try {
     const d = await (await fetch(POINTS_API + '/api/banner/live')).json();
     if (d && d.slot) return { sponsor: d.slot.sponsor, headline: d.slot.headline, url: d.slot.url, image: d.slot.image_url };
@@ -49,7 +49,7 @@ async function loadSlot(): Promise<Slot | null> {
   return null;
 }
 
-function countBanner(slot: string, kind: 'view' | 'click'): void {
+export function countBanner(slot: string, kind: 'view' | 'click'): void {
   fetch(POINTS_API + '/api/banner/event', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -247,7 +247,7 @@ try {
   console.log('arriving on a shared link (?r=)');
   {
     const b = await open(NEW, '/?r=fox-q7w8', {});
-    await b.page.waitForSelector('#panel-links.active');
+    await b.page.waitForSelector('#panel-home.active');
     eq('the code is kept for later', await b.page.evaluate(() => localStorage.getItem('fox_invite_code')), 'FOX-Q7W8');
     eq('and taken out of the address bar', new URL(b.page.url()).search, '');
     await b.close();
