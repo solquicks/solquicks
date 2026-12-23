@@ -151,20 +151,90 @@ token project running a swap want different front doors.
 ### 4.4 They choose a domain
 Registered **through Doma**, with **our markup on top**.
 
-All domains are held in **our main account**, so the referrals come to us —
-we become the **.sol and domain launchpad for Doma**, for creators and projects.
+**Who owns it — changed 2026-12-23. The creator owns the domain, not us.**
+
+> ⚠️ This reverses what this section said before, which came from the user's own
+> walk-through: *"control all the domains from our main account so we get all the
+> referrals and basically act as the .sol and domain launchpad for doma."* The
+> reversal is recorded as decided. What has **not** been worked through is the
+> consequence: the launchpad idea rested on holding the domains, so whether the
+> referrals still come to us when the creator is the owner is now an open
+> question, and one for Doma rather than for us. Do not treat the launchpad
+> ambition as still true without checking it.
+
+**Renewals** — the user's rule, and the reason this belongs in the dashboard's
+"needs attention" (§5c.2):
+
+- Reminders start **90 days** before renewal.
+- If they have neither responded nor renewed by **30 days** before expiry,
+  **100% of that site's revenue is diverted** until the renewal is paid.
+
+Four rules the tracking session added and the user did not object to. Treat them
+as agreed but not as the user's own words:
+
+- Divert **only up to the amount owed**, never more.
+- **Never pay a renewal before the money is in hand.** We are not fronting it.
+- The creator **agrees to the diversion at signup**, not when it happens.
+- If it is still unpaid **at expiry** the domain lapses and the site falls back
+  to `<slug>.solquicks.com` — so the site survives losing the domain.
 
 - [ ] Research what Doma's registrar programme actually requires (see 0.6)
 - [ ] Markup model and pricing
-- [ ] Domain held by us, used by them — and what happens if they leave
+
+**Blocked on Doma, and their public docs do not cover any of it:** prices,
+whether a non-owner can pay somebody else's renewal *(the whole diversion rule
+depends on this one)*, transfers out, and referrals.
 
 ### 4.5 Token — **deliberately not in the initial flow**
 Set up **after** the site is built. They then choose to launch it **before the
 site goes live**, or later. Never a step they have to pass through to get a
 site.
 
-### 4.6 Which brings up: a liquidity pool, live on the site
-If creators launch tokens, the site needs a pool feature. Scope not yet set.
+### 4.6 The creator's token page — a later feature, not scheduled
+
+Named after their `$TICKER`. **Staking and a liquidity pool as one feature**,
+not two. Nothing here is on the build order; it is written down so the
+decisions below are not lost.
+
+### 4.7 Community takeover vote
+
+Part of the token page. The user's decisions, recorded as given:
+
+- **Proposing** costs **1% of the token supply, burned.** The proposer picks a
+  **3, 7 or 30 day** window. **The burn is not returned if the vote fails.**
+- **Passes instantly at 69% of staked tokens voting yes.** No minimum turnout,
+  and **no snapshot** — people can stake and vote before or after a proposal
+  exists.
+- **Votes follow the stake, live.** Unstaking removes the vote; restaking from
+  any wallet restores the voting power. Locking is optional.
+
+> ⚠️ Read those three together before building any of it. With no snapshot and
+> no turnout floor, the threshold is 69% of *whatever happens to be staked at
+> that moment* — so if little is staked, a small holding decides it, and anyone
+> may buy, stake and vote inside the proposal's own window. The burn is the only
+> real cost of trying. **The tracking session reports the user chose this
+> knowing that risk**, so it is recorded rather than argued with; it is written
+> out in full here because it is the kind of thing that reads as a bug later.
+
+**On passing, these move to the proposer's solquicks.com account:** site,
+settings, slug, domain, future revenue *including the swap share*, pool fees,
+token controls.
+
+**Stays with the founder:** personal wallet, money already paid out, their own
+login and profile.
+
+**Open, and needed before this can be built:**
+
+- Customers' private details from past orders transfer to **nobody**
+  automatically. **Unshipped orders still have no rule** — somebody has to ship
+  them.
+- Creators must **see and accept these rules before attaching a token**, not
+  before taking over.
+- Once a token is attached the domain would have to sit in a **neutral holding
+  contract**. Whether Doma supports that is unconfirmed — and note it pulls
+  against §4.4's "the creator owns the domain".
+- Staking holds **other people's tokens**, so any program needs a security
+  review, and **no mainnet deploy without the user's explicit "deploy it"**.
 
 ---
 
