@@ -974,7 +974,7 @@ const RATE_RULES = [
   // visit to the dashboard; changing is a deliberate act and far rarer.
   { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
-  { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
+  { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1204,6 +1204,26 @@ async function logError(env, route, message) {
   } catch (e) { /* logging must never itself break a request */ }
 }
 
+/// The customer's line in an alert, or a note that they are not mine to pass on.
+///
+/// Every alert goes to one Telegram chat -- this site's -- so a row booked on
+/// a creator's site must never carry the name, the contact or anything the
+/// customer wrote. Knowing a sale happened on the platform is a different
+/// thing from being handed somebody else's customer.
+///
+/// It is one function on purpose. Six alerts built this line by hand and
+/// three of them leaked; written out again, a seventh would have leaked too.
+/// Anything with a site_slug goes through here.
+function customerLine(row) {
+  if (!row) return '';
+  if (row.site_slug) return '\non ' + row.site_slug + ' — their customer, so no details here';
+  // The column was not selected, so whose customer this is cannot be known.
+  // Fail closed: a query that forgets site_slug must not become a leak, which
+  // is exactly how /api/booking/brief leaked.
+  if (row.site_slug === undefined) return '\n(cannot tell whose customer this is — details withheld)';
+  return '\n' + (row.name || 'no name given') + ' · ' + (row.contact || 'no contact given');
+}
+
 /// Optional: set TELEGRAM_ALERT_TOKEN and TELEGRAM_ALERT_CHAT and failures get
 /// pushed to Telegram. Without them everything still records, just silently.
 async function alert(env, text) {
@@ -1272,7 +1292,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-creator-sells-their-own-merch-2026-12-23';
+const BUILD = 'one-place-decides-whose-customer-this-is-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1606,15 +1626,22 @@ async function siteProducts(env, site) {
   ).bind(site).all();
   return (got.results || []).map(function (r) {
     const q = r.quantity === null || r.quantity === undefined ? null : Number(r.quantity);
-    const sold = Number(r.sold) || 0;
+    // No count is published, and this is why: buying happens on the creator's
+    // own linked site, so nothing here ever learns that something sold. A
+    // number we cannot maintain would say "3 left" forever, including after
+    // the last one went -- a shopper would be reading a promise nobody is
+    // keeping. The creator marks a thing gone by setting its quantity to 0,
+    // which is the only stock fact this side actually knows.
+    //
+    // When a real checkout exists, sold becomes a count of what happened here
+    // and the number can come back.
     return {
       ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
       url: r.url || null, image: r.image || null,
-      quantity: q, sold: sold,
-      // Null quantity means they do not count stock, which is not the same as
-      // none left -- so neither available nor soldOut pretends to know.
-      available: q === null ? null : Math.max(0, q - sold),
-      soldOut: q === null ? false : sold >= q
+      soldOut: q !== null && q <= 0,
+      // Where the money actually changes hands, so a page never implies we
+      // take it.
+      paidOn: 'the linked site'
     };
   });
 }
@@ -4070,9 +4097,9 @@ const SLOT_STEP_MIN = 30;
 
 /// Minutes east of UTC for `ts` in BOOKING_TZ. One call per day is enough —
 /// doing it per slot would mean a thousand Intl lookups per request.
-function tzOffsetMinutes(ts) {
+function tzOffsetMinutes(ts, tz) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: BOOKING_TZ, hour12: false,
+    timeZone: tz || BOOKING_TZ, hour12: false,
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit'
   }).formatToParts(new Date(ts));
@@ -4081,6 +4108,52 @@ function tzOffsetMinutes(ts) {
   const hour = g.hour === '24' ? 0 : Number(g.hour);
   const asUtc = Date.UTC(Number(g.year), Number(g.month) - 1, Number(g.day), hour, Number(g.minute), Number(g.second));
   return Math.round((asUtc - ts) / 60000);
+}
+
+/// Which days and hours a site takes bookings in, and in which timezone.
+///
+/// No site means this one, whose hours are the constants above. A creator has
+/// their own, and until they set them this returns null -- which the slot
+/// generator reads as "offer nothing". Offering somebody else's working day,
+/// in somebody else's timezone, is worse than offering none.
+async function siteHours(env, site) {
+  if (!site) {
+    return { tz: BOOKING_TZ, open: DAY_OPEN_HOUR, close: DAY_CLOSE_HOUR, days: [0, 1, 2, 3, 4, 5, 6] };
+  }
+  const row = await env.DB.prepare(
+    'SELECT hours_tz, hours_open, hours_close, hours_days FROM sites WHERE slug = ?'
+  ).bind(site).first();
+  if (!row || !row.hours_tz) return null;
+  let days = [0, 1, 2, 3, 4, 5, 6];
+  try {
+    const j = JSON.parse(row.hours_days || '[]');
+    if (Array.isArray(j) && j.length) days = j.map(Number).filter(function (d) { return d >= 0 && d <= 6; });
+  } catch (e) { /* a broken row means every day, not a broken page */ }
+  if (!days.length) return null;
+  return {
+    tz: row.hours_tz,
+    open: Number(row.hours_open),
+    close: Number(row.hours_close),
+    days: days
+  };
+}
+
+/// What is wrong with a set of opening hours, as a sentence, or null.
+function hoursProblem(body) {
+  const tz = String((body && body.tz) || '').trim();
+  if (!tz) return 'which timezone are you in?';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); }
+  catch (e) { return 'that is not a timezone we know'; }
+  const open = Number(body && body.open);
+  const close = Number(body && body.close);
+  if (!isFinite(open) || open < 0 || open > 23) return 'an opening hour is 0 to 23';
+  if (!isFinite(close) || close < 1 || close > 24) return 'a closing hour is 1 to 24';
+  if (close <= open) return 'you cannot close before you open';
+  if (!Array.isArray(body.days) || !body.days.length) return 'pick at least one day';
+  if (body.days.some(function (d) { return !isFinite(Number(d)) || Number(d) < 0 || Number(d) > 6; })) {
+    return 'a day is 0 (Sunday) to 6 (Saturday)';
+  }
+  return null;
 }
 
 const BOOKING_TYPES = [
@@ -4201,19 +4274,34 @@ function serviceShape(r) {
 /// nothing, rather than selling my services at my prices into their wallet.
 /// That fallback is the whole reason this function exists, so it must never be
 /// added back as a convenience.
-async function serviceCard(env, site) {
+async function serviceCard(env, site, includeRetired) {
   if (!site) return BOOKING_TYPES;
   const got = await env.DB.prepare(
     'SELECT ref, name, mode, minutes, price_usd, blurb, includes FROM site_services ' +
-    'WHERE site_slug = ? AND active = 1 ORDER BY sort, created_at'
+    'WHERE site_slug = ?' + (includeRetired ? '' : ' AND active = 1') +
+    ' ORDER BY sort, created_at'
   ).bind(site).all();
   return (got.results || []).map(serviceShape);
 }
 
-/// One service from whichever card applies. Every price the server charges is
-/// read through here, so a price on a page can never become a price we take.
+/// One service from whichever card applies, for SELLING: only what is
+/// switched on. Every price the server charges is read through here, so a
+/// price on a page can never become a price we take.
 async function bookingTypeFor(env, site, id) {
   const card = await serviceCard(env, site);
+  return card.find(function (t) { return t.id === id; }) || null;
+}
+
+/// The same lookup for something ALREADY SOLD, which reads switched-off
+/// services too.
+///
+/// Taking a service off the card must not reach backwards into what has been
+/// bought. Without this, a refund names the short code instead of the
+/// service, and somebody holding paid bundle credits is told "unknown booking
+/// type" and cannot spend them -- their money, refused because the seller
+/// tidied their shop.
+async function soldTypeFor(env, site, id) {
+  const card = await serviceCard(env, site, true);
   return card.find(function (t) { return t.id === id; }) || null;
 }
 
@@ -4327,15 +4415,22 @@ async function solUsd(env) {
 
 /// Candidate slots, minus anything already held or paid for. Generated from a
 /// rule rather than stored, so changing the working week is a one-line edit.
-async function openSlots(env, type) {
+async function openSlots(env, type, site) {
   if (!type || type.mode !== 'slot') return [];
+  // Their hours, or none at all until they set them.
+  const hours = await siteHours(env, site || null);
+  if (!hours) return [];
   const now = Date.now();
   const from = now + MIN_LEAD_HOURS * 3600000;
   const until = now + BOOKING_HORIZON_DAYS * 86400000;
 
+  // Only this site's own bookings block this site's hours. Without the site
+  // clause a booking on one creator's page took that hour off every other
+  // creator's page and off mine.
   const taken = await env.DB.prepare(
-    "SELECT starts_at, minutes FROM bookings WHERE status IN ('held','paid','confirmed') AND starts_at > ?"
-  ).bind(now).all();
+    "SELECT starts_at, minutes FROM bookings WHERE status IN ('held','paid','confirmed') AND starts_at > ? " +
+    'AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?)'
+  ).bind(now, site || null, site || null).all();
   const busy = (taken.results || []).map(function (b) {
     return [b.starts_at, b.starts_at + (b.minutes || 60) * 60000];
   });
@@ -4344,10 +4439,14 @@ async function openSlots(env, type) {
   for (let d = 0; d <= BOOKING_HORIZON_DAYS && slots.length < 400; d++) {
     // anchor on local noon so the offset is unambiguous even on a DST boundary
     const noonish = now + d * 86400000;
-    const offset = tzOffsetMinutes(noonish);
+    const offset = tzOffsetMinutes(noonish, hours.tz);
     const localDayStart = Math.floor((noonish + offset * 60000) / 86400000) * 86400000;
-    const open = localDayStart - offset * 60000 + DAY_OPEN_HOUR * 3600000;
-    const close = localDayStart - offset * 60000 + DAY_CLOSE_HOUR * 3600000;
+    // Which weekday that local day is, so a site that does not work Sundays
+    // offers none. Day 4 of the epoch was a Thursday.
+    const weekday = (Math.floor(localDayStart / 86400000) + 4) % 7;
+    if (hours.days.indexOf(weekday) < 0) continue;
+    const open = localDayStart - offset * 60000 + hours.open * 3600000;
+    const close = localDayStart - offset * 60000 + hours.close * 3600000;
 
     for (let t = open; t + type.minutes * 60000 <= close; t += SLOT_STEP_MIN * 60000) {
       if (t < from || t > until) continue;
@@ -4827,9 +4926,12 @@ function publicBooking(b) {
 // cannot disagree. Each is a subquery bound as (?end, ?start) for the time a
 // candidate would occupy. A booking holds its hour, and an ad campaign its run,
 // while held or paid.
+// An hour is only taken on the site it was booked on. Without the last line
+// a booking on one creator's page made that hour unbookable everywhere.
 const OVERLAPS_LIVE_BOOKING =
   "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
-  'AND o.starts_at IS NOT NULL AND o.starts_at < ? AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > ?';
+  'AND o.starts_at IS NOT NULL AND o.starts_at < ? AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > ? ' +
+  'AND ((? IS NULL AND o.site_slug IS NULL) OR o.site_slug = ?)';
 const OVERLAPS_LIVE_BANNER =
   "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') AND o.starts_at < ? AND o.ends_at > ?";
 
@@ -4843,10 +4945,15 @@ const CHECKOUTS = {
     table: 'bookings',
     purpose: 'booking:',
     overlap: OVERLAPS_LIVE_BOOKING,
+    // Four, because the guard is scoped to the site as well as the hour.
+    overlapBinds: function (b) {
+      const end = b.starts_at ? b.starts_at + (b.minutes || 60) * 60000 : null;
+      return [end, b.starts_at, b.site_slug || null, b.site_slug || null];
+    },
     endOf: function (b) { return b.starts_at ? b.starts_at + (b.minutes || 60) * 60000 : null; },
     bookedAlert: function (b) {
       return '📅 New booking ' + b.ref + ' — ' + b.type_id + ' — $' + b.total_usd +
-        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '') + '\n' + b.name + ' · ' + b.contact;
+        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '') + customerLine(b);
     }
   },
   // A basket of the two above, settled by one payment. It holds no slot of
@@ -4860,9 +4967,10 @@ const CHECKOUTS = {
     // for the overlap check, and a mismatched bind count is an error even
     // when the clause can never be reached.
     overlap: 'SELECT 1 WHERE 0 AND ? IS NOT NULL AND ? IS NOT NULL',
+    overlapBinds: function (g) { return [null, g.starts_at]; },
     endOf: function () { return null; },
     bookedAlert: function (g) {
-      return '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd + '\n' + g.name + ' · ' + g.contact;
+      return '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd + customerLine(g);
     }
   },
   // Credits, not an hour. Sessions scheduled up front each hold their own
@@ -4872,21 +4980,23 @@ const CHECKOUTS = {
     table: 'bundles',
     purpose: 'bundle:',
     overlap: 'SELECT 1 WHERE 0 AND ? IS NOT NULL AND ? IS NOT NULL',
+    overlapBinds: function (b) { return [null, b.starts_at]; },
     endOf: function () { return null; },
     bookedAlert: function (b) {
       return '🎟️ Bundle paid ' + b.ref + ' — ' + b.qty + '× ' + b.type_id +
-        ' — $' + b.total_usd + '\n' + b.name + ' · ' + b.contact;
+        ' — $' + b.total_usd + customerLine(b);
     }
   },
   banner: {
     table: 'banner_bookings',
     purpose: 'banner:',
     overlap: OVERLAPS_LIVE_BANNER,
+    overlapBinds: function (b) { return [b.ends_at, b.starts_at]; },
     endOf: function (b) { return b.ends_at; },
     bookedAlert: function (b) {
       return '🪧 Ad slot booked ' + b.ref + ' — ' + b.weeks + ' week(s), $' + b.total_usd +
         ' from ' + new Date(b.starts_at).toISOString().slice(0, 10) +
-        '\n' + b.name + ' · ' + b.contact + '\nAwaiting creative, then your approval.';
+        customerLine(b) + '\nAwaiting creative, then your approval.';
     }
   }
 };
@@ -4921,11 +5031,16 @@ async function settlePayment(env, kind, b, signature, wallet) {
 
   const now = Date.now();
   const late = b.status !== 'held';
-  const honoured = await env.DB.prepare(
+  // The statement is held in a variable: .bind.apply(null, ...) would call
+  // bind with the wrong `this` and the statement would not be the one bound.
+  const honourStmt = env.DB.prepare(
     'UPDATE ' + kind.table + " SET status = 'paid', signature = ?, paid_at = ?, wallet = COALESCE(wallet, ?) " +
     "WHERE ref = ? AND (status = 'held' OR (status = 'expired' AND " +
     '(starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (' + kind.overlap + ')))))'
-  ).bind(signature, now, v.payer, b.ref, now, kind.endOf(b), b.starts_at).run();
+  );
+  const honoured = await honourStmt.bind.apply(
+    honourStmt, [signature, now, v.payer, b.ref, now].concat(kind.overlapBinds(b))
+  ).run();
 
   if (honoured.meta.changes === 1) {
     await alert(env, kind.bookedAlert(b) +
@@ -4944,8 +5059,8 @@ async function settlePayment(env, kind, b, signature, wallet) {
     return { status: cur ? cur.status : 'unpaid' };
   }
   await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC from ' + v.payer +
-    '\nPaid after the hold ended, and that time had been taken or had passed.\n' +
-    b.name + ' · ' + b.contact + '\nsignature ' + signature);
+    '\nPaid after the hold ended, and that time had been taken or had passed.' +
+    customerLine(b) + '\nsignature ' + signature);
   return { status: 'refund' };
 }
 
@@ -4970,12 +5085,19 @@ async function cartItems(env, ref) {
 /// being updated. Used by both passes below: testing it only in the first left
 /// a window in which a hold taken between the two statements was overwritten.
 /// Takes one bind, the current time.
+// Whether a late payment can still be honoured. Scoped to the site like the
+// guard above: without the last line a creator's booking at the same hour
+// sent a basket line of mine to refund, and mine sent theirs.
+//
+// IS, not =, because both sides are null for this site's own bookings and
+// null = null is not true in SQL.
 const STILL_FREE_BOOKING =
   "(status = 'expired' AND (starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
   'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
   'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
-  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))))';
+  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at ' +
+  'AND o.site_slug IS bookings.site_slug))))';
 const STILL_FREE_BANNER =
   "(status = 'expired' AND (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
@@ -5039,8 +5161,9 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     ).bind(ref, now).all();
     for (const r of (rows && rows.results) || []) {
       // Named from the card it was sold off, so a creator's refund says the
-      // creator's service rather than whatever ours happens to call that id.
-      const t = await bookingTypeFor(env, r.site_slug || null, r.type_id);
+      // creator's service rather than whatever ours happens to call that id --
+      // and still says it after the service comes off the card.
+      const t = await soldTypeFor(env, r.site_slug || null, r.type_id);
       lines.push({ kind: 'booking', ref: r.ref, what: (t && t.name) || r.type_id || 'a booking', startsAt: r.starts_at || null });
     }
   }
@@ -5481,8 +5604,12 @@ async function calendarSync(env, kindName, ref) {
     const row = await env.DB.prepare('SELECT * FROM bookings WHERE ref = ?').bind(ref).first();
     if (!row || !row.starts_at) return { ok: false, skipped: 'nothing to schedule' };
     if (row.status !== 'paid' && row.status !== 'confirmed') return { ok: false, skipped: row.status };
+    // This is my own Google Calendar. A creator's customer -- their name,
+    // their contact, what they wrote in the brief -- has no business on it,
+    // and the creator has not asked me to keep their diary.
+    if (row.site_slug) return { ok: false, skipped: 'a creator site keeps its own diary' };
 
-    const type = await bookingTypeFor(env, row.site_slug || null, row.type_id);
+    const type = await soldTypeFor(env, row.site_slug || null, row.type_id);
     const body = gcalEvent(row, type);
     const token = await gcalToken(env);
     const cal = encodeURIComponent(env.GCAL_CALENDAR_ID);
@@ -5754,7 +5881,7 @@ async function redeemCredit(env, row, type, startsAt, status, holdUntil) {
     0, 0, 0, 0,
     status, holdUntil,
     row.name, row.contact, row.brief, now, newReference(), row.site_slug, row.ref
-  ].concat(slot ? [slot + type.minutes * 60000, slot] : [])).run();
+  ].concat(slot ? [slot + type.minutes * 60000, slot, row.site_slug || null, row.site_slug || null] : [])).run();
   if (inserted.meta.changes !== 1) return null;
   return ref;
 }
@@ -8500,7 +8627,8 @@ export default {
         if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
         const got = await env.DB.prepare(
           'SELECT slug, name, handle, tagline, avatar, top_tabs, more_tabs, socials, brand, ' +
-          'domain, status, usdc_pct, token_pct, platform_pct, created_at ' +
+          'domain, status, usdc_pct, token_pct, platform_pct, created_at, ' +
+          'hours_tz, hours_open, hours_close, hours_days ' +
           'FROM sites WHERE wallet = ? ORDER BY created_at'
         ).bind(wallet).all();
         return json(request, env, {
@@ -8518,6 +8646,12 @@ export default {
               // typed over: none of these three is editable here.
               domain: r.domain, status: r.status,
               split: { usdc: r.usdc_pct, token: r.token_pct, platform: r.platform_pct },
+              // Null until they set them, which is also when a timed service
+              // starts offering any times at all.
+              hours: r.hours_tz ? {
+                tz: r.hours_tz, open: r.hours_open, close: r.hours_close,
+                days: (function () { try { return JSON.parse(r.hours_days || '[]'); } catch (e) { return []; } })()
+              } : null,
               createdAt: r.created_at
             };
           })
@@ -8622,6 +8756,28 @@ export default {
         if (done.meta.changes !== 1) {
           return json(request, env, { error: 'no site of yours by that name' }, 404);
         }
+        return json(request, env, { ok: true });
+      }
+
+      // When a creator is open. Until this is set, a service that needs a
+      // time offers none -- see siteHours.
+      if (path === '/api/site/hours' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const bad = hoursProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+        const days = body.days.map(Number).filter(function (d, i, a) { return a.indexOf(d) === i; }).sort();
+        await env.DB.prepare(
+          'UPDATE sites SET hours_tz = ?, hours_open = ?, hours_close = ?, hours_days = ? ' +
+          'WHERE slug = ? AND wallet = ?'
+        ).bind(String(body.tz).trim(), Math.round(Number(body.open)), Math.round(Number(body.close)),
+          JSON.stringify(days), site, wallet).run();
         return json(request, env, { ok: true });
       }
 
@@ -9444,14 +9600,20 @@ export default {
       }
 
       if (path === '/api/booking/slots' && request.method === 'GET') {
-        const type = await bookingTypeFor(env, siteOf(url, null), url.searchParams.get('type'));
+        const slotSite = siteOf(url, null);
+        const type = await bookingTypeFor(env, slotSite, url.searchParams.get('type'));
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
-        const slots = await openSlots(env, type);
+        const slots = await openSlots(env, type, slotSite);
         // The site's own hours still decide which slots exist at all; Calendly
         // only says which of those the user is genuinely free for. A slot it
         // does not list stays bookable and payable, and comes back marked as a
         // time to be confirmed rather than withheld.
-        const open = slots.length
+        //
+        // Only ever asked about this site. The Calendly account is the user's
+        // own, so asking it on a creator's page would show that creator's
+        // visitors when the user personally is free -- and would quietly make
+        // the user's diary the limit on somebody else's business.
+        const open = (!slotSite && slots.length)
           ? await calendlyOpenTimes(env, slots[0].starts, slots[slots.length - 1].starts + 60000)
           : null;
         return json(request, env, {
@@ -9505,7 +9667,9 @@ export default {
           if (startsAt - Date.now() < MIN_LEAD_HOURS * 3600000) {
             return json(request, env, { error: 'that time is too soon — pick one at least a day out' }, 400);
           }
-          const open = await openSlots(env, type);
+          // The site's own slots: a time that is free on my calendar is not
+          // free on theirs, and the other way round.
+          const open = await openSlots(env, type, site);
           if (!open.some(function (s) { return s.starts === startsAt; })) {
             return json(request, env, { error: 'that slot just went — pick another' }, 409);
           }
@@ -9545,7 +9709,7 @@ export default {
           type.mode === 'enquiry' ? 'enquiry' : 'held',
           type.mode === 'enquiry' ? null : now + HOLD_MINUTES * 60000,
           name, contact, brief, now, reference, site
-        ].concat(type.mode === 'slot' ? [startsAt + type.minutes * 60000, startsAt] : [])).run();
+        ].concat(type.mode === 'slot' ? [startsAt + type.minutes * 60000, startsAt, site, site] : [])).run();
         if (inserted.meta.changes !== 1) {
           return json(request, env, { error: 'that slot just went — pick another' }, 409);
         }
@@ -9745,7 +9909,9 @@ export default {
         const details = String(body.details || '').trim().slice(0, 4000);
         if (!ref || !details) return json(request, env, { error: 'reference and details are both needed' }, 400);
 
-        const b = await env.DB.prepare('SELECT ref, wallet, type_id, status, name, contact FROM bookings WHERE ref = ?').bind(ref).first();
+        const b = await env.DB.prepare(
+          'SELECT ref, wallet, type_id, status, name, contact, site_slug FROM bookings WHERE ref = ?'
+        ).bind(ref).first();
         if (!b) return json(request, env, { error: 'no booking with that reference' }, 404);
         if (!(await ownsRow(request, env, b))) {
           return json(request, env, { error: 'sign in with the wallet that booked this to add details', signIn: true }, 403);
@@ -9754,7 +9920,10 @@ export default {
           return json(request, env, { error: 'that booking is not paid for yet' }, 409);
         }
         await env.DB.prepare('UPDATE bookings SET details = ? WHERE ref = ?').bind(details, ref).run();
-        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + '\n' + b.name + ' · ' + b.contact + '\n' + details);
+        // The brief is the customer's own words, so on a creator's site it
+        // stays with the creator and never reaches this chat.
+        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + customerLine(b) +
+          (b.site_slug ? '' : '\n' + details));
         return json(request, env, { ok: true });
       }
 
@@ -10020,7 +10189,9 @@ export default {
         }
         if (credits.left < 1) return json(request, env, { error: 'every session in that bundle is booked' }, 409);
 
-        const type = await bookingTypeFor(env, b.site_slug || null, b.type_id);
+        // Already paid for, so it is read off the full card: a service taken
+        // down after the bundle was sold must not strand the credits.
+        const type = await soldTypeFor(env, b.site_slug || null, b.type_id);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         if (type.mode === 'slot') {
@@ -10028,7 +10199,7 @@ export default {
           if (startsAt - Date.now() < MIN_LEAD_HOURS * 3600000) {
             return json(request, env, { error: 'that time is too soon — pick one at least a day out' }, 400);
           }
-          const open = await openSlots(env, type);
+          const open = await openSlots(env, type, b.site_slug || null);
           if (!open.some(function (sl) { return sl.starts === startsAt; })) {
             return json(request, env, { error: 'that slot just went — pick another' }, 409);
           }
@@ -10042,7 +10213,7 @@ export default {
         const cal = await calendarSync(env, 'booking', got);
         await alert(env, '🎟️ Bundle credit used — ' + b.ref + ' → ' + got + ' — ' + type.name +
           (startsAt ? ' on ' + new Date(startsAt).toISOString() : '') +
-          '\n' + b.name + ' · ' + b.contact +
+          customerLine(b) +
           '\n' + (credits.left - 1) + ' of ' + b.qty + ' left' +
           (cal.ok ? '' : '\n⚠️ not on the calendar: ' + (cal.error || cal.skipped)));
 
@@ -10061,7 +10232,7 @@ export default {
         const b = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (!b) return json(request, env, { error: 'no bundle with that reference' }, 404);
         const credits = await bundleCredits(env, b);
-        const type = await bookingTypeFor(env, b.site_slug || null, b.type_id);
+        const type = await soldTypeFor(env, b.site_slug || null, b.type_id);
         const mine = b.wallet ? await ownsRow(request, env, b) : false;
         const sess = await bundleSessions(env, ref);
         return json(request, env, {
@@ -10103,7 +10274,7 @@ export default {
         // so the one box on the page finds either.
         const p = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (p) {
-          const type = await bookingTypeFor(env, p.site_slug || null, p.type_id);
+          const type = await soldTypeFor(env, p.site_slug || null, p.type_id);
           const mineP = p.wallet ? await ownsRow(request, env, p) : false;
           const sessP = await bundleSessions(env, p.ref);
           return json(request, env, {
