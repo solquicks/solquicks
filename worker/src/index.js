@@ -7508,10 +7508,14 @@ export default {
         const signature = String(body.signature || '').trim();
         if (!ref || !signature) return json(request, env, { error: 'ref and signature are both needed' }, 400);
 
-        const owed = await env.DB.prepare(
-          'SELECT * FROM refunds_owed WHERE ref = ? AND returned_at IS NULL'
-        ).bind(ref).first();
+        const owed = await env.DB.prepare('SELECT * FROM refunds_owed WHERE ref = ?').bind(ref).first();
         if (!owed) return json(request, env, { error: 'nothing owed on that ref' }, 404);
+        if (owed.returned_at) {
+          return json(request, env, {
+            error: 'that one was already marked returned',
+            returnedAt: owed.returned_at, signature: owed.returned_signature,
+          }, 409);
+        }
 
         // Checked on chain, not taken on trust: a debt marked paid is a debt
         // nobody looks at again, so the only thing that may close one is a
