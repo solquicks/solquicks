@@ -137,6 +137,58 @@ function signInMessage(wallet, nonce, expires) {
     'Issued at: ' + new Date(expires - NONCE_TTL_MS).toISOString();
 }
 
+/// Ten minutes. Short on purpose: both wallets are expected to be in front of
+/// the same person at the same moment, and a request to redirect somebody's
+/// income should not sit around waiting to be replayed.
+const PAYOUT_NONCE_TTL_MS = 10 * 60 * 1000;
+
+/// What both wallets sign to move a site's income.
+///
+/// It names the site and the action, so neither signature can be lifted onto
+/// another site or mistaken for a sign-in. The nonce makes it work once and
+/// the expiry makes it work briefly.
+function payoutChangeMessage(site, oldWallet, newWallet, nonce, expires) {
+  return 'solquicks.com — change where ' + site + ' is paid.\n\n' +
+    'Every future payment for this site goes to the new wallet. This signature ' +
+    'moves no funds by itself.\n\n' +
+    'Site: ' + site + '\n' +
+    'From: ' + oldWallet + '\n' +
+    'To: ' + newWallet + '\n' +
+    'Nonce: ' + nonce + '\n' +
+    'Expires: ' + new Date(expires).toISOString();
+}
+
+/// Whether an address could ever sign for itself.
+///
+/// isWallet only says the text decodes to 32 bytes. A program address decodes
+/// too and has no private key, so sending somebody's income to one would be
+/// sending it nowhere. The new wallet signing proves this anyway; checking it
+/// first turns a baffling "bad signature" into a sentence that says what is
+/// wrong.
+function canSign(w) {
+  if (!isWallet(w)) return false;
+  try { return isOnCurve(b58decode(w)); } catch (e) { return false; }
+}
+
+/// Rows that were quoted before pay_to existed and have not been paid yet.
+///
+/// Those settle against whatever the site's wallet is at the time, which is
+/// only correct while it has never moved. Changing it with one of them
+/// outstanding would check a customer's payment against an address they were
+/// never shown.
+async function unpricedRowsFor(env, site) {
+  const tables = ['bookings', 'cart_groups', 'bundles', 'banner_bookings'];
+  let n = 0;
+  for (const t of tables) {
+    const row = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM ' + t +
+      " WHERE site_slug = ? AND pay_to IS NULL AND status IN ('held','expired','enquiry')"
+    ).bind(site).first();
+    n += (row && row.n) || 0;
+  }
+  return n;
+}
+
 async function verifySignature(wallet, message, signatureB64) {
   const pub = b58decode(wallet);
   if (pub.length !== 32) return false;
@@ -975,6 +1027,8 @@ const RATE_RULES = [
   { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
+  // Tighter than the rest of the dashboard: this one moves where money goes.
+  { match: ['/api/site/payout', '/api/site/payout/start'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1292,7 +1346,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'one-place-decides-whose-customer-this-is-2026-12-23';
+const BUILD = 'a-payment-is-checked-against-the-address-it-was-shown-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -5010,10 +5064,16 @@ const CHECKOUTS = {
 /// and flagged, because the customer paid and did not get what they paid for.
 async function settlePayment(env, kind, b, signature, wallet) {
   const purpose = kind.purpose + b.ref;
-  // Taken from the booking itself, written when it was held. Reading it from
-  // the request instead would let somebody hold on one site and settle
-  // against another's treasury.
-  const treasury = await treasuryFor(env, b.site_slug);
+  // The address this row was quoted to, written when the price was locked.
+  //
+  // Not treasuryFor again: that resolves the site's wallet NOW. Once a creator
+  // can change where they are paid, a customer who was shown one address, paid
+  // it, and arrived here a moment later would have their payment checked
+  // against a different address and refused -- money gone, no booking. The
+  // fallback is for rows quoted before the column existed, which is safe for
+  // exactly those rows because their site's wallet has never changed; a payout
+  // change is refused while any of them is unpaid.
+  const treasury = b.pay_to || await treasuryFor(env, b.site_slug);
   const v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
     { reference: b.reference, createdAt: b.created_at });
   if (!v.ok) {
@@ -5871,8 +5931,8 @@ async function redeemCredit(env, row, type, startsAt, status, holdUntil) {
   const inserted = await env.DB.prepare(
     'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
     'discount_pct, total_usd, status, hold_until, name, contact, brief, created_at, reference, ' +
-    'site_slug, bundle_ref) ' +
-    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
+    'site_slug, bundle_ref, pay_to) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
   ).bind(...[
     ref, row.wallet, type.id, type.mode, slot, type.minutes,
     // Already paid for inside the bundle. Carrying the per-session price here
@@ -5880,7 +5940,9 @@ async function redeemCredit(env, row, type, startsAt, status, holdUntil) {
     // up, which is exactly what a revenue report does.
     0, 0, 0, 0,
     status, holdUntil,
-    row.name, row.contact, row.brief, now, newReference(), row.site_slug, row.ref
+    // Nothing is owed on a redeemed credit, but it is carried anyway so every
+    // row answers the same question the same way.
+    row.name, row.contact, row.brief, now, newReference(), row.site_slug, row.ref, row.pay_to || null
   ].concat(slot ? [slot + type.minutes * 60000, slot, row.site_slug || null, row.site_slug || null] : [])).run();
   if (inserted.meta.changes !== 1) return null;
   return ref;
@@ -8759,6 +8821,109 @@ export default {
         return json(request, env, { ok: true });
       }
 
+      // Moving where a creator is paid. Two steps, because two different
+      // wallets have to sign the same words.
+      //
+      // A live session is deliberately not enough on its own: a stolen login
+      // would otherwise redirect every future payment a site takes. The old
+      // wallet authorises the move; the new one proves it exists and somebody
+      // holds it, which also catches a mistyped address before a creator's
+      // whole income goes somewhere nobody can open.
+      if (path === '/api/site/payout/start' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare('SELECT wallet FROM sites WHERE slug = ? AND wallet = ?')
+          .bind(site, wallet).first();
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const next = String(body.newWallet || '').trim();
+        if (!canSign(next)) {
+          return json(request, env, { error: 'that is not a wallet address that can sign for itself' }, 400);
+        }
+        if (next === wallet) {
+          return json(request, env, { error: 'that is already where this site is paid' }, 400);
+        }
+        const outstanding = await unpricedRowsFor(env, site);
+        if (outstanding > 0) {
+          return json(request, env, {
+            error: 'somebody is part-way through paying this site. Wait for ' + outstanding +
+              ' unpaid ' + (outstanding === 1 ? 'order' : 'orders') + ' to finish or lapse, then try again.',
+            outstanding: outstanding
+          }, 409);
+        }
+
+        const nonce = randomToken();
+        const expires = Date.now() + PAYOUT_NONCE_TTL_MS;
+        await env.DB.prepare(
+          'INSERT INTO payout_nonces (nonce, site_slug, old_wallet, new_wallet, expires) VALUES (?, ?, ?, ?, ?)'
+        ).bind(nonce, site, wallet, next, expires).run();
+        return json(request, env, {
+          nonce: nonce,
+          expires: expires,
+          // Both wallets sign this exact text.
+          message: payoutChangeMessage(site, wallet, next, nonce, expires)
+        });
+      }
+
+      if (path === '/api/site/payout' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const nonce = String(body.nonce || '').trim();
+        const fromSig = String(body.oldSignature || '').trim();
+        const toSig = String(body.newSignature || '').trim();
+        if (!nonce || !fromSig || !toSig) {
+          return json(request, env, { error: 'both wallets have to sign' }, 400);
+        }
+        const pending = await env.DB.prepare('SELECT * FROM payout_nonces WHERE nonce = ?').bind(nonce).first();
+        if (!pending || pending.used_at || pending.expires < Date.now()) {
+          return json(request, env, { error: 'that request has expired — start again' }, 401);
+        }
+        // The session has to still be the wallet that asked, and that wallet
+        // has to still own the site: both can have changed since the nonce.
+        if (pending.old_wallet !== wallet) {
+          return json(request, env, { error: 'that request was started by a different wallet' }, 403);
+        }
+        const site = await env.DB.prepare('SELECT wallet FROM sites WHERE slug = ? AND wallet = ?')
+          .bind(pending.site_slug, wallet).first();
+        if (!site) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const msg = payoutChangeMessage(pending.site_slug, pending.old_wallet, pending.new_wallet,
+          nonce, pending.expires);
+        let fromOk = false, toOk = false;
+        try { fromOk = await verifySignature(pending.old_wallet, msg, fromSig); } catch (e) { fromOk = false; }
+        try { toOk = await verifySignature(pending.new_wallet, msg, toSig); } catch (e) { toOk = false; }
+        if (!fromOk) return json(request, env, { error: 'the wallet being paid today did not sign this' }, 401);
+        if (!toOk) return json(request, env, { error: 'the new wallet did not sign this' }, 401);
+
+        // Checked again here, not just at the start: a customer can have begun
+        // paying in the minutes between.
+        const outstanding = await unpricedRowsFor(env, pending.site_slug);
+        if (outstanding > 0) {
+          return json(request, env, {
+            error: 'somebody started paying while you were signing. Try again shortly.',
+            outstanding: outstanding
+          }, 409);
+        }
+
+        // Spend the nonce in the same statement that moves the wallet, so a
+        // replay cannot land twice even if two arrive together.
+        const spent = await env.DB.prepare(
+          'UPDATE payout_nonces SET used_at = ? WHERE nonce = ? AND used_at IS NULL'
+        ).bind(Date.now(), nonce).run();
+        if (spent.meta.changes !== 1) {
+          return json(request, env, { error: 'that request has already been used' }, 409);
+        }
+        await env.DB.prepare('UPDATE sites SET wallet = ? WHERE slug = ? AND wallet = ?')
+          .bind(pending.new_wallet, pending.site_slug, pending.old_wallet).run();
+        await alert(env, '🔑 Payout wallet changed — ' + pending.site_slug +
+          '\n' + pending.old_wallet + ' → ' + pending.new_wallet);
+        return json(request, env, { ok: true, wallet: pending.new_wallet });
+      }
+
       // When a creator is open. Until this is set, a service that needs a
       // time offers none -- see siteHours.
       if (path === '/api/site/hours' && request.method === 'POST') {
@@ -9458,11 +9623,11 @@ export default {
           ends = starts + rate.weeks * WEEK_MS;
           const r = await env.DB.prepare(
             'INSERT INTO banner_bookings (ref, wallet, weeks, starts_at, ends_at, total_usd, sol_price, ' +
-            'lamports, status, hold_until, name, contact, created_at, reference, site_slug) ' +
-            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (" + OVERLAPS_LIVE_BANNER + ')'
+            'lamports, status, hold_until, name, contact, created_at, reference, site_slug, pay_to) ' +
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (" + OVERLAPS_LIVE_BANNER + ')'
           ).bind(
             ref, wallet, rate.weeks, starts, ends, adTotal, null, null,
-            now + HOLD_MINUTES * 60000, name, contact, now, reference, adSite, ends, starts
+            now + HOLD_MINUTES * 60000, name, contact, now, reference, adSite, adPayTo, ends, starts
           ).run();
           placed = r.meta.changes === 1;
         }
@@ -9701,14 +9866,14 @@ export default {
         const guard = type.mode === 'slot' ? ' WHERE NOT EXISTS (' + OVERLAPS_LIVE_BOOKING + ')' : '';
         const inserted = await env.DB.prepare(
           'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
-          'discount_pct, total_usd, sol_price, lamports, status, hold_until, name, contact, brief, created_at, reference, site_slug) ' +
-          'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
+          'discount_pct, total_usd, sol_price, lamports, status, hold_until, name, contact, brief, created_at, reference, site_slug, pay_to) ' +
+          'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
         ).bind(...[
           ref, wallet, type.id, type.mode, startsAt, type.minutes,
           q.base, q.rushPct, q.discountPct, q.total, null, null,
           type.mode === 'enquiry' ? 'enquiry' : 'held',
           type.mode === 'enquiry' ? null : now + HOLD_MINUTES * 60000,
-          name, contact, brief, now, reference, site
+          name, contact, brief, now, reference, site, payTo
         ].concat(type.mode === 'slot' ? [startsAt + type.minutes * 60000, startsAt, site, site] : [])).run();
         if (inserted.meta.changes !== 1) {
           return json(request, env, { error: 'that slot just went — pick another' }, 409);
@@ -9787,9 +9952,9 @@ export default {
         const holdUntil = now + HOLD_MINUTES * 60000;
 
         await env.DB.prepare(
-          'INSERT INTO cart_groups (ref, wallet, total_usd, status, hold_until, name, contact, created_at, reference, site_slug) ' +
-          "VALUES (?, ?, ?, 'held', ?, ?, ?, ?, ?, ?)"
-        ).bind(ref, wallet, total, holdUntil, name, contact, now, reference, cartSite).run();
+          'INSERT INTO cart_groups (ref, wallet, total_usd, status, hold_until, name, contact, created_at, reference, site_slug, pay_to) ' +
+          "VALUES (?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(ref, wallet, total, holdUntil, name, contact, now, reference, cartSite, cartPayTo).run();
 
         // Claim each line for this basket, and push its hold out to match, so
         // the first thing added does not expire while the last is chosen.
@@ -10088,16 +10253,16 @@ export default {
         const holdUntil = now + BUNDLE_HOLD_MINUTES * 60000;
         await env.DB.prepare(
           'INSERT INTO bundles (ref, wallet, bundle_id, type_id, qty, base_usd, discount_pct, ' +
-          "total_usd, status, hold_until, name, contact, brief, created_at, reference, site_slug) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?)"
+          "total_usd, status, hold_until, name, contact, brief, created_at, reference, site_slug, pay_to) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?, ?)"
         ).bind(ref, wallet, bundle.id, type.id, bundle.qty, q.base, q.discountPct,
-          q.total, holdUntil, name, contact, brief, now, reference, site).run();
+          q.total, holdUntil, name, contact, brief, now, reference, site, payTo).run();
 
         // Each session holds its own hour through the same atomic guard a paid
         // booking uses. If one of them loses a race the whole bundle is rolled
         // back rather than sold short — somebody who picked four times and got
         // three has not bought what they chose.
-        const row = { ref: ref, wallet: wallet, name: name, contact: contact, brief: brief, site_slug: site };
+        const row = { ref: ref, wallet: wallet, name: name, contact: contact, brief: brief, site_slug: site, pay_to: payTo };
         const scheduled = [];
         for (const t of slots) {
           const got = await redeemCredit(env, row, type, t, 'held', holdUntil);

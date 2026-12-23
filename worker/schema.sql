@@ -77,7 +77,9 @@ CREATE TABLE IF NOT EXISTS banner_bookings (
   total_usd REAL NOT NULL, sol_price REAL, lamports INTEGER, signature TEXT,
   status TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, hold_until INTEGER,
   name TEXT, contact TEXT, sponsor TEXT, headline TEXT, url TEXT, image_url TEXT,
-  created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT);
+  created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT);
 
 CREATE TABLE IF NOT EXISTS banner_stats (slot TEXT NOT NULL, day TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (slot, day));
 
@@ -100,6 +102,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   hold_until INTEGER,
   name TEXT, contact TEXT, brief TEXT,
   created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, details TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT,
   -- set when this session was redeemed from a bundle rather than bought on its own
   bundle_ref TEXT);
 
@@ -108,7 +112,7 @@ CREATE TABLE IF NOT EXISTS bookings (
 -- single payment that settles all of them. starts_at is always NULL: a cart
 -- has no time of its own, which is what lets it share the settlement path
 -- with bookings and ad runs.
-CREATE TABLE IF NOT EXISTS cart_groups (ref TEXT PRIMARY KEY, wallet TEXT, total_usd REAL NOT NULL, status TEXT NOT NULL, hold_until INTEGER, name TEXT, contact TEXT, created_at INTEGER NOT NULL, reference TEXT, signature TEXT, paid_at INTEGER, starts_at INTEGER, site_slug TEXT);
+CREATE TABLE IF NOT EXISTS cart_groups (ref TEXT PRIMARY KEY, wallet TEXT, total_usd REAL NOT NULL, status TEXT NOT NULL, hold_until INTEGER, name TEXT, contact TEXT, created_at INTEGER NOT NULL, reference TEXT, signature TEXT, paid_at INTEGER, starts_at INTEGER, site_slug TEXT, pay_to TEXT);
 
 CREATE TABLE IF NOT EXISTS collectibles (wallet TEXT PRIMARY KEY, asset TEXT NOT NULL UNIQUE, signature TEXT NOT NULL, minted_at INTEGER NOT NULL, points INTEGER NOT NULL DEFAULT 0);
 
@@ -276,6 +280,8 @@ CREATE TABLE IF NOT EXISTS bundles (
   expires_at INTEGER,
   name TEXT, contact TEXT, brief TEXT,
   created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT,
   -- never reserves time of its own; here so the settle statement binds alike
   starts_at INTEGER);
 CREATE INDEX IF NOT EXISTS bundles_status ON bundles(status);
@@ -638,3 +644,18 @@ CREATE TABLE IF NOT EXISTS site_products (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_site_products_ref ON site_products(site_slug, ref);
 CREATE INDEX IF NOT EXISTS idx_site_products_site ON site_products(site_slug, active, sort);
+
+-- Who a payment was quoted to, written when the price is locked. The settle
+-- reads this rather than resolving the site's wallet again, so a payout change
+-- cannot refuse a customer's payment after they have made it.
+-- (migration 020; added to the four tables above by ALTER)
+
+CREATE TABLE IF NOT EXISTS payout_nonces (
+  nonce      TEXT PRIMARY KEY,
+  site_slug  TEXT NOT NULL,
+  old_wallet TEXT NOT NULL,
+  new_wallet TEXT NOT NULL,
+  expires    INTEGER NOT NULL,
+  used_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_payout_nonces_site ON payout_nonces(site_slug, expires);
