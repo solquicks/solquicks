@@ -1142,7 +1142,7 @@ const RATE_RULES = [
   // A creator reading and changing their own site. Reading happens on every
   // visit to the dashboard; changing is a deliberate act and far rarer.
   { match: ['/api/site/mine', '/api/site/attention'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
-  { match: ['/api/site/attention/done'], name: 'siteattention', by: 'ip', limit: 30, windowMs: 60000 },
+  { match: ['/api/site/attention/done', '/api/site/attention/confirm'], name: 'siteattention', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Tighter than the rest of the dashboard: this one moves where money goes.
@@ -1464,7 +1464,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-list-of-what-is-actually-waiting-on-you-2026-12-23';
+const BUILD = 'a-waiting-customer-you-can-actually-answer-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -9200,25 +9200,43 @@ export default {
         }
         const now = Date.now();
         const rows = await env.DB.prepare(
-          'SELECT ref, type_id, mode, status, starts_at, total_usd, name, created_at ' +
+          'SELECT ref, type_id, mode, status, starts_at, total_usd, name, contact, brief, ' +
+          'created_at, time_confirmed_at ' +
           'FROM bookings WHERE site_slug = ? AND handled_at IS NULL AND (' +
           // asked a question, no answer yet
           "  status = 'enquiry'" +
           // paid for work and waiting for it
           "  OR (mode = 'async' AND status IN ('paid', 'confirmed'))" +
+          // a time somebody has paid for that nobody has agreed to yet. A
+          // booking is never refused for clashing with another, so the time is
+          // the customer's choice until the creator says it stands -- which
+          // makes every unconfirmed one a person waiting, however far off.
+          "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? " +
+          '      AND time_confirmed_at IS NULL)' +
           // an hour that is nearly here
           "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? AND starts_at < ?)" +
           ') ORDER BY COALESCE(starts_at, created_at) LIMIT 50'
-        ).bind(site, now, now + ATTENTION_SOON_MS).all();
+        ).bind(site, now, now, now + ATTENTION_SOON_MS).all();
 
         const names = {};
         for (const t of await serviceCard(env, site, true)) names[t.id] = t.name;
         const items = ((rows && rows.results) || []).map(function (r) {
-          const kind = r.status === 'enquiry' ? 'enquiry' : (r.mode === 'async' ? 'work' : 'soon');
+          // One row, one job. A time that is both unconfirmed and two days
+          // away is listed as the confirming, because that is what has to
+          // happen first; the reminder is what is left once it is agreed.
+          let kind = 'soon';
+          if (r.status === 'enquiry') kind = 'enquiry';
+          else if (r.mode === 'async') kind = 'work';
+          else if (!r.time_confirmed_at) kind = 'confirm';
           return {
             ref: r.ref, kind: kind,
             service: names[r.type_id] || r.type_id,
             who: r.name || null,
+            // How to actually answer them. Owner-only, like everything here:
+            // a creator who can see that somebody is waiting but cannot reach
+            // them has been told about a problem and handed no way to fix it.
+            contact: r.contact || null,
+            brief: r.brief || null,
             startsAt: r.starts_at || null,
             waitingSince: r.created_at,
             paid: r.status === 'enquiry' ? null : r.total_usd,
@@ -9246,11 +9264,47 @@ export default {
             : null,
           // Named so the page can say what it is not showing rather than
           // leaving a creator to assume nothing is waiting.
-          notCounted: ['orders to ship', 'domain renewal'],
         });
       }
 
       // Marking one dealt with. The only way anything leaves the list above.
+      // Agreeing the time with the customer.
+      //
+      // Separate from marking a thing dealt with, because they happen months
+      // apart and mean different things: this says the hour is going ahead,
+      // and the reminder two days before it is still to come.
+      //
+      // It sends nothing to anybody. Nothing here can email a customer yet, so
+      // this records that the creator has agreed the time by their own means,
+      // and the page says so rather than letting a button imply a message was
+      // sent that never was.
+      if (path === '/api/site/attention/confirm' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const ref = typeof body.ref === 'string' ? body.ref : '';
+        if (!ref) return json(request, env, { error: 'which one?' }, 400);
+        const undo = body.undo === true;
+        const stmt = env.DB.prepare(
+          undo
+            ? 'UPDATE bookings SET time_confirmed_at = NULL WHERE ref = ? AND site_slug = ? ' +
+              "AND mode = 'slot' AND time_confirmed_at IS NOT NULL"
+            : 'UPDATE bookings SET time_confirmed_at = ? WHERE ref = ? AND site_slug = ? ' +
+              "AND mode = 'slot' AND time_confirmed_at IS NULL"
+        );
+        const args = undo ? [ref, site] : [Date.now(), ref, site];
+        const hit = await stmt.bind.apply(stmt, args).run();
+        if (hit.meta.changes !== 1) {
+          return json(request, env, { error: 'nothing of yours by that reference' }, 404);
+        }
+        return json(request, env, { ok: true });
+      }
+
       if (path === '/api/site/attention/done' && request.method === 'POST') {
         const wallet = await getSession(request, env);
         if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
@@ -9264,15 +9318,26 @@ export default {
         if (!ref) return json(request, env, { error: 'which one?' }, 400);
         // Scoped to the site as well as the ref: a ref from somebody else's
         // storefront must not be markable from this one.
-        const hit = await env.DB.prepare(
-          'UPDATE bookings SET handled_at = ? WHERE ref = ? AND site_slug = ? AND handled_at IS NULL'
-        ).bind(Date.now(), ref, site).run();
+        // Reversible, and reversible by an endpoint rather than by a comment
+        // claiming so. This marks a creator's own note to themselves, not the
+        // booking's state, and nobody is paid or refunded either way, so
+        // getting it wrong should cost a click and not a support message.
+        //
+        // The statement is held in a variable: .bind.apply(null, ...) would
+        // call bind with the wrong `this` and bind a different statement.
+        const undo = body.undo === true;
+        const stmt = env.DB.prepare(
+          undo
+            ? 'UPDATE bookings SET handled_at = NULL WHERE ref = ? AND site_slug = ? ' +
+              'AND handled_at IS NOT NULL'
+            : 'UPDATE bookings SET handled_at = ? WHERE ref = ? AND site_slug = ? ' +
+              'AND handled_at IS NULL'
+        );
+        const args = undo ? [ref, site] : [Date.now(), ref, site];
+        const hit = await stmt.bind.apply(stmt, args).run();
         if (hit.meta.changes !== 1) {
           return json(request, env, { error: 'nothing of yours by that reference' }, 404);
         }
-        // Deliberately reversible: this marks a creator's own note to
-        // themselves, not the booking's state, and nobody is paid or refunded
-        // by it. Getting it wrong should cost a click, not a support message.
         return json(request, env, { ok: true });
       }
 
