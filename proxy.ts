@@ -24,6 +24,30 @@ if (!BASE_POLICY || !BASE_POLICY.includes("script-src 'self';")) {
   throw new Error('vercel.json no longer has the standalone-page policy proxy.ts builds on');
 }
 
+// `npm run dev` with NEXT_PUBLIC_POINTS_API pointed at a local `wrangler dev`
+// is the documented way to work on anything that talks to the Worker. The
+// policy comes from vercel.json, which names the deployed Worker and nothing
+// else, so without this that local Worker is blocked and the escape hatch in
+// src/lib/config.ts does not actually work.
+//
+// Guarded twice over: only outside a production build, and only for a
+// localhost origin. A deployed build never reads this, so the policy it serves
+// is byte-for-byte the one in vercel.json.
+const DEV_API = (() => {
+  if (process.env.NODE_ENV === 'production') return '';
+  const raw = process.env.NEXT_PUBLIC_POINTS_API || '';
+  try {
+    const u = new URL(raw);
+    const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+    return local ? u.origin : '';
+  } catch {
+    return '';
+  }
+})();
+const POLICY = DEV_API
+  ? BASE_POLICY.replace('connect-src ', `connect-src ${DEV_API} `)
+  : BASE_POLICY;
+
 // Plain files (/fees, /launch, /stake-init, /stake-admin, the games, anything with an extension)
 // get their policy from vercel.json, and a second one here would be enforced too.
 const STATIC_PAGE = new RegExp('^' + STATIC_PAGE_RULE + '$');
@@ -36,7 +60,7 @@ type ContinueInit = { headers?: HeadersInit; request?: { headers?: Headers } };
 export async function proxy(request: NextRequest, event: NextFetchEvent): Promise<Response> {
   const page = rendersHere(request.nextUrl.pathname);
   const nonce = page ? btoa(crypto.randomUUID()) : '';
-  const policy = page ? BASE_POLICY!.replace("script-src 'self';", `script-src 'self' 'nonce-${nonce}';`) : '';
+  const policy = page ? POLICY.replace("script-src 'self';", `script-src 'self' 'nonce-${nonce}';`) : '';
 
   // The request Next.js renders from carries the policy, which is where it finds the nonce.
   const withPolicy = (init?: ContinueInit): ContinueInit | undefined => {

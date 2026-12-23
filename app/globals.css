@@ -3097,3 +3097,63 @@
     .card-buy-note { margin-top: 6px; font-size: 0.82rem; color: var(--muted, #666); }
     .card-buy-note.ok { color: var(--green); font-weight: 700; }
     .card-buy-note.bad { color: #C0392B; font-weight: 700; }
+
+/* ── A creator's own dashboard (#dashboard) ────────────────────────────────
+   Follows the swap card's shape so it sits in the same house, with the
+   wallets deliberately in a card of their own: one of them can cost a creator
+   their income if it is wrong, and it should not sit in a list next to a
+   typeface. */
+.cd-card { margin-top: 16px; }
+.cd-site + .cd-site { margin-top: 26px; }
+.cd-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.cd-hd h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; color: var(--ink); margin: 0; }
+.cd-mini { font-size: 0.74rem; font-weight: 700; color: var(--muted); }
+.cd-note { font-size: 0.82rem; color: var(--muted); font-weight: 700; padding: 10px 0; }
+
+.cd-rows { display: flex; flex-direction: column; }
+.cd-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  padding: 12px 0; border-top: 2px solid #E7DFD2;
+}
+.cd-rows .cd-row:first-child { border-top: 0; }
+.cd-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cd-t b { font-size: 0.92rem; color: var(--ink); font-weight: 800; }
+.cd-t span { font-size: 0.78rem; color: var(--ink-soft); line-height: 1.45; }
+.cd-t code {
+  font-size: 0.74rem; color: var(--muted); background: var(--cream);
+  border: 2px solid #E7DFD2; border-radius: 8px; padding: 2px 7px;
+  align-self: flex-start; margin-top: 4px;
+}
+
+.cd-go {
+  font-family: var(--font-head); font-weight: 800; font-size: 0.86rem;
+  background: var(--orange); color: var(--on-accent); border: var(--line);
+  border-radius: 12px; padding: 9px 16px; cursor: pointer; box-shadow: var(--pop);
+  text-decoration: none; display: inline-block;
+}
+.cd-go:hover { background: var(--orange-deep); }
+/* Says plainly that a row is not wired up yet, rather than offering a button
+   that does nothing. */
+.cd-soon {
+  font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--muted); background: var(--cream); border: 2px solid #E7DFD2;
+  border-radius: 999px; padding: 4px 10px; white-space: nowrap;
+}
+
+.cd-warn {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--orange-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--pink-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting code { font-size: 0.74rem; }
+.cd-empty h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; margin: 0 0 6px; }
+.cd-empty p, .cd-pending p { font-size: 0.82rem; line-height: 1.55; color: var(--ink-soft); margin: 0 0 12px; }
+.cd-pending p { margin-bottom: 0; }
+
+@media (max-width: 480px) {
+  .cd-row { align-items: flex-start; }
+  .cd-soon { margin-top: 2px; }
+}
