@@ -3097,3 +3097,145 @@
     .card-buy-note { margin-top: 6px; font-size: 0.82rem; color: var(--muted, #666); }
     .card-buy-note.ok { color: var(--green); font-weight: 700; }
     .card-buy-note.bad { color: #C0392B; font-weight: 700; }
+
+/* ── A creator's own dashboard (#dashboard) ────────────────────────────────
+   Follows the swap card's shape so it sits in the same house, with the
+   wallets deliberately in a card of their own: one of them can cost a creator
+   their income if it is wrong, and it should not sit in a list next to a
+   typeface. */
+.cd-card { margin-top: 16px; }
+.cd-site + .cd-site { margin-top: 26px; }
+.cd-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.cd-hd h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; color: var(--ink); margin: 0; }
+.cd-mini { font-size: 0.74rem; font-weight: 700; color: var(--muted); }
+.cd-note { font-size: 0.82rem; color: var(--muted); font-weight: 700; padding: 10px 0; }
+
+.cd-rows { display: flex; flex-direction: column; }
+.cd-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  padding: 12px 0; border-top: 2px solid #E7DFD2;
+}
+.cd-rows .cd-row:first-child { border-top: 0; }
+.cd-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cd-t b { font-size: 0.92rem; color: var(--ink); font-weight: 800; }
+.cd-t span { font-size: 0.78rem; color: var(--ink-soft); line-height: 1.45; }
+.cd-t code {
+  font-size: 0.74rem; color: var(--muted); background: var(--cream);
+  border: 2px solid #E7DFD2; border-radius: 8px; padding: 2px 7px;
+  align-self: flex-start; margin-top: 4px;
+}
+
+.cd-go {
+  font-family: var(--font-head); font-weight: 800; font-size: 0.86rem;
+  background: var(--orange); color: var(--on-accent); border: var(--line);
+  border-radius: 12px; padding: 9px 16px; cursor: pointer; box-shadow: var(--pop);
+  text-decoration: none; display: inline-block;
+}
+.cd-go:hover { background: var(--orange-deep); }
+/* Says plainly that a row is not wired up yet, rather than offering a button
+   that does nothing. */
+.cd-soon {
+  font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--muted); background: var(--cream); border: 2px solid #E7DFD2;
+  border-radius: 999px; padding: 4px 10px; white-space: nowrap;
+}
+
+.cd-warn {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--orange-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--pink-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting code { font-size: 0.74rem; }
+.cd-empty h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; margin: 0 0 6px; }
+.cd-empty p, .cd-pending p { font-size: 0.82rem; line-height: 1.55; color: var(--ink-soft); margin: 0 0 12px; }
+.cd-pending p { margin-bottom: 0; }
+
+@media (max-width: 480px) {
+  .cd-row { align-items: flex-start; }
+  .cd-soon { margin-top: 2px; }
+}
+
+/* ── The editors behind each row ───────────────────────────────────────── */
+.cd-edit {
+  margin-top: 14px; padding: 14px; border: var(--line); border-radius: 12px;
+  background: var(--cream);
+}
+.cd-edit-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.cd-edit-hd b { font-family: var(--font-head); font-size: 1rem; color: var(--ink); }
+.cd-x {
+  font-size: 0.78rem; font-weight: 800; color: var(--ink-soft); background: none;
+  border: 2px solid #E7DFD2; border-radius: 999px; padding: 4px 12px; cursor: pointer;
+}
+.cd-x:hover { background: #fff; }
+
+.cd-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.cd-field > span { font-size: 0.78rem; font-weight: 800; color: var(--ink); }
+.cd-field small { font-size: 0.72rem; color: var(--muted); }
+.cd-field input, .cd-field select, .cd-draft input, .cd-draft select {
+  font: inherit; font-size: 0.85rem; color: var(--ink); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 10px; padding: 8px 10px; width: 100%;
+}
+.cd-field input:focus, .cd-field select:focus { outline: 2px solid var(--orange); outline-offset: 1px; }
+.cd-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cd-socials { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+
+.cd-check { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; font-size: 0.82rem; font-weight: 700; }
+.cd-check input { width: 16px; height: 16px; }
+
+.cd-colour { display: flex; gap: 8px; align-items: center; }
+.cd-colour input[type="color"] { width: 44px; height: 36px; padding: 2px; flex: 0 0 auto; }
+
+.cd-days { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.cd-days button, .cd-pick button {
+  font-size: 0.76rem; font-weight: 800; color: var(--ink-soft); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 999px; padding: 6px 11px; cursor: pointer;
+}
+.cd-days button.on, .cd-pick button.on {
+  background: var(--orange); color: var(--on-accent); border-color: var(--ink);
+}
+.cd-pick { display: flex; gap: 5px; flex-shrink: 0; }
+
+.cd-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 10px 0; border-top: 2px solid #E7DFD2;
+}
+.cd-item:first-of-type { border-top: 0; }
+.cd-item-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cd-small {
+  font-family: var(--font-head); font-weight: 800; font-size: 0.8rem;
+  color: var(--ink); background: #fff; border: var(--line); border-radius: 10px;
+  padding: 7px 13px; cursor: pointer; white-space: nowrap;
+}
+.cd-small:hover { background: var(--orange-soft); }
+.cd-small:disabled { opacity: 0.55; cursor: default; }
+.cd-danger { color: var(--crimson); }
+.cd-danger:hover { background: var(--pink-soft); }
+
+.cd-draft { margin-top: 12px; padding: 12px; background: #fff; border: 2px solid #E7DFD2; border-radius: 10px; }
+.cd-quiet { font-size: 0.78rem; line-height: 1.5; color: var(--ink-soft); margin: 0 0 10px; }
+.cd-err {
+  font-size: 0.78rem; line-height: 1.5; color: var(--crimson); background: var(--pink-soft);
+  border: 2px solid var(--crimson); border-radius: 10px; padding: 8px 11px; margin: 10px 0;
+}
+.cd-ok {
+  font-size: 0.78rem; line-height: 1.5; color: var(--ink); background: #E6F5EC;
+  border: 2px solid var(--green); border-radius: 10px; padding: 8px 11px; margin: 10px 0;
+}
+/* The words a wallet is about to sign, shown in full and never truncated:
+   somebody handing over a site should be able to read what they agree to. */
+.cd-words {
+  font-size: 0.74rem; line-height: 1.6; color: var(--ink); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 10px; padding: 10px 12px; margin: 0 0 10px;
+  white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace;
+}
+.cd-pause { margin-top: 12px; }
+.cd-pause .cd-quiet { margin: 0; }
+.cd-many { font-size: 0.8rem; font-weight: 700; color: var(--ink-soft); margin: 16px 0 0; text-align: center; }
+
+@media (max-width: 480px) {
+  .cd-socials, .cd-two { grid-template-columns: 1fr; }
+  .cd-item { flex-direction: column; align-items: flex-start; }
+}

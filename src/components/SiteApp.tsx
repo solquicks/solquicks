@@ -28,6 +28,7 @@ import Particles from './Particles';
 import WalletManager from './WalletManager';
 import Profile from './Profile';
 import Revenue from './Revenue';
+import Dashboard from './Dashboard';
 import TokenCheck from './TokenCheck';
 import WalletModal from './WalletModal';
 
@@ -204,6 +205,8 @@ export default function SiteApp() {
               <TokenCheck />
             ) : t.tab === 'revenue' ? (
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
+            ) : t.tab === 'dashboard' ? (
+              <Dashboard active={active === 'dashboard'} onConnect={connectAndWait} />
             ) : t.tab === 'account' ? (
               <Account active={active === 'account'} onConnect={connectAndWait} onSwitch={switchTab} />
             ) : t.tab === 'wishlist' ? (
