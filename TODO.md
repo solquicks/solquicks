@@ -19,8 +19,10 @@ whatever order they are numbered in below.
 
 Then, in this order, after all four are done:
 
-5. **Brand kit tool** — §4.1b
-6. **Swap and savings graphs, trending filters** — §2b and §5d
+5. **Creator merch checkout** — §5c.4 — decided 2026-12-23: *"links first then
+   directly into checkout"*
+6. **Brand kit tool** — §4.1b
+7. **Swap and savings graphs, trending filters** — §2b and §5d
 
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
@@ -564,6 +566,36 @@ New bookings, orders waiting to ship, and the domain renewal date.
 
 ### 5c.3 Edit my site
 Their services, prices, merch, colours, pages, and payout wallet.
+
+**Shipped so far:** site details (PR 126), services and prices per site
+(PR 128), merch as links per site (PR 128), their own opening hours and
+timezone (PR 129). Still to build: the payout wallet change, and the screens
+themselves.
+
+### 5c.4 Creator merch checkout — decided 2026-12-23, built last
+
+The user's words: *"links first then directly into checkout"*. Listings now,
+the real checkout straight after the homepage.
+
+**Why it cannot be skipped.** The approved dashboard shows merch income,
+"14 orders" and "2 orders to ship", and the rule is 1% of all revenue except
+swaps. None of that can be true while the sale happens on somebody else's
+site — we never learn that it happened.
+
+**Until the checkout exists:**
+
+- Leave merch income and "orders to ship" **out** of the dashboard. Do not
+  show them as zero; a zero is a claim, and we have no count at all.
+- The merch editor **tells creators buyers pay on the linked site**.
+- **No 1% is shown or claimed** on linked merch.
+- **No stock counts** on a creator's shop — done in PR 129. Nothing here ever
+  learns a thing sold, so "3 left" would stay 3 after the last one went. The
+  creator marks a thing gone by setting its quantity to none.
+
+**Send the peer a short plan before writing any of it**, covering: payment
+straight to the creator's wallet with the 1% taken in the same transaction;
+stock holds so two people cannot buy the last one; delivery addresses visible
+only to that creator and deleted after a set time; order status; and refunds.
 
 ### What the code actually does today — checked on `main`, 2026-12-23
 
