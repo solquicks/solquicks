@@ -1,0 +1,11 @@
+-- When the creator told the customer the time is going ahead.
+--
+-- A booking is never refused for clashing with another, so a paid slot is a
+-- time the customer has chosen and nobody has agreed to yet. That is a person
+-- waiting, however far off it is, and it belongs on Needs attention from the
+-- moment it is paid.
+--
+-- Separate from handled_at on purpose: confirming a time in January must not
+-- also dismiss the reminder two days before it, which is a different job at a
+-- different moment.
+ALTER TABLE bookings ADD COLUMN time_confirmed_at INTEGER;

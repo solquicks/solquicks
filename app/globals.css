@@ -3263,11 +3263,30 @@
 
 /* One thing waiting on the creator: an icon, what it is, and the way to
    clear it. Same row rhythm as the editors so the page reads as one page. */
-.cd-task {
-  display: flex; align-items: center; gap: 12px;
-  padding: 12px 0; border-top: 1px solid rgba(46, 36, 64, 0.12);
-}
+.cd-task { padding: 12px 0; border-top: 1px solid rgba(46, 36, 64, 0.12); }
 .cd-task:first-of-type { border-top: 0; }
 .cd-task-ic { font-size: 1.3rem; line-height: 1; flex: 0 0 auto; }
 .cd-task .cd-t { flex: 1 1 auto; min-width: 0; }
 .cd-not-counted { margin-top: 14px; font-size: 0.82rem; opacity: 0.75; }
+
+/* A task row: the thing waiting on top, and what you need to answer it
+   underneath once opened. */
+.cd-task-top { display: flex; align-items: center; gap: 12px; }
+.cd-task-do { display: flex; gap: 6px; flex: 0 0 auto; }
+.cd-reach {
+  margin: 10px 0 2px 34px; padding: 10px 12px;
+  border-left: var(--line); border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--cream); font-size: 0.88rem;
+}
+.cd-reach p { margin: 0 0 6px; }
+.cd-reach p:last-child { margin-bottom: 0; }
+.cd-brief { white-space: pre-wrap; }
+/* The way back from a mark that has already removed its own row. */
+.cd-undo {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: var(--line); border-radius: var(--radius);
+  padding: 8px 12px; margin: 0 0 12px; font-size: 0.88rem; background: var(--cream);
+}
+/* The warning carries the button that answers it. */
+.cd-warn > p { margin: 0 0 8px; }
+.cd-warn > button { margin-top: 2px; }

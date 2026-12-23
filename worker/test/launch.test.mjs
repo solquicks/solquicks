@@ -2245,22 +2245,29 @@ section('Needs attention lists what is waiting, and only that');
     n += 1;
     env._db.prepare(
       'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
-      'discount_pct, total_usd, status, name, created_at, site_slug) ' +
-      'VALUES (?, ?, ?, ?, ?, 30, 100, 0, 0, ?, ?, ?, ?, ?)'
+      'discount_pct, total_usd, status, name, contact, brief, created_at, site_slug, time_confirmed_at) ' +
+      'VALUES (?, ?, ?, ?, ?, 30, 100, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
     ).run('bk' + n, o.wallet || null, o.type || 'intro', o.mode, o.startsAt || null,
       o.total === undefined ? 100 : o.total, o.status, o.who || 'Ada',
-      o.created || now, o.site === undefined ? 'ripple' : o.site);
+      o.contact === undefined ? 'ada@example.com' : o.contact, o.brief || null,
+      o.created || now, o.site === undefined ? 'ripple' : o.site, o.agreed || null);
     return 'bk' + n;
   };
 
   const list = async () => (await call(env, 'GET', '/api/site/attention?site=ripple', { token })).body;
 
-  const enquiry = booking({ mode: 'enquiry', status: 'enquiry', total: 0, created: now - 2 * DAY });
+  const enquiry = booking({ mode: 'enquiry', status: 'enquiry', total: 0, created: now - 2 * DAY,
+    brief: 'Can you speak at our thing in March?' });
   const work = booking({ mode: 'async', status: 'paid' });
-  const soon = booking({ mode: 'slot', status: 'confirmed', startsAt: now + 6 * HOUR });
+  // A time the creator has already agreed, two days out: the reminder.
+  const soon = booking({ mode: 'slot', status: 'confirmed', startsAt: now + 6 * HOUR,
+    agreed: now - HOUR });
+  // A time nobody has agreed to yet, three weeks out. A booking is never
+  // refused for clashing, so this is a person waiting however far off it is.
+  const unagreed = booking({ mode: 'slot', status: 'confirmed', startsAt: now + 20 * DAY });
 
   // Each of these is a thing a creator might think belongs here and does not.
-  booking({ mode: 'slot', status: 'confirmed', startsAt: now + 20 * DAY });
+  booking({ mode: 'slot', status: 'confirmed', startsAt: now + 20 * DAY, agreed: now - HOUR });
   booking({ mode: 'slot', status: 'held', startsAt: now + 6 * HOUR });
   booking({ mode: 'async', status: 'expired' });
   booking({ mode: 'async', status: 'refund' });
@@ -2269,41 +2276,45 @@ section('Needs attention lists what is waiting, and only that');
   booking({ mode: 'enquiry', status: 'enquiry', total: 0, site: 'elsewhere' });
 
   const first = await list();
-  eq('three things are waiting, and only three', first.items.length, 3);
+  eq('four things are waiting, and only four', first.items.length, 4);
   const refs = first.items.map((i) => i.ref);
   ok('the unanswered question is one', refs.includes(enquiry), refs.join(','));
   ok('the paid work nobody has done is another', refs.includes(work), refs.join(','));
-  ok('and the hour that is nearly here', refs.includes(soon), refs.join(','));
+  ok('the hour that is nearly here', refs.includes(soon), refs.join(','));
+  ok('and the time nobody has agreed to yet', refs.includes(unagreed), refs.join(','));
 
   const kinds = {};
   for (const i of first.items) kinds[i.ref] = i.kind;
   eq('an enquiry is named as one', kinds[enquiry], 'enquiry');
   eq('paid work is named as work', kinds[work], 'work');
-  eq('a near hour is named as soon', kinds[soon], 'soon');
+  eq('an agreed hour that is nearly here is named as soon', kinds[soon], 'soon');
+  eq('an unagreed time is named as one to confirm', kinds[unagreed], 'confirm');
   eq('and the service is named, not its id',
     first.items.find((i) => i.ref === work).service, 'Intro call');
 
-  // What it refuses to count, stated as assertions rather than left implied.
-  ok('a booking three weeks out is in the diary, not on this list', !refs.includes('bk4'), refs.join(','));
-  ok('an unpaid hold is not a person waiting on the creator', !refs.includes('bk5'), refs.join(','));
-  ok('expired work is not waiting on anybody', !refs.includes('bk6'), refs.join(','));
-  ok('nor is a refund', !refs.includes('bk7'), refs.join(','));
-  ok('an hour that has already passed is not coming', !refs.includes('bk8'), refs.join(','));
-  ok("and another storefront's enquiry is theirs, not this creator's", !refs.includes('bk9'), refs.join(','));
+  // How to answer them, which is the whole point of knowing they are there.
+  const ask = first.items.find((i) => i.ref === enquiry);
+  eq('the way to reach them comes with it', ask.contact, 'ada@example.com');
+  eq('and what they actually asked', ask.brief, 'Can you speak at our thing in March?');
 
-  // It says what it cannot count yet rather than letting a creator read an
-  // empty list as nothing waiting.
-  ok('it names what it is not counting', first.notCounted.includes('orders to ship'),
-    JSON.stringify(first.notCounted));
+  // What it refuses to count, stated as assertions rather than left implied.
+  ok('an agreed time three weeks out is in the diary, not on this list',
+    !refs.includes('bk5'), refs.join(','));
+  ok('an unpaid hold is not a person waiting on the creator', !refs.includes('bk6'), refs.join(','));
+  ok('expired work is not waiting on anybody', !refs.includes('bk7'), refs.join(','));
+  ok('nor is a refund', !refs.includes('bk8'), refs.join(','));
+  ok('an hour that has already passed is not coming', !refs.includes('bk9'), refs.join(','));
+  ok("and another storefront's enquiry is theirs, not this creator's",
+    !refs.includes('bk10'), refs.join(','));
 
   // Marking one done is the only way anything leaves.
   const done = (ref, who) => call(env, 'POST', '/api/site/attention/done',
     { token: who === undefined ? token : who, body: { site: 'ripple', ref: ref } });
   eq('a stranger cannot clear a creator\'s list', (await done(enquiry, signIn(env, wallet(77)))).status, 404);
   eq('nor can somebody signed out', (await done(enquiry, null)).status, 401);
-  eq("and a ref from another storefront is not theirs to clear", (await done('bk9')).status, 404);
+  eq("and a ref from another storefront is not theirs to clear", (await done('bk10')).status, 404);
   eq('the owner can', (await done(enquiry)).status, 200);
-  eq('and it is gone from the list', (await list()).items.length, 2);
+  eq('and it is gone from the list', (await list()).items.length, 3);
   eq('clearing the same one twice is refused rather than silently fine',
     (await done(enquiry)).status, 404);
 
@@ -2312,6 +2323,77 @@ section('Needs attention lists what is waiting, and only that');
     (await call(env, 'GET', '/api/site/attention?site=ripple', { token: signIn(env, wallet(78)) })).status, 404);
   eq('nor can somebody signed out',
     (await call(env, 'GET', '/api/site/attention?site=ripple', { token: null })).status, 401);
+}
+
+section('agreeing a time, and being able to take either mark back');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const token = signIn(env, CREATOR);
+  const now = Date.now();
+  const DAY = 24 * HOUR;
+  const put = (ref, startsIn) => env._db.prepare(
+    'INSERT INTO bookings (ref, type_id, mode, starts_at, minutes, base_usd, rush_pct, discount_pct, ' +
+    "total_usd, status, name, created_at, site_slug) " +
+    "VALUES (?, 'intro', 'slot', ?, 30, 100, 0, 0, 100, 'paid', 'Ada', ?, 'ripple')"
+  ).run(ref, now + startsIn, now);
+
+  const list = async () => (await call(env, 'GET', '/api/site/attention?site=ripple', { token })).body;
+  const kindOf = async (ref) => {
+    const hit = (await list()).items.find((i) => i.ref === ref);
+    return hit ? hit.kind : null;
+  };
+  const confirm = (ref, opts = {}) => call(env, 'POST', '/api/site/attention/confirm', {
+    token: opts.token === undefined ? token : opts.token,
+    body: { site: opts.site || 'ripple', ref: ref, undo: opts.undo || false },
+  });
+
+  put('far', 20 * DAY);
+  put('near', 6 * HOUR);
+
+  eq('a time nobody agreed to asks to be confirmed', await kindOf('far'), 'confirm');
+  eq('the owner can agree it', (await confirm('far')).status, 200);
+  eq('and it leaves the list', await kindOf('far'), null);
+  eq('agreeing twice is refused rather than silently fine', (await confirm('far')).status, 404);
+
+  // The reason it is its own field: agreeing a time in January must not also
+  // dismiss the reminder two days before it, which is a different job.
+  eq('a near time still asks to be confirmed first', await kindOf('near'), 'confirm');
+  eq('agreeing it', (await confirm('near')).status, 200);
+  eq('turns it into the reminder rather than removing it', await kindOf('near'), 'soon');
+
+  // And the two marks are genuinely separate.
+  const done = (ref, undo) => call(env, 'POST', '/api/site/attention/done',
+    { token, body: { site: 'ripple', ref: ref, undo: undo || false } });
+  eq('the reminder can then be cleared', (await done('near')).status, 200);
+  eq('which empties the list', (await list()).items.length, 0);
+  eq('clearing it did not un-agree the time',
+    (await confirm('near')).status, 404);
+
+  // Taking a mark back, which the comment promises and now the code does.
+  eq('clearing can be undone', (await done('near', true)).status, 200);
+  eq('and the reminder comes back as the reminder', await kindOf('near'), 'soon');
+  eq('undoing twice is refused', (await done('near', true)).status, 404);
+  eq('agreeing can be undone too', (await confirm('far', { undo: true })).status, 200);
+  eq('and it asks to be confirmed again', await kindOf('far'), 'confirm');
+
+  // Neither mark is anybody else's to move. The site scope on the write is
+  // what stops a creator naming their own site and somebody else's booking.
+  env._db.prepare(
+    'INSERT INTO bookings (ref, type_id, mode, starts_at, minutes, base_usd, rush_pct, discount_pct, ' +
+    "total_usd, status, name, created_at, site_slug) " +
+    "VALUES ('theirs', 'intro', 'slot', ?, 30, 100, 0, 0, 100, 'paid', 'Bo', ?, 'elsewhere')"
+  ).run(now + 20 * DAY, now);
+  eq("another storefront's booking cannot be agreed from this one",
+    (await confirm('theirs')).status, 404);
+  eq('nor can it be un-agreed', (await confirm('theirs', { undo: true })).status, 404);
+
+  eq('a stranger cannot agree a time for somebody',
+    (await confirm('far', { token: signIn(env, wallet(81)) })).status, 404);
+  eq('nor can somebody signed out', (await confirm('far', { token: null })).status, 401);
+  eq('and a ref with no site named is refused',
+    (await call(env, 'POST', '/api/site/attention/confirm',
+      { token, body: { ref: 'far' } })).status, 400);
 }
 
 section('a paused till and a waiting payout change are on the list too');

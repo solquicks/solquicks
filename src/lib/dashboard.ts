@@ -123,9 +123,11 @@ export function hoursLine(h: Hours | null): string {
 
 export interface AttentionItem {
   ref: string;
-  kind: 'enquiry' | 'work' | 'soon';
+  kind: 'enquiry' | 'work' | 'soon' | 'confirm';
   service: string;
   who: string | null;
+  contact: string | null;
+  brief: string | null;
   startsAt: number | null;
   waitingSince: number;
   paid: number | null;
@@ -136,13 +138,24 @@ export interface Attention {
   paymentsPaused: boolean;
   payoutDisputed: boolean;
   payoutChange: PayoutChange | null;
-  notCounted: string[];
 }
 
 export const attentionFor = (t: string, site: string) =>
   send<Attention>('/api/site/attention?site=' + encodeURIComponent(site), t, 'GET');
-export const markHandled = (t: string, site: string, ref: string) =>
-  send<{ ok: true }>('/api/site/attention/done', t, 'POST', { site, ref });
+export const markHandled = (t: string, site: string, ref: string, undo = false) =>
+  send<{ ok: true }>('/api/site/attention/done', t, 'POST', { site, ref, undo });
+export const markTimeAgreed = (t: string, site: string, ref: string, undo = false) =>
+  send<{ ok: true }>('/api/site/attention/confirm', t, 'POST', { site, ref, undo });
+
+/** A mailto: or https: link, when the contact is one we can turn into one. */
+export function reachLink(contact: string): string | null {
+  const c = contact.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c)) return 'mailto:' + c;
+  if (/^https?:\/\//i.test(c)) return c;
+  if (/^@[A-Za-z0-9_]{4,}$/.test(c)) return 'https://t.me/' + c.slice(1);
+  if (/^(https?:\/\/)?t\.me\/[A-Za-z0-9_]+$/i.test(c)) return 'https://' + c.replace(/^https?:\/\//i, '');
+  return null;
+}
 
 /** "3 days" / "4 hours" / "just now" — how long somebody has been waiting. */
 export function waitedFor(since: number): string {
