@@ -970,6 +970,10 @@ const RATE_RULES = [
   { match: ['/api/launch/invite'], name: 'launchinvite', by: 'ip', limit: 8, windowMs: 60000 },
   { match: ['/api/launch/create'], name: 'launchcreate', by: 'ip', limit: 5, windowMs: 3600000 },
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
+  // A creator reading and changing their own site. Reading happens on every
+  // visit to the dashboard; changing is a deliberate act and far rarer.
+  { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1267,7 +1271,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'wishlist-rows-with-a-picture-and-a-reason-2026-12-23';
+const BUILD = 'a-creator-can-change-their-own-site-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -5974,6 +5978,9 @@ export default {
           path === '/api/swap/leaderboard' ||
           path === '/api/market/tokens' || path === '/api/market/trending' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
+          // The prefix is deliberate: a new site route cannot be added
+          // without a limit by forgetting a line here.
+          path.startsWith('/api/site/') ||
           // Covers record and history too; the prefix is deliberate so a new
           // Reflect route cannot be added without a limit by forgetting a line.
           path.startsWith('/api/reflect/') ||
@@ -8217,6 +8224,11 @@ export default {
         if (problem) return json(request, env, { error: problem }, 400);
         if (top.length !== 3) return json(request, env, { error: 'pick exactly three for the top bar' }, 400);
         if (more.length > 12) return json(request, env, { error: 'that is more pages than a site can hold' }, 400);
+        // Counting is not enough: three of the same page is one page listed
+        // three times, and it would render a top bar with one button on it.
+        if (new Set(top).size !== top.length || new Set(more).size !== more.length) {
+          return json(request, env, { error: 'the same page twice is still one page' }, 400);
+        }
 
         const offered = LAUNCH_FEATURES.map(function (f) { return f.id; });
         const unknown = top.concat(more).filter(function (t) { return offered.indexOf(t) < 0; });
@@ -8312,6 +8324,150 @@ export default {
             brand: storedBrand(row.brand)
           }
         });
+      }
+
+      // ── a creator's own site, and changing it ───────────────────────────
+      //
+      // GET /api/site above is what a storefront loads to render itself: it is
+      // public, and carries only what a visitor may see. These two are the
+      // creator's side of the same row. The wallet that signed in is the only
+      // thing that decides which sites come back and which may change -- a
+      // slug in the request says which of their sites, never whose.
+      //
+      // Three columns are deliberately not editable here. The slug is the
+      // address people have already saved and linked to. The wallet is where
+      // the money goes, so changing it needs the old wallet and the new one
+      // both to sign, which is its own flow. The domain waits on how
+      // registrations are going to work.
+
+      if (path === '/api/site/mine' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const got = await env.DB.prepare(
+          'SELECT slug, name, handle, tagline, avatar, top_tabs, more_tabs, socials, brand, ' +
+          'domain, status, usdc_pct, token_pct, platform_pct, created_at ' +
+          'FROM sites WHERE wallet = ? ORDER BY created_at'
+        ).bind(wallet).all();
+        return json(request, env, {
+          sites: (got.results || []).map(function (r) {
+            return {
+              slug: r.slug, name: r.name, handle: r.handle, tagline: r.tagline,
+              avatar: r.avatar,
+              topTabs: JSON.parse(r.top_tabs), moreTabs: JSON.parse(r.more_tabs),
+              // Put back through the same cleaners as the public read, so a
+              // row written before a platform or a typeface left the list
+              // shows the creator what a visitor would actually see.
+              socials: cleanSocials(JSON.parse(r.socials || '[]')),
+              brand: storedBrand(r.brand),
+              // Shown so the dashboard can say what is true, not so it can be
+              // typed over: none of these three is editable here.
+              domain: r.domain, status: r.status,
+              split: { usdc: r.usdc_pct, token: r.token_pct, platform: r.platform_pct },
+              createdAt: r.created_at
+            };
+          })
+        });
+      }
+
+      if (path === '/api/site/edit' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const slug = String(body.slug || '').trim().toLowerCase();
+        if (!slug) return json(request, env, { error: 'which site?' }, 400);
+
+        // Ownership is part of the read, so there is no moment where we hold a
+        // row we have not already proved is theirs. The tab lists come back
+        // because the two of them are one decision (see below).
+        const row = await env.DB.prepare(
+          'SELECT top_tabs, more_tabs FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(slug, wallet).first();
+        // Deliberately the same answer for a site that is not theirs and a
+        // site that does not exist: otherwise this tells a stranger which
+        // names are taken by whom.
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const given = function (k) { return Object.prototype.hasOwnProperty.call(body, k); };
+        const sets = [];
+        const binds = [];
+
+        // Absent means leave it alone; empty means clear it. That distinction
+        // is what lets the dashboard send one field without having to resend
+        // the whole site and risk overwriting an edit made in another tab.
+        if (given('name')) {
+          const name = String(body.name || '').trim().slice(0, 60);
+          if (!name) return json(request, env, { error: 'your site needs a name' }, 400);
+          sets.push('name = ?'); binds.push(name);
+        }
+        if (given('handle')) {
+          sets.push('handle = ?');
+          binds.push(String(body.handle || '').trim().slice(0, 40) || null);
+        }
+        if (given('tagline')) {
+          sets.push('tagline = ?');
+          binds.push(String(body.tagline || '').trim().slice(0, 300) || null);
+        }
+        if (given('avatar')) {
+          const avatar = String(body.avatar || '').trim();
+          const badAvatar = avatarProblem(avatar);
+          if (badAvatar) return json(request, env, { error: badAvatar }, 400);
+          sets.push('avatar = ?'); binds.push(avatar || null);
+        }
+        if (given('socials')) {
+          sets.push('socials = ?'); binds.push(JSON.stringify(cleanSocials(body.socials)));
+        }
+        if (given('brand')) {
+          // Null here is a choice rather than an omission: it puts the site
+          // back on the house look.
+          if (body.brand === null) {
+            sets.push('brand = ?'); binds.push(null);
+          } else {
+            const badBrand = brandProblem(body.brand);
+            if (badBrand) return json(request, env, { error: badBrand }, 400);
+            sets.push('brand = ?'); binds.push(JSON.stringify(cleanBrand(body.brand)));
+          }
+        }
+
+        // The two tab lists are one decision, not two: "exactly three on top"
+        // and "not in both places" span them both. So whichever was sent is
+        // checked against what is already stored for the other, and both are
+        // written. Sending only one of them cannot leave the pair invalid.
+        if (given('topTabs') || given('moreTabs')) {
+          const top = given('topTabs') ? body.topTabs : JSON.parse(row.top_tabs);
+          const more = given('moreTabs') ? body.moreTabs : JSON.parse(row.more_tabs);
+          if (!Array.isArray(top) || !Array.isArray(more)) {
+            return json(request, env, { error: 'that is not a list of pages' }, 400);
+          }
+          if (top.length !== 3) return json(request, env, { error: 'pick exactly three for the top bar' }, 400);
+          if (more.length > 12) return json(request, env, { error: 'that is more pages than a site can hold' }, 400);
+          const offered = LAUNCH_FEATURES.map(function (f) { return f.id; });
+          if (top.concat(more).some(function (t) { return offered.indexOf(t) < 0; })) {
+            return json(request, env, { error: 'not something you can put on a site' }, 400);
+          }
+          if (more.some(function (t) { return top.indexOf(t) >= 0; })) {
+            return json(request, env, { error: 'the same page cannot be in both places' }, 400);
+          }
+          if (new Set(top).size !== top.length || new Set(more).size !== more.length) {
+            return json(request, env, { error: 'the same page twice is still one page' }, 400);
+          }
+          sets.push('top_tabs = ?'); binds.push(JSON.stringify(top));
+          sets.push('more_tabs = ?'); binds.push(JSON.stringify(more));
+        }
+
+        if (!sets.length) return json(request, env, { error: 'nothing to change' }, 400);
+
+        binds.push(slug, wallet);
+        // The owner check is repeated in the write itself rather than trusted
+        // from the read above, so the statement that changes the row is the
+        // same one that proves it may be changed.
+        const stmt = env.DB.prepare(
+          'UPDATE sites SET ' + sets.join(', ') + ' WHERE slug = ? AND wallet = ?'
+        );
+        const done = await stmt.bind.apply(stmt, binds).run();
+        if (done.meta.changes !== 1) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        return json(request, env, { ok: true });
       }
 
       // ── Reflect: USDC in, yield-bearing USDC+ back ──────────────────────
