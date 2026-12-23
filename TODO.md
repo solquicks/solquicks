@@ -138,9 +138,9 @@ anything the site cannot do:
   approved the page knowing this, so the tile stays; §5c.4 is what makes it
   true. Raised 2026-12-23 and decided: leave it.
 
-**Still open, and the user's call:** whether the homepage's ad band should
-replace the shared `SponsorSlot` on every other tab, or stay on the front page
-only. It is front-page only today.
+The homepage's ad band stays on the front page only. Every other tab keeps the
+shared `SponsorSlot` until that tab gets the new look in its own redesign.
+Decided 2026-12-23.
 
 
 Today the homepage is the contact page. It becomes a **scrollable, interactive

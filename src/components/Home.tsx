@@ -106,16 +106,17 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
 
     void (async () => {
       try {
-        const d: { product?: { priceUsdc?: number; soldOut?: boolean; available?: number; quantity?: number } } =
+        const d: { product?: { priceUsdc?: number; soldOut?: boolean } } =
           await (await fetch(POINTS_API + '/api/store')).json();
         const p = d && d.product;
         if (!live || !p) return;
         setPlush({
           usdc: typeof p.priceUsdc === 'number' ? p.priceUsdc : PLUSHIE_USDC,
-          stock: p.soldOut ? 'Sold out'
-            : typeof p.available === 'number' && typeof p.quantity === 'number'
-              ? p.available + ' left of ' + p.quantity
-              : null,
+          // Only "Sold out", and only when the store says so outright. A
+          // count of what is left is not on the page the user approved, and
+          // it would be stated with confidence at exactly the moments the
+          // store is not answering properly.
+          stock: p.soldOut === true ? 'Sold out' : null,
         });
       } catch { /* the price above stands */ }
     })();
