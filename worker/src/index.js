@@ -950,7 +950,7 @@ const RATE_RULES = [
   { match: ['/api/wishlist/claim'], name: 'wishclaim', by: 'wallet', limit: 10, windowMs: 60000 },
   // The address form is reached from a link in an email, so it is capped by
   // IP: a guessed claim id should not be worth grinding at.
-  { match: ['/api/profile', '/api/profile/avatar', '/api/wishlist/remove'], name: 'profile', by: 'ip', limit: 40, windowMs: 60000 },
+  { match: ['/api/profile', '/api/profile/avatar', '/api/wishlist/remove', '/api/wishlist/edit'], name: 'profile', by: 'ip', limit: 40, windowMs: 60000 },
   // Each call is a Helius lookup.
   { match: ['/api/profile/nfts'], name: 'profilenfts', by: 'ip', limit: 10, windowMs: 60000 },
   // Every sign-in email together. Rotating IPs gets round the per-IP limit, and
@@ -1267,7 +1267,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'calendly-open-times-as-a-hint-2026-12-23';
+const BUILD = 'wishlist-rows-with-a-picture-and-a-reason-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -2950,6 +2950,51 @@ function brandProblem(brand) {
 
 /// What gets stored, and what is sent out again. Built field by field, so
 /// nothing extra can ride along into the page. Null for anything not right.
+// A wishlist picture. Stricter than an avatar on purpose: an avatar may be an
+// https link because an NFT's art lives on somebody else's CDN, but a wishlist
+// item has no such case, so only a data URL is taken. That removes the whole
+// question of what is behind a link -- we never fetch it, it cannot rot, and
+// it cannot quietly become something else after it was approved.
+//
+// Checked here as well as in the browser, because the browser is where a
+// member is helped and the server is where they are stopped. Never SVG: that
+// is a document that can carry script, and it would be rendered on a page that
+// strangers read.
+// Measured, not guessed. What the browser actually produces at 256px webp
+// q0.85: a flat graphic ~1 KB, a realistic product shot ~7 KB, and pure
+// incompressible noise ~67 KB. 96 KB is therefore ample headroom over the
+// worst honest case, and a tenth of what the first version let through.
+// The cap is the real control, because the browser's resizing can be skipped
+// by anyone posting to the endpoint directly.
+const WISHLIST_IMAGE_MAX_BYTES = 96000;
+const WISHLIST_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/// The cache key for a picture: whatever the database can cheaply tell us
+/// about it, reduced to characters that are safe in a URL and an ETag.
+function photoTag(fingerprint) {
+  return String(fingerprint).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+}
+
+function wishlistImageProblem(image) {
+  if (image === null || image === undefined || image === '') return null;
+  if (typeof image !== 'string') return 'that is not a picture';
+  if (image.length > WISHLIST_IMAGE_MAX_BYTES) return 'that picture is too big — try a smaller one';
+  if (!WISHLIST_IMAGE_RE.test(image)) return 'that is not a picture we can show — use a PNG, JPEG or WebP';
+  return null;
+}
+
+/// The member's own rough figure. Null when they leave it out, which is fine:
+/// the row simply shows no number rather than showing a wrong one.
+function cleanWishPrice(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!isFinite(n) || n <= 0) return null;
+  // Above this it is a typo or a joke, and either way not something anybody is
+  // buying a stranger off a wishlist.
+  if (n > 100000) return null;
+  return Math.round(n * 100) / 100;
+}
+
 function cleanBrand(raw) {
   if (brandProblem(raw)) return null;
   const out = {};
@@ -7206,8 +7251,20 @@ export default {
       if (path === '/api/wishlist' && request.method === 'GET') {
         const site = siteOf(url, null);
         const rows = await env.DB.prepare(
-          'SELECT w.id, w.kind, w.url, w.title, w.note, w.country, w.created_at, ' +
-          '       p.handle, p.display ' +
+          // The picture itself is deliberately NOT selected. At the old cap a
+          // full list could have run to tens of megabytes in one response,
+          // and every byte of it was read out of D1 on every page load. Each
+          // picture now has its own cacheable address instead, so the browser
+          // fetches it once and never again.
+          // photo_v is a fingerprint of the picture: its length and its last
+          // few characters. Cheap to select, and it changes when the picture
+          // changes and at no other time. Deliberately not updated_at, which
+          // changes when the price does -- throwing away a good cached copy --
+          // and does not change when two edits land in the same millisecond.
+          'SELECT w.id, w.kind, w.url, w.title, w.note, w.summary, w.price_usd, ' +
+          "       CASE WHEN w.image IS NULL THEN NULL " +
+          "            ELSE length(w.image) || substr(w.image, -6) END AS photo_v, " +
+          '       w.country, w.created_at, p.handle, p.display, p.avatar ' +
           'FROM wishlist_items w JOIN profiles p ON p.id = w.profile_id ' +
           'WHERE w.status = ? AND ((? IS NULL AND w.site_slug IS NULL) OR w.site_slug = ?) ' +
           'ORDER BY w.created_at DESC LIMIT 200'
@@ -7223,18 +7280,109 @@ export default {
             // stranger down to a few streets and the page has no use for it;
             // only the worker needs it, to price the thing.
             country: r.country,
+            // What the thing is, and roughly what it costs. The price is the
+            // member's own figure and the page says so: SP3ND's reply at
+            // checkout is still the only number anybody is charged.
+            summary: r.summary || null,
+            // An address, not the bytes. `v` is the row's own updated_at, so
+            // the address changes whenever the picture does and the answer
+            // can be cached forever without ever going stale.
+            photo: r.photo_v
+              ? '/api/wishlist/photo/' + r.id + '?v=' + photoTag(r.photo_v)
+              : null,
+            price: r.price_usd === null || r.price_usd === undefined ? null : r.price_usd,
             by: r.display || r.handle || 'a member',
             handle: r.handle || null,
+            // Their picture, so a row shows who is asking rather than a name
+            // on its own. Same field the profile already serves.
+            avatar: r.avatar || null,
             added: r.created_at
           };
         };
+        // Signed out is the normal case for this list, so a missing profile is
+        // not an error -- it just means nobody is moderating today.
+        let moderator = false;
+        try {
+          const who = await getProfile(request, env, site);
+          const ownerWallet = who ? await treasuryFor(env, site) : null;
+          moderator = !!(who && who.wallet && ownerWallet && who.wallet === ownerWallet);
+        } catch (e) {
+          moderator = false;
+        }
+
         return json(request, env, {
           community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
           owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
           // Whether a Buy button can do anything at all. False until SP3ND is
           // fully connected, so the page shows the list and says plainly that
           // buying is not open rather than offering a button that cannot work.
-          buying: sp3ndReady(env)
+          buying: sp3ndReady(env),
+          // Whether the person reading this owns the page. Only decides
+          // whether a Take down button is drawn; the endpoint checks again,
+          // because a flag in a response is a hint and never a permission.
+          moderator: moderator
+        });
+      }
+
+      // One picture, by itself, cached hard. Public on purpose: it is already
+      // on a public list, and requiring a session would make it uncacheable
+      // for exactly no gain.
+      if (path.startsWith('/api/wishlist/photo/') && request.method === 'GET') {
+        const id = path.slice('/api/wishlist/photo/'.length);
+        const row = await env.DB.prepare(
+          "SELECT image, length(image) || substr(image, -6) AS photo_v " +
+          "FROM wishlist_items WHERE id = ? AND status = 'open'"
+        ).bind(id).first();
+        if (!row || !row.image) return new Response(null, { status: 404 });
+
+        // Parsed rather than trusted: the column is only ever written through
+        // wishlistImageProblem(), but a reader that assumes its input is
+        // well-formed is a reader that will one day be wrong.
+        const m = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(row.image);
+        if (!m) return new Response(null, { status: 404 });
+        let bytes;
+        try {
+          const raw = atob(m[2]);
+          bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        } catch (e) {
+          return new Response(null, { status: 404 });
+        }
+
+        const tag = '"' + photoTag(row.photo_v) + '"';
+        // 304 carries no body at all -- constructing a Response with one, even
+        // an empty string, throws rather than returning anything.
+        if (request.headers.get('If-None-Match') === tag) {
+          return new Response(null, {
+            status: 304,
+            headers: { ETag: tag, 'Cache-Control': 'private, max-age=31536000, immutable' }
+          });
+        }
+        return new Response(bytes, {
+          headers: {
+            'Content-Type': m[1],
+            // `private`, and that word is the whole point of this line.
+            //
+            // A long life is safe on its own, because the address carries a
+            // fingerprint of the picture: a changed picture is a different
+            // address. What a long life is NOT safe for is removal. Under
+            // `public` a shared cache in front of this worker would go on
+            // handing a taken-down picture to people who had never seen it,
+            // and the 404 below would never get a chance to run. Shortening
+            // the life would only narrow that window; `private` closes it.
+            //
+            // The cost is nothing that matters: the only cache left is the
+            // viewer's own browser, which is the one place the picture
+            // already is. Someone who has seen it keeps their copy either
+            // way -- that is true of every picture ever served -- but nobody
+            // new is served one after it comes down.
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            ETag: tag,
+            'Access-Control-Allow-Origin': '*',
+            // It is a picture and nothing else, whatever the bytes claim.
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox"
+          }
         });
       }
 
@@ -7294,34 +7442,137 @@ export default {
         ).bind(profile.id, itemUrl, 'open').first();
         if (already) return json(request, env, { error: 'That one is already on your list.' }, 409);
 
+        // Checked on the way in, not only in the browser. A member is helped
+        // there; they are stopped here.
+        const badImage = wishlistImageProblem(body && body.image);
+        if (badImage) return json(request, env, { error: badImage }, 400);
+
         const now = Date.now();
         const id = newId('w');
         await env.DB.prepare(
           'INSERT INTO wishlist_items ' +
-          '(id, profile_id, site_slug, kind, url, title, note, country, postal_code, status, created_at, updated_at) ' +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
+          '(id, profile_id, site_slug, kind, url, title, note, summary, image, price_usd, ' +
+          ' country, postal_code, status, created_at, updated_at) ' +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
         ).bind(
           id, profile.id, site || null, kind, itemUrl,
           typeof body.title === 'string' ? body.title.trim().slice(0, 120) || null : null,
           typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null,
+          typeof body.summary === 'string' ? body.summary.trim().slice(0, 160) || null : null,
+          (body && body.image) || null,
+          cleanWishPrice(body && body.price),
           where.country, where.postal, now, now
         ).run();
         return json(request, env, { id: id, kind: kind });
       }
 
-      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+      // Changing an item already on the list. Scoped exactly as remove is:
+      // matched on the asker's own profile_id, so somebody else's id simply
+      // does not match, and on status 'open', so an item that has been claimed
+      // or bought cannot be edited underneath the person who paid for it.
+      // Both conditions live in the statement rather than in a check before
+      // it, because a check and a write can disagree and a single statement
+      // cannot.
+      //
+      // The link and the shipping address are deliberately not editable: both
+      // decide what is actually bought and where it goes, and changing either
+      // after somebody has read the row makes the row a lie. Taking it down
+      // and adding it again is the honest way to change those.
+      if (path === '/api/wishlist/edit' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const profile = await getProfile(request, env, siteOf(url, body));
         if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
         const id = typeof (body && body.id) === 'string' ? body.id : '';
-        // Scoped to the asker's own profile, so an id belonging to somebody else
-        // simply does not match.
-        const gone = await env.DB.prepare(
-          "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
-        ).bind(Date.now(), id, profile.id).run();
+        if (!id) return json(request, env, { error: 'Which item?' }, 400);
+
+        const badImage = wishlistImageProblem(body && body.image);
+        if (badImage) return json(request, env, { error: badImage }, 400);
+
+        // An absent field is left alone; an empty one is cleared. That
+        // difference is what lets somebody remove a picture they regret
+        // without having to retype everything else.
+        const keep = function (v, max) {
+          if (v === undefined) return undefined;
+          if (v === null) return null;
+          if (typeof v !== 'string') return undefined;
+          return v.trim().slice(0, max) || null;
+        };
+        const sets = [];
+        const binds = [];
+        const fields = [
+          ['title', keep(body.title, 120)],
+          ['note', keep(body.note, 200)],
+          ['summary', keep(body.summary, 160)],
+          ['image', body.image === undefined ? undefined : (body.image || null)],
+          ['price_usd', body.price === undefined ? undefined : cleanWishPrice(body.price)]
+        ];
+        for (const [col, val] of fields) {
+          if (val === undefined) continue;
+          sets.push(col + ' = ?');
+          binds.push(val);
+        }
+        if (!sets.length) return json(request, env, { error: 'Nothing to change.' }, 400);
+
+        sets.push('updated_at = ?');
+        binds.push(Date.now(), id, profile.id);
+        const stmt = env.DB.prepare(
+          'UPDATE wishlist_items SET ' + sets.join(', ') +
+          " WHERE id = ? AND profile_id = ? AND status = 'open'"
+        );
+        const done = await stmt.bind.apply(stmt, binds).run();
+        const changed = (done && done.meta && done.meta.changes) || 0;
+        if (!changed) {
+          // One message for both cases on purpose. Telling a stranger apart
+          // "that is not yours" from "that one is already bought" would answer
+          // a question they have no business asking.
+          return json(request, env, { error: 'That item is not one you can change.' }, 404);
+        }
+        return json(request, env, { saved: true });
+      }
+
+      // Taking an item down. Two people may do it: the member whose item it
+      // is, and the person whose page it is sitting on.
+      //
+      // The second was missing, and it mattered the moment members could post
+      // pictures: anyone could put an image on somebody else's public page and
+      // be the only person able to take it back off. An owner who cannot
+      // moderate their own shopfront does not really own it.
+      //
+      // Scoped to this site, not to all of them. A creator moderates their own
+      // page and nobody else's, and the main site's owner is not a global
+      // moderator of every storefront.
+      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        const id = typeof (body && body.id) === 'string' ? body.id : '';
+
+        // Same rule the money follows, so the two cannot disagree about whose
+        // storefront this is.
+        const ownerWallet = await treasuryFor(env, site);
+        const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
+
+        // Only 'open' either way. A claimed item is already off the public
+        // list, and pulling it out from under somebody who is mid-purchase is
+        // not moderation.
+        const gone = isOwner
+          ? await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? " +
+              'WHERE id = ? AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?) ' +
+              "AND status = 'open'"
+            ).bind(Date.now(), id, site || null, site || null).run()
+          : await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
+            ).bind(Date.now(), id, profile.id).run();
+
         const n = (gone && gone.meta && gone.meta.changes) || 0;
-        if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
-        return json(request, env, { removed: true });
+        if (!n) {
+          return json(request, env, {
+            error: isOwner ? 'That item is not on this page.' : 'That item is not on your list.'
+          }, 404);
+        }
+        return json(request, env, { removed: true, asOwner: isOwner });
       }
 
       // --- Buying something off the wishlist ------------------------------

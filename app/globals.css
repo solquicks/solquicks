@@ -1372,18 +1372,73 @@
     .wl-full, .wl-why { color: var(--ink-soft); font-size: 0.85rem; margin: 10px 0 0; }
     .wl-msg { color: var(--orange); font-weight: 700; margin: 10px 0; }
     .wl-list { list-style: none; padding: 0; margin: 0; }
+    /* One row per item: picture, then everything about it. The reason someone
+       wants the thing is what makes a stranger buy it, so the row gives that
+       room rather than squeezing it into a grid cell. */
     .wl-item {
-      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
-      padding: 12px 0; border-bottom: var(--line);
+      display: flex; gap: 14px; align-items: flex-start;
+      padding: 14px 0; border-bottom: var(--line);
     }
-    .wl-item a { font-weight: 800; }
+    .wl-shot {
+      width: 92px; height: 92px; flex: none; overflow: hidden;
+      border: 2.5px solid rgba(46, 36, 64, 0.14); border-radius: 14px;
+      background: var(--cream); display: grid; place-items: center;
+    }
+    .wl-shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .wl-noshot { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 1.8rem; color: var(--muted); }
+    .wl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .wl-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    /* The title links out to the shop, so it has to read as a link without
+       reading as a default browser link — the one thing on the old row that
+       looked unstyled. Ink, with a faint underline that firms up on hover. */
+    .wl-name {
+      font-weight: 800; font-size: 1.02rem; line-height: 1.25; color: var(--ink);
+      text-decoration: underline; text-decoration-thickness: 2px;
+      text-decoration-color: rgba(46, 36, 64, 0.22); text-underline-offset: 3px;
+    }
+    .wl-name:hover { color: var(--orange-deep); text-decoration-color: currentColor; }
+    .wl-price { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 1.05rem; white-space: nowrap; }
+    .wl-what { color: var(--ink-soft); font-size: 0.86rem; line-height: 1.45; }
+    /* The member's own words, set apart so it reads as theirs and not as ours. */
+    .wl-quote {
+      font-size: 0.86rem; line-height: 1.5; background: var(--cream);
+      border-left: 3px solid var(--orange); border-radius: 0 10px 10px 0; padding: 7px 11px;
+    }
+    .wl-quote::before { content: '\201C'; }
+    .wl-quote::after { content: '\201D'; }
+    .wl-foot { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+    .wl-who { display: flex; align-items: center; gap: 7px; color: var(--ink-soft); font-size: 0.8rem; min-width: 0; }
+    .wl-pfp {
+      width: 22px; height: 22px; flex: none; border-radius: 50%; overflow: hidden;
+      border: 2px solid var(--ink); background: var(--cream);
+      display: grid; place-items: center; font-size: 0.68rem; font-weight: 800; color: var(--ink);
+    }
+    .wl-pfp img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .wl-acts { display: flex; gap: 4px; align-items: center; margin-left: auto; }
     .wl-meta { color: var(--ink-soft); font-size: 0.85rem; }
-    .wl-soon { color: var(--ink-soft); font-size: 0.8rem; font-style: italic; margin-left: auto; }
+    .wl-soon { color: var(--ink-soft); font-size: 0.8rem; font-style: italic; }
     .wl-buy {
-      margin-left: auto; font: inherit; font-weight: 800; cursor: pointer; padding: 8px 14px;
+      font: inherit; font-weight: 800; cursor: pointer; padding: 8px 14px;
       border: var(--line); border-radius: 999px; background: var(--orange); color: var(--on-accent);
     }
+    .wl-edit { margin-top: 10px; padding-top: 10px; border-top: 2px dashed rgba(46, 36, 64, 0.2); display: flex; flex-direction: column; gap: 8px; }
+    /* A file input is unstyleable, so the label is the button and the input
+       itself is hidden behind it. */
+    .wl-file {
+      font-weight: 800; cursor: pointer; padding: 8px 14px; white-space: nowrap;
+      border: var(--line); border-radius: 999px; background: var(--card);
+    }
+    .wl-file input { display: none; }
+    .wl-thumb {
+      width: 44px; height: 44px; object-fit: contain; background: var(--cream);
+      border: 2.5px solid rgba(46, 36, 64, 0.14); border-radius: 10px;
+    }
     .wl-empty { color: var(--ink-soft); padding: 14px 0; }
+
+    @media (max-width: 420px) {
+      .wl-shot { width: 68px; height: 68px; }
+      .wl-item { gap: 10px; }
+    }
 
     /* The wallet chip's own menu, and the member page behind it. */
     .wallet-wrap { position: relative; display: inline-flex; }
