@@ -27,6 +27,8 @@ export interface NavProps {
   active: string;
   /** Tabs offered on this site (all of them on solquicks; a creator's chosen set otherwise). */
   menuTabs: TabDef[];
+  /** The front page is open: the menu button says Menu rather than naming a tab. */
+  home?: boolean;
   /** Tabs in the bar. */
   quickTabs: string[];
   onSwitch: (tab: string) => void;
@@ -37,7 +39,7 @@ export interface NavProps {
   onLogout: () => void;
 }
 
-export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletClick, onProfile, onLogout }: NavProps) {
+export default function Nav({ home, active, menuTabs, quickTabs, onSwitch, onWalletClick, onProfile, onLogout }: NavProps) {
   const [open, setOpen] = useState(false);
   // The wallet chip's own little menu. Connected, the chip opens this rather
   // than disconnecting on the spot: losing your session to a stray click on
@@ -85,7 +87,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
     const l = tabDef(tab)?.quickLabel;
     return l ? (l.pre || '') + l.short + (l.long || '') : tabName(tab);
   };
-  const currentLabel = quickTabs.includes(active) ? quickText(active) : current ? current.name : '';
+  const currentLabel = home ? 'Menu' : quickTabs.includes(active) ? quickText(active) : current ? current.name : '';
 
   return (
     <nav className="nav" ref={navRef}>
@@ -95,7 +97,7 @@ export default function Nav({ active, menuTabs, quickTabs, onSwitch, onWalletCli
         aria-haspopup="true" aria-expanded={open} aria-controls="nav-menu"
       >
         <span className="nav-burger" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span className="sr-only">Menu: </span>
+        {!home && <span className="sr-only">Menu: </span>}
         <span className="nav-current" id="nav-current">{currentLabel}</span>
         <svg className="nav-caret" width="10" height="6" viewBox="0 0 10 6" aria-hidden="true">
           <path d="M1 1l4 4 4-4" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />

@@ -46,6 +46,7 @@ async function open(path, { live = null, override = null } = {}) {
     const url = new URL(route.request().url());
     let body = {};
     if (url.pathname === '/api/banner/live') body = { slot: live };
+    if (url.pathname === '/api/wishlist') body = { community: [], owner: [], buying: false };
     if (url.pathname === '/api/banner/event') events.push(JSON.parse(route.request().postData() || '{}'));
     if (url.pathname === '/api/site') {
       const slug = url.searchParams.get('slug');
@@ -69,18 +70,52 @@ try {
   console.log('main site');
   {
     const { page, errors } = await open('/');
-    await page.waitForSelector('#panel-links.active .link-card');
-    const mine = await cards(page);
-    eq('seven links, as before', mine.map((c) => c.name).join(','),
+    await page.waitForSelector('#panel-links.active .hm-page');
+    const mine = await page.$$eval('.hm-social a', (els) => els.map((e) => ({
+      name: e.getAttribute('aria-label'), href: e.getAttribute('href'), target: e.target, rel: e.rel, icon: !!e.querySelector('svg path'),
+    })));
+    eq('seven links on the business card', mine.map((c) => c.name).join(','),
       'X (Twitter),YouTube,TikTok,Twitch,Kick,Discord,GitHub');
     eq('same addresses', mine.map((c) => c.href).join(' '),
       'https://x.com/solquicks https://youtube.com/@solquicks https://tiktok.com/@solquicks https://twitch.tv/solquicks ' +
       'https://kick.com/solquicks https://discord.gg/Zt7WDvcaxA https://github.com/solquicks');
     ok('all open in a new tab without the referrer', mine.every((c) => c.target === '_blank' && /noopener/.test(c.rel) && /noreferrer/.test(c.rel)));
-    eq('section label', (await page.textContent('#panel-links .section-label')).trim(), 'Find me on');
-    ok('every link has its icon', (await page.locator('#panel-links .link-icon svg path').count()) === 7);
+    ok('every link has its icon', mine.every((c) => c.icon));
+    ok('the email address is not in the page', !/mailto:|gmail/i.test(await page.content()));
+
+    const back = () => page.$eval('.hm-back', (e) => !e.inert);
+    ok('the card starts on its front', !(await back()));
+    await page.focus('.hm-flip');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('.hm-back').inert);
+    ok('Contact me turns it over, from the keyboard too', await back());
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Back').then(() => ok('and focus follows it', true), () => ok('and focus follows it', false));
     ok('my Telegram and Email are shown', await page.locator('#site-contact').isVisible());
-    eq('Contact is not a menu row any more', await page.locator('.nav-item[data-tab="links"]').count(), 0);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.querySelector('.hm-back').inert);
+    ok('Back turns it back', !(await back()));
+
+    eq('the sections in the agreed order', await page.$$eval('.hm-page section h2', (h) => h.map((x) => x.textContent).join(' | ')),
+      'Launch your own website | Book the Fox | Earn on your USDC | Swap any token on Solana | Take the fox home | Clean up your wallet | Stake a Moon Ranger');
+    eq('Launch goes to the launch page', await page.getAttribute('.hm-launch a', 'href'), '/launch');
+    ok('a price that did not load still shows', /\$150/.test(await page.textContent('.hm-book')));
+    for (const [sel, panel] of [['.hm-book .hm-act', 'book'], ['.hm-save button', 'defi'], ['.hm-swap button', 'swap'], ['.hm-merch button', 'store'],
+      ['.hm-wallet button', 'cleanup'], ['.hm-moon button', 'moon'], ['.hm-more button:nth-child(1)', 'wishlist'], ['.hm-more button:nth-child(2)', 'games'], ['.hm-more button:nth-child(3)', 'referrals']]) {
+      await page.click(sel);
+      const opened = await page.waitForSelector(`#panel-${panel}.active`, { timeout: 3000 }).then(() => true, () => false);
+      ok(sel + ' opens ' + panel, opened && (await page.evaluate(() => scrollY)) === 0);
+      await page.click('#nav-trigger');
+      await page.click('.nav-item[data-tab="links"]');
+      await page.waitForSelector('#panel-links.active .hm-page');
+    }
+    for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      ok('nothing runs off the side at ' + width, over <= 0, over);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    eq('the front page is in the menu as Home', (await page.textContent('.nav-item[data-tab="links"] .nav-item-name')).trim(), 'Home');
     // Wallet Manager is back out of the Profile: it takes a cut of the rent it
     // reclaims, so it has to be findable by someone who has never signed in.
     eq('Wallet Manager is a menu row again', await page.locator('.nav-item[data-tab="portfolio"]').count(), 1);
@@ -88,14 +123,14 @@ try {
     // The Wishlist is in BOTH: the menu row is how a browser finds something
     // to buy, the Profile copy is where a member edits their own listings.
     eq('the Wishlist is a menu row too', await page.locator('.nav-item[data-tab="wishlist"]').count(), 1);
-    const sides = () => page.$$eval('.panel.active .bk-switch button', (b) => b.map((x) => x.textContent.trim() + (x.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '));
-    eq('it is a half of Book The Fox', await sides(), 'Services | Contact*');
-    await page.click('.panel.active .bk-switch button:has-text("Services")');
+    await page.evaluate(() => { location.hash = '#book'; });
     await page.waitForSelector('#panel-book.active');
+    const sides = () => page.$$eval('.panel.active .bk-switch button', (b) => b.map((x) => x.textContent.trim() + (x.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' | '));
     eq('Services opens the rate card', await sides(), 'Services* | Contact');
     eq('at the address it always had', await page.evaluate(() => location.hash), '#book');
     await page.click('.panel.active .bk-switch button:has-text("Contact")');
     await page.waitForSelector('#panel-links.active');
+    ok('Contact opens the card on its contact side', await page.locator('#site-contact').isVisible() && (await back()));
     eq('and Contact at the bare address', await page.evaluate(() => location.hash), '');
     await page.waitForTimeout(600); // the switch's own address change settles first
     for (const [hash, panel] of [['#services', 'book'], ['#contact', 'links'], ['#book', 'book'], ['#links', 'links']]) {
@@ -145,10 +180,8 @@ try {
   {
     const { page, errors, events } = await open('/');
     await page.waitForSelector('#banner.visible');
-    eq('says it is available', (await page.textContent('#banner-tag')).trim(), 'Available');
-    eq('pitches itself', (await page.textContent('#banner-art')).trim(), 'Your advertising space here');
-    eq('one click to book', (await page.textContent('#banner .banner-go')).trim(), 'Book it →');
-    ok('dashed for-sale look', await page.$eval('#banner', (e) => e.classList.contains('for-sale')));
+    eq('says it is open', await page.locator('#banner-art').innerText(), 'This space is open for an ad');
+    eq('one click to book', (await page.textContent('#banner .banner-go')).trim(), 'Book it');
     await page.click('#banner');
     await page.waitForFunction(() => document.querySelector('#panel-book')?.classList.contains('active'));
     eq('clicking it opens Book The Fox', await page.evaluate(() => location.hash), '#book');
@@ -162,7 +195,7 @@ try {
     const live = { sponsor: 'Acme', headline: 'Rockets, cheap', url: 'https://acme.test/go', image_url: 'https://img.test/acme.png' };
     const { page, errors, events } = await open('/', { live });
     await page.waitForSelector('#banner.visible');
-    eq('sponsored tag', (await page.textContent('#banner-tag')).trim(), 'Sponsored');
+    eq('marked as an ad', (await page.textContent('#banner-tag')).trim(), 'Paid ad');
     eq('their headline', (await page.textContent('#banner-headline')).trim(), 'Rockets, cheap');
     eq('their name', (await page.textContent('#banner-sponsor')).trim(), 'Acme');
     eq('their art', await page.getAttribute('#banner-art img', 'src'), 'https://img.test/acme.png');
@@ -192,7 +225,7 @@ try {
   {
     const { page } = await open('/', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
     await page.waitForSelector('#banner.visible');
-    eq('an expired override is not shown', (await page.textContent('#banner-tag')).trim(), 'Available');
+    ok('an expired override is not shown', /open for an ad/.test(await page.textContent('#banner-art')));
     await page.close();
   }
 } finally {

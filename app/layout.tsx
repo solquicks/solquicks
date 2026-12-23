@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { headers } from 'next/headers';
 import './globals.css';
 import './brand.css';
+import './home.css';
 
 // Same head as the old index.html. Differences, all deliberate:
 //  - No Content-Security-Policy meta tag. As on main, the one policy is the header
@@ -75,9 +76,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <link rel="preconnect" href="https://solquicks-rpc-proxy.solquicks-45c.workers.dev" crossOrigin="" />
         {/* eslint-disable-next-line @next/next/no-page-custom-font */}
         <link
-          href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:wght@400;600;700;800&family=Anybody:wdth,wght@50..150,100..900&display=swap"
           rel="stylesheet"
         />
+        {/* One word on the front page, so only its letters. */}
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link href="https://fonts.googleapis.com/css2?family=Bungee&text=yourname&display=swap" rel="stylesheet" />
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: HOLD_FOR_CREATOR }} />
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(PERSON) }} />
       </head>

@@ -17,6 +17,7 @@ import Savings from './Savings';
 import Swap from './Swap';
 import type { PointsHold } from './Store';
 import Games from './Games';
+import Home from './Home';
 import Account from './Account';
 import Wishlist from './Wishlist';
 import Moon from './Moon';
@@ -52,6 +53,8 @@ let started = false; // session/wallet restore runs once, even under React Stric
 export default function SiteApp() {
   const { creator, noSite, wallet } = useSiteState();
   const [active, setActive] = useState('links');
+  // Somebody asked for the contact details, not the front page: it opens with the card turned over.
+  const [contact, setContact] = useState(false);
   const [modal, setModal] = useState(false);
   // Anything waiting on the connect sheet (paying with a wallet) carries on once it closes.
   const modalWaiters = useRef<(() => void)[]>([]);
@@ -74,7 +77,9 @@ export default function SiteApp() {
     if (!creator) {
       return {
         quickTabs: TABS.filter((t) => t.quick).map((t) => t.tab as string),
-        menuTabs: TABS.filter((t) => !t.quick && !t.hidden),
+        // The front page is this site's own `links` tab, so the menu lists it as Home.
+        menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'links'))
+          .map((t) => (t.tab === 'links' ? { ...t, name: 'Home', note: 'Back to the front page' } : t)),
         available: new Set<string>(TABS.map((t) => t.tab)),
       };
     }
@@ -89,6 +94,7 @@ export default function SiteApp() {
   }, [creator]);
 
   const switchTab = useCallback((tab: string) => {
+    if (tab !== 'links') setContact(false);
     setActive(tab);
     // Remember the tab so a refresh lands where you were, and a tab can be linked to.
     try {
@@ -109,8 +115,10 @@ export default function SiteApp() {
       const name = window.location.hash.replace('#', '');
       const tab = name && tabForHash(name);
       if (tab && tabDef(tab)) setActive(tab);
+      setContact(name === 'contact');
     }
     const onHash = () => {
+      setContact(window.location.hash === '#contact');
       const tab = tabForHash(window.location.hash.replace('#', '') || 'links');
       if (tabDef(tab)) setActive(tab);
     };
@@ -149,12 +157,19 @@ export default function SiteApp() {
     [switchTab],
   );
 
+  // solquicks.com's own front page. A creator's site keeps the profile and links.
+  const home = active === 'links' && !creator;
+  const openFromHome = (tab: string) => {
+    switchTab(tab);
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  };
+
   return (
     <>
-      <Particles />
-      <div className="container">
+      {!home && <Particles />}
+      <div className={'container' + (home ? ' hm' : '')}>
         <Nav
-          active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab}
+          home={home} active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab}
           onWalletClick={onWalletClick}
           onProfile={() => switchTab('account')}
           onLogout={disconnect}
@@ -162,17 +177,14 @@ export default function SiteApp() {
         {/* Not on the dashboard. A creator looking at their own takings should
             not be sold our advertising space above them -- and the profile
             header below it belongs to the site, not to the person editing it. */}
-        {active !== 'dashboard' && <SponsorSlot onBook={() => switchTab('book')} />}
-        {active !== 'dashboard' && <Profile collapsed={active !== 'links'} creator={creator} />}
+        {active !== 'dashboard' && <SponsorSlot home={home} onBook={() => switchTab('book')} />}
+        {active !== 'dashboard' && !home && <Profile collapsed={active !== 'links'} creator={creator} />}
         <div className="divider"></div>
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
             {t.tab === 'links' ? (
-              <>
-                {!creator && <BookTabs side="links" onSwitch={switchTab} />}
-                <Contact creator={creator} />
-              </>
+              creator ? <Contact creator={creator} /> : active === 'links' && <Home onOpen={openFromHome} contact={contact} />
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
             ) : t.tab === 'store' ? (
@@ -183,7 +195,7 @@ export default function SiteApp() {
               <Games />
             ) : t.tab === 'book' ? (
               <>
-                {!creator && <BookTabs side="book" onSwitch={switchTab} />}
+                {!creator && <BookTabs side="book" onSwitch={(tab) => { setContact(tab === 'links'); switchTab(tab); }} />}
                 <Book
                   active={active === 'book'}
                   onConnect={connectAndWait}
@@ -230,7 +242,7 @@ export default function SiteApp() {
             the next creator finds us, and the only person who can open this
             page is a creator who has already found us -- meanwhile it floats
             over the Change button beside "Gets paid" on a phone. */}
-        {active !== 'dashboard' && <PoweredBadge />}
+        {active !== 'dashboard' && !home && <PoweredBadge />}
       </div>
 
       {noSite && (

@@ -61,7 +61,7 @@ function countBanner(slot: string, kind: 'view' | 'click'): void {
  * The sponsored slot. Hidden until it knows what to show; an unsold slot
  * advertises itself and is one click from booking it.
  */
-export function SponsorSlot({ onBook }: { onBook: () => void }) {
+export function SponsorSlot({ onBook, home = false }: { onBook: () => void; home?: boolean }) {
   const [state, setSlotState] = useState<{ slot: Slot | null } | null>(null);
 
   useEffect(() => {
@@ -89,6 +89,16 @@ export function SponsorSlot({ onBook }: { onBook: () => void }) {
         setTimeout(() => card.classList.remove('bk-ad-flash'), 1600);
       }, 300);
     };
+    if (home) {
+      return (
+        <a className="banner visible" id="banner" href="#" onClick={book}>
+          <span className="hm-open">
+            <span id="banner-art"><span className="long">This space is open for an ad</span><span className="short">Ad space open</span></span>
+            <u className="banner-go">Book it</u>
+          </span>
+        </a>
+      );
+    }
     return (
       <a className="banner visible for-sale" id="banner" href="#" onClick={book}>
         <span className="banner-canvas">
@@ -108,6 +118,23 @@ export function SponsorSlot({ onBook }: { onBook: () => void }) {
 
   // Only ever an https page: anything else in a reviewed slot is a mistake, not a destination.
   const href = /^https:\/\//i.test(slot.url || '') ? slot.url : '#';
+  if (home) {
+    return (
+      <a className="banner visible sold" id="banner" href={href} target="_blank" rel="noopener sponsored"
+        onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>
+        <span className="hm-ad">
+          <span className="art" id="banner-art">{slot.image ? <img src={slot.image} alt="" /> : slot.emoji || '🦊'}</span>
+          <span className="info">
+            <span>
+              <b className="by" id="banner-sponsor">{slot.sponsor || ''}</b>
+              <span className="line" id="banner-headline">{slot.headline || ''}</span>
+            </span>
+            <span className="go"><b className="banner-go">Visit</b><span id="banner-tag">Paid ad</span></span>
+          </span>
+        </span>
+      </a>
+    );
+  }
   return (
     <a className="banner visible" id="banner" href={href} target="_blank" rel="noopener sponsored"
       onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>
