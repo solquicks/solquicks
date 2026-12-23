@@ -9022,7 +9022,12 @@ export default {
               // whole fee, because that is what the buyer is charged and
               // what the page tells them -- our slice comes out of it, not
               // on top of it.
-              amount: usdcBaseUnits(fee) - (ourFee ? ourFee.units : 0),
+              //
+              // usdcBaseUnits returns a STRING on purpose: a cent figure with
+              // four zeroes after it, so a large price never passes through a
+              // float. BigInt keeps that promise, where plain arithmetic
+              // would quietly hand the page a number instead.
+              amount: String(BigInt(usdcBaseUnits(fee)) - BigInt(ourFee ? ourFee.units : 0)),
               shown: (fee / 100).toFixed(2),
             }
             : null,
