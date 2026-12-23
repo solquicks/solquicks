@@ -1393,6 +1393,129 @@ section('two payout changes arriving at the same instant');
   eq('on one spent request', spent.n, 1);
 }
 
+section('two different payout changes, both properly signed');
+{
+  const held = signer();
+  const one = signer();
+  const two = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const a = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: one.address } });
+  const b = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: two.address } });
+  const bodyA = { nonce: a.body.nonce, oldSignature: held.sign(a.body.message), newSignature: one.sign(a.body.message) };
+  const bodyB = { nonce: b.body.nonce, oldSignature: held.sign(b.body.message), newSignature: two.sign(b.body.message) };
+
+  // Different nonces, so the single-use check cannot separate these two: both
+  // spend their own row and both reach the statement that moves the site.
+  chain.alerts.length = 0;
+  const door = env.DB.pauseBefore(/^UPDATE sites SET wallet/);
+  const first = call(env, 'POST', '/api/site/payout', { token, body: bodyA });
+  await door.reached;
+  const second = await call(env, 'POST', '/api/site/payout', { token, body: bodyB });
+  door.release();
+  const firstDone = await first;
+
+  const winners = [firstDone, second].filter((r) => r.status === 200);
+  eq('only one of them wins', winners.length, 1);
+  const row = env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('and the winner is the wallet the site is really paid at', row.wallet, winners[0].body.wallet);
+  const loser = [firstDone, second].find((r) => r.status !== 200);
+  eq('the other is told, not congratulated', loser.status, 409);
+
+  // The alert is the only way I learn about this, so it must not name a wallet
+  // the site is not actually paid at.
+  const said = chain.alerts.join('\n');
+  eq('I am told once', said.split('Payout wallet changed').length - 1, 1);
+  ok('and it names the wallet that really won', said.indexOf(row.wallet) >= 0, said);
+  const lost = row.wallet === one.address ? two.address : one.address;
+  ok('and never the one that did not', said.indexOf(lost) < 0, said);
+}
+
+section('a payout change clears the other requests behind it');
+{
+  const held = signer();
+  const one = signer();
+  const two = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const a = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: one.address } });
+  const b = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: two.address } });
+
+  await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: a.body.nonce, oldSignature: held.sign(a.body.message), newSignature: one.sign(a.body.message) }
+  });
+  const left = env._db.prepare('SELECT COUNT(*) AS n FROM payout_nonces WHERE site_slug = ? AND used_at IS NULL').get('ripple');
+  eq('nothing signable is left lying around', left.n, 0);
+
+  const stale = await call(env, 'POST', '/api/site/payout', {
+    token: signIn(env, one.address),
+    body: { nonce: b.body.nonce, oldSignature: held.sign(b.body.message), newSignature: two.sign(b.body.message) }
+  });
+  ok('and the older signature is dead', stale.status >= 400, String(stale.status));
+}
+
+section('a creator is only asked to wait for something that ends');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  await setHours(env, held.address, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, held.address, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const booking = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[slots.length - 1].starts, name: 'Gone', contact: '@gone' } });
+  const token = signIn(env, held.address);
+
+  // A row from before the column, left behind in a state nothing ever clears.
+  env._db.prepare("UPDATE bookings SET pay_to = NULL, status = 'expired' WHERE ref = ?").run(booking.body.ref);
+  const notBlocked = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('a lapsed order does not wall them in for ever', notBlocked.status, 200);
+
+  // One somebody is actually on a payment screen for still does.
+  env._db.prepare("UPDATE bookings SET status = 'held' WHERE ref = ?").run(booking.body.ref);
+  const blocked = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('but a live one does', blocked.status, 409);
+  ok('and says how long that lasts', /20 minutes/.test(blocked.body.error || ''), blocked.body.error);
+}
+
+section('the old wallet can do nothing for the site afterwards');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const oldToken = signIn(env, held.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token: oldToken, body: { site: 'ripple', newWallet: moving.address } });
+  const msg = started.body.message;
+  await call(env, 'POST', '/api/site/payout', {
+    token: oldToken, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+
+  // The same token, never signed out. It has to stop working for this site on
+  // its own, because nobody revokes it.
+  const svc = await call(env, 'POST', '/api/site/services',
+    { token: oldToken, body: { site: 'ripple', ref: 'sneak', name: 'Sneak', mode: 'async', price: 1 } });
+  ok('it cannot add a service', svc.status >= 400, String(svc.status));
+  const hrs = await call(env, 'POST', '/api/site/hours',
+    { token: oldToken, body: { site: 'ripple', open: 1, close: 2, tz: 'America/New_York', days: [1] } });
+  ok('or change the opening hours', hrs.status >= 400, String(hrs.status));
+  const again = await call(env, 'POST', '/api/site/payout/start',
+    { token: oldToken, body: { site: 'ripple', newWallet: signer().address } });
+  ok('or move the money again', again.status >= 400, String(again.status));
+}
+
 section('a payout change nobody should be able to start');
 {
   const held = signer();

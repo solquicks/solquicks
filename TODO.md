@@ -54,7 +54,7 @@ are the only items Claude cannot do.
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
-| **0.12** | **Should being paid and signing in stay the same wallet?** | Moving a creator's payout address today also moves who can open their dashboard — one column does both jobs. Decides whether a creator can be paid into a cold wallet, and what a backup wallet is backing up. See §5c.5. | Yes (keep joined, with a warning on the screen) or no (split owner from payee). Nothing is blocked either way. |
+| **0.12** | **Should being paid and signing in stay the same wallet?** — *building on joined for now, so this is a change of mind, not a blocker* | Moving a creator's payout address also moves who can open their dashboard — one column does both jobs. Decides whether a creator can be paid into a cold wallet, and what a backup wallet is backing up. See §5c.5. | A yes leaves it as built. A no splits owner from payee, which is cheap now and expensive once creators have sites. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
 ---
@@ -628,24 +628,41 @@ is locked.
    checked by the creator getting in touch through the account already listed on
    their own site — we ask for no identity documents and keep none.
 
-**One decision waiting on the user: being paid and signing in are the same
-thing.** `sites.wallet` is both who owns a site and who gets paid, so moving
-the payout address also moves who can open the dashboard — the old wallet
-stops seeing the site entirely. Pinned down in a test rather than changed,
-because it cuts both ways. Against: a creator paid into a cold wallet would
-hand dashboard access to the cold wallet and lose it from the one they use.
-For: recovering the payout wallet recovers the account too, so the backup
-route gives someone their dashboard back with nothing extra built. The
-recommendation put to the user is to leave them joined for now, with the
-dashboard saying so where the change is made, and split them into an owner
-wallet and a payout wallet only if a creator actually asks for a cold payout
-address. Either answer leaves the two-signature change as it is.
+**Being paid and signing in are the same wallet — joined for now.**
+`sites.wallet` is both who owns a site and who gets paid, so moving the payout
+address also moves who can open the dashboard: the old wallet stops seeing the
+site, and its existing session can no longer add a service, change the hours,
+or move the money again. That is tested, not assumed.
+
+Kept joined deliberately. It is what the approved community takeover already
+does — everything moves to the proposer's account in one step — and it means
+recovering the payout wallet recovers the account too, so the backup route
+hands somebody their dashboard back with nothing extra built. The cost is that
+a creator cannot be paid into a cold wallet without handing it their dashboard.
+
+**So the screen must say this before either wallet signs:** *"This wallet also
+signs you in. After the change, only the new wallet can open this dashboard."*
+The recovery and backup screens need the same line.
+
+**Possible later addition, if a creator asks for it:** a separate payout
+address, with an owner wallet that signs in and a payout wallet that only
+receives. Not built, and not scheduled — it adds a second thing to lose and a
+second recovery path. §0.12 is the user's chance to ask for it instead.
 
 **Still to settle before this is built:**
 
 - A creator who has lost their wallet cannot sign in at all, so the request has
-  to be fileable from outside the dashboard. That needs the email sender
-  (§0) before it can be finished.
+  to be fileable from outside the dashboard. That needs the email sender (§0.1)
+  before it can be finished.
+- **A backup wallet changing the payout address waits 24 hours**, cancellable by
+  the main wallet — decided 2026-12-23. A backup is set up once and then never
+  used, so it will be stored worse than the main wallet; if signing with it
+  moved income instantly it would become the easiest way in. A day costs an
+  honest creator rotating wallets almost nothing. But it only protects somebody
+  who is told the request exists, so it is not real protection until creator
+  notifications work (§0.1).
+- **Creators need a contact email** for those notifications, and it must never
+  appear on their public site.
 - While a request is open the site must be able to stop taking payments, so
   money does not keep arriving somewhere nobody can reach — and a stranger
   filing a request must not be able to shut a working shop. Pausing is the

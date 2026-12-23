@@ -170,19 +170,28 @@ function canSign(w) {
   try { return isOnCurve(b58decode(w)); } catch (e) { return false; }
 }
 
-/// Rows that were quoted before pay_to existed and have not been paid yet.
+/// Rows quoted before pay_to existed that somebody could still be paying.
 ///
 /// Those settle against whatever the site's wallet is at the time, which is
 /// only correct while it has never moved. Changing it with one of them
 /// outstanding would check a customer's payment against an address they were
 /// never shown.
+///
+/// Only held rows count, and that is the whole point of the filter: a held row
+/// lapses within the hold window, so the creator is being asked to wait for
+/// something that definitely ends. Expired and enquiry rows never clear by
+/// themselves, so counting them would tell a creator to wait for a thing that
+/// may never happen -- a wall, not a wait. An expired row is already a manual
+/// refund if money turns up late, and no row of this kind exists on any
+/// creator site: checked against the live database, all four tables, nothing
+/// with a site and no payee.
 async function unpricedRowsFor(env, site) {
   const tables = ['bookings', 'cart_groups', 'bundles', 'banner_bookings'];
   let n = 0;
   for (const t of tables) {
     const row = await env.DB.prepare(
       'SELECT COUNT(*) AS n FROM ' + t +
-      " WHERE site_slug = ? AND pay_to IS NULL AND status IN ('held','expired','enquiry')"
+      " WHERE site_slug = ? AND pay_to IS NULL AND status = 'held'"
     ).bind(site).first();
     n += (row && row.n) || 0;
   }
@@ -1346,7 +1355,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-payment-is-checked-against-the-address-it-was-shown-2026-12-23';
+const BUILD = 'a-wallet-change-that-did-not-happen-is-not-reported-as-done-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -8849,8 +8858,9 @@ export default {
         const outstanding = await unpricedRowsFor(env, site);
         if (outstanding > 0) {
           return json(request, env, {
-            error: 'somebody is part-way through paying this site. Wait for ' + outstanding +
-              ' unpaid ' + (outstanding === 1 ? 'order' : 'orders') + ' to finish or lapse, then try again.',
+            error: 'somebody is part-way through paying this site. ' + outstanding +
+              (outstanding === 1 ? ' order is' : ' orders are') + ' still on a payment screen — they finish or ' +
+              'lapse within ' + HOLD_MINUTES + ' minutes, then this can go ahead.',
             outstanding: outstanding
           }, 409);
         }
@@ -8919,8 +8929,26 @@ export default {
         if (spent.meta.changes !== 1) {
           return json(request, env, { error: 'that request has already been used' }, 409);
         }
-        await env.DB.prepare('UPDATE sites SET wallet = ? WHERE slug = ? AND wallet = ?')
+        // Bound to the wallet this request was signed against, so it moves the
+        // site only if it is still where it was when the words were signed.
+        // Checking the result is not belt-and-braces: two requests signed from
+        // the same wallet spend different nonces, so both get this far, and the
+        // loser would otherwise be told its address won and I would be sent an
+        // alert naming a wallet the site is not paid at.
+        const moved = await env.DB.prepare('UPDATE sites SET wallet = ? WHERE slug = ? AND wallet = ?')
           .bind(pending.new_wallet, pending.site_slug, pending.old_wallet).run();
+        if (moved.meta.changes !== 1) {
+          return json(request, env, {
+            error: 'where this site is paid changed while you were signing — check it, then start again'
+          }, 409);
+        }
+        // Any other request for this site was signed against a wallet that has
+        // just stopped being the one being paid, so it could never succeed now.
+        // Spending them says so immediately, instead of leaving a signature
+        // lying around that reads as live until somebody tries it.
+        await env.DB.prepare(
+          'UPDATE payout_nonces SET used_at = ? WHERE site_slug = ? AND used_at IS NULL'
+        ).bind(Date.now(), pending.site_slug).run();
         await alert(env, '🔑 Payout wallet changed — ' + pending.site_slug +
           '\n' + pending.old_wallet + ' → ' + pending.new_wallet);
         return json(request, env, { ok: true, wallet: pending.new_wallet });
