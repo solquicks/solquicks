@@ -238,6 +238,13 @@ CREATE TABLE IF NOT EXISTS sites (
   -- Null is the house look.
   brand TEXT,
   domain TEXT,
+  -- Their own opening hours. Null hours_tz means not set up, and a service
+  -- that needs a time then offers none rather than offering mine.
+  -- hours_days is a JSON array of weekday numbers, Sunday 0 to Saturday 6.
+  hours_tz TEXT,
+  hours_open INTEGER,
+  hours_close INTEGER,
+  hours_days TEXT,
   invite_code TEXT NOT NULL,
   usdc_pct INTEGER NOT NULL,
   token_pct INTEGER NOT NULL,
