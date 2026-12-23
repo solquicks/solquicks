@@ -45,6 +45,9 @@ const registries = (u) => {
 };
 chain.rdap = registries;
 
+const addService = (env, w, body) =>
+  call(env, 'POST', '/api/site/services', { token: signIn(env, w), body });
+
 const slug = (env, s) => call(env, 'GET', '/api/launch/slug?s=' + encodeURIComponent(s));
 const domain = (env, n) => call(env, 'GET', '/api/launch/domain?name=' + encodeURIComponent(n));
 
@@ -52,7 +55,7 @@ const good = {
   code: 'FOX-ALPHA', slug: 'ripple', wallet: CREATOR, name: 'Ripple',
   handle: '@ripple', tagline: 'Making waves', avatar: 'https://img.test/r.png',
   socials: [{ id: 'x', value: '@ripple' }, { id: 'email', value: 'hi@ripple.io' }],
-  topTabs: ['swap', 'store', 'book'], moreTabs: ['cleanup', 'gacha'], domain: 'ripple.io'
+  topTabs: ['swap', 'store', 'book'], moreTabs: ['cleanup', 'wishlist'], domain: 'ripple.io'
 };
 // Launching needs the paid wallet signed in (security fix 2026-10-29, M4):
 // each create signs in as the wallet it names, unless a test says otherwise.
@@ -284,7 +287,7 @@ section('the site a creator ends up with');
   eq('and the handle', s.handle, '@ripple');
   eq('and the tagline', s.tagline, 'Making waves');
   eq('the pages they chose are in the bar', s.topTabs.join(','), 'swap,store,book');
-  eq('and the rest in the dropdown', s.moreTabs.join(','), 'cleanup,gacha');
+  eq('and the rest in the dropdown', s.moreTabs.join(','), 'cleanup,wishlist');
 
   // The address the creator's own customers will be asked to pay.
   eq('money goes to the creator, not to us', s.treasury, CREATOR);
@@ -308,9 +311,18 @@ section('a creator site takes its own money');
   ok('which is not mine', theirs.body.payTo !== mine.body.payTo);
 
   const guest = { name: 'A Customer', contact: '@customer' };
+
+  // Before they have set anything up, there is nothing to buy -- and in
+  // particular my 'custom' is not quietly on sale on their page.
+  const tooSoon = await call(env, 'POST', '/api/booking/hold',
+    { body: Object.assign({ type: 'custom', site: 'ripple' }, guest) });
+  eq('nothing can be booked on their site before they list something', tooSoon.status, 400);
+
+  await addService(env, CREATOR, { site: 'ripple', ref: 'custom', name: 'A thing they do', mode: 'async', price: 250 });
+
   const held = await call(env, 'POST', '/api/booking/hold',
     { body: Object.assign({ type: 'custom', site: 'ripple' }, guest) });
-  eq('a booking on their site is held', held.status, 200);
+  eq('once they list it, a booking on their site is held', held.status, 200);
   eq('and asks for the money at their wallet', held.body.payTo, CREATOR);
   eq('the booking remembers whose site it is',
     env._db.prepare('SELECT site_slug FROM bookings WHERE ref = ?').get(held.body.ref).site_slug, 'ripple');
@@ -333,6 +345,9 @@ section('money is checked against the wallet it was asked for');
   // on somebody else's site, and the other way round.
   const env = freshEnv();
   await create(env, {});
+  // Priced the same as mine on purpose: the test is about which wallet the
+  // money went to, so the amount must not be what distinguishes them.
+  await addService(env, CREATOR, { site: 'ripple', ref: 'custom', name: 'A thing they do', mode: 'async', price: 250 });
   const guest = { name: 'A Customer', contact: '@customer' };
 
   const theirs = await call(env, 'POST', '/api/booking/hold',
@@ -364,6 +379,7 @@ section('a basket cannot mix two sites');
   // at any price, so it is refused rather than half-paid.
   const env = freshEnv();
   await create(env, {});
+  await addService(env, CREATOR, { site: 'ripple', ref: 'custom', name: 'A thing they do', mode: 'async', price: 250 });
   const guest = { name: 'A Customer', contact: '@customer' };
 
   const a = await call(env, 'POST', '/api/booking/hold', { body: Object.assign({ type: 'custom', site: 'ripple' }, guest) });
@@ -631,6 +647,182 @@ section('what an edit may never touch');
   await edit({ name: 'Ripple', platform_pct: 0, platformPct: 0 });
   await edit({ name: 'Ripple', status: 'paused', invite_code: 'FOX-FREE' });
   eq('none of them moved', JSON.stringify(row()), before);
+}
+
+section('a creator sells their own services, never mine');
+{
+  const env = freshEnv();
+  await create(env, {});
+
+  const theirs = async () => call(env, 'GET', '/api/booking/types?site=ripple');
+  const mine = async () => call(env, 'GET', '/api/booking/types');
+
+  const empty = await theirs();
+  eq('a new site has an empty rate card', JSON.stringify(empty.body.types), '[]');
+  eq('and says so, so the page can too', empty.body.empty, true);
+  ok('my own card is not empty, which is what makes the above meaningful',
+    (await mine()).body.types.length > 0);
+
+  // The failure this guards against: my services appearing on their page at
+  // my prices, paid into their wallet.
+  const names = (await mine()).body.types.map((t) => t.id);
+  ok('and not one of mine is on their page', names.every((n) => JSON.stringify(empty.body.types).indexOf('"' + n + '"') < 0));
+
+  await addService(env, CREATOR, { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'slot', minutes: 45, price: 80 });
+  const one = await theirs();
+  eq('what they listed is what their page offers', one.body.types.length, 1);
+  eq('under their name', one.body.types[0].name, 'Their Space');
+  eq('at their price', one.body.types[0].price, 80);
+  eq('for their length', one.body.types[0].minutes, 45);
+
+  // My own card has a 'space' too, at a different price. Same id, different
+  // site, and the two must never be confused.
+  const myspace = (await mine()).body.types.find((t) => t.id === 'space');
+  ok('my own service of the same name is untouched', myspace && myspace.price !== 80, JSON.stringify(myspace));
+  eq('and my card still has all of mine', (await mine()).body.types.length > 1, true);
+}
+
+section('a creator price is the price that gets charged');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await addService(env, CREATOR, { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'async', price: 80 });
+  const guest = { name: 'A Customer', contact: '@customer' };
+
+  const held = await call(env, 'POST', '/api/booking/hold',
+    { body: Object.assign({ type: 'space', site: 'ripple' }, guest) });
+  eq('the hold is taken', held.status, 200);
+  eq('at the price they set, not the price on mine', held.body.quote.base, 80);
+  eq('and the total follows it', held.body.quote.total, 80);
+
+  // The server reads the price from the card, so a page that lies is ignored.
+  const lying = await call(env, 'POST', '/api/booking/hold',
+    { body: Object.assign({ type: 'space', site: 'ripple', price: 1, total: 1, base: 1 }, guest) });
+  eq('a page claiming a lower price changes nothing', lying.body.quote.base, 80);
+  eq('nor the total', lying.body.quote.total, 80);
+  eq('and the row stores the real one',
+    env._db.prepare('SELECT total_usd FROM bookings WHERE ref = ?').get(lying.body.ref).total_usd, 80);
+}
+
+section('my perk is mine to give, so it never comes off a creator price');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await addService(env, CREATOR, { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'async', price: 100 });
+
+  // A customer who holds Rangers. On my site that is a discount; on theirs it
+  // would be me spending their money on my marketing.
+  const holder = wallet(610);
+  env._db.prepare('INSERT INTO holder_positions (wallet, count, first_seen, updated_at) VALUES (?, ?, ?, ?)')
+    .run(holder, 3, 1, Date.now());
+  const token = signIn(env, holder);
+  const guest = { name: 'A Customer', contact: '@customer' };
+
+  const onMine = await call(env, 'POST', '/api/booking/hold',
+    { token, body: Object.assign({ type: 'custom' }, guest) });
+  ok('on my site a holder is still a holder', onMine.body.quote.discountPct > 0, JSON.stringify(onMine.body.quote));
+
+  const onTheirs = await call(env, 'POST', '/api/booking/hold',
+    { token, body: Object.assign({ type: 'space', site: 'ripple' }, guest) });
+  eq('on theirs nothing comes off', onTheirs.body.quote.discountPct, 0);
+  eq('so they are paid in full', onTheirs.body.quote.total, 100);
+
+  const card = await call(env, 'GET', '/api/booking/types?site=ripple', { token });
+  eq('and their page does not advertise my discount either', card.body.holderDiscountPct, 0);
+  eq('nor call the visitor a holder', card.body.holder, false);
+}
+
+section('only the creator sets their own prices');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const svc = { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'async', price: 80 };
+
+  eq('a stranger cannot add a service to their site', (await addService(env, wallet(501), svc)).status, 404);
+  eq('nor can somebody signed out',
+    (await call(env, 'POST', '/api/site/services', { token: null, body: svc })).status, 401);
+  eq('and nothing was listed', (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types.length, 0);
+
+  eq('the owner can', (await addService(env, CREATOR, svc)).status, 200);
+
+  // The dangerous one: changing somebody else's price.
+  eq('a stranger cannot change a price on their card',
+    (await addService(env, wallet(501), Object.assign({}, svc, { price: 1 }))).status, 404);
+  eq('the price is as the creator left it',
+    (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types[0].price, 80);
+
+  const strangerOff = await call(env, 'POST', '/api/site/services/remove',
+    { token: signIn(env, wallet(501)), body: { site: 'ripple', ref: 'space' } });
+  eq('nor take it off their card', strangerOff.status, 404);
+  eq('it is still there', (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types.length, 1);
+
+  const read = await call(env, 'GET', '/api/site/services?site=ripple', { token: signIn(env, wallet(501)) });
+  eq('and cannot even read their card as the owner sees it', read.status, 404);
+}
+
+section('what a service may be');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const bad = (b) => addService(env, CREATOR, Object.assign({ site: 'ripple', ref: 'x', name: 'A thing', mode: 'async', price: 50 }, b));
+
+  eq('a service needs a name', (await bad({ name: '  ' })).status, 400);
+  eq('and a short name for the link', (await bad({ ref: '' })).status, 400);
+  eq('which cannot be dressed-up text', (await bad({ ref: '../admin' })).status, 400);
+  eq('nor upper case with spaces', (await bad({ ref: 'My Space' })).status, 400);
+  eq('a price is needed', (await bad({ price: 0 })).status, 400);
+  eq('and cannot be negative', (await bad({ price: -10 })).status, 400);
+  eq('nor absurd', (await bad({ price: 1e9 })).status, 400);
+  eq('a made-up mode is refused', (await bad({ mode: 'free-stuff' })).status, 400);
+  eq('a timed service needs a length', (await bad({ mode: 'slot', minutes: 0 })).status, 400);
+  eq('an enquiry cannot carry a price', (await bad({ mode: 'enquiry', price: 50 })).status, 400);
+  eq('nothing got listed', (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types.length, 0);
+
+  eq('an enquiry with no price is fine', (await bad({ ref: 'ask', mode: 'enquiry', price: 0 })).status, 200);
+}
+
+section('taking a service off the card');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await addService(env, CREATOR, { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'async', price: 80 });
+  const off = () => call(env, 'POST', '/api/site/services/remove', { token: signIn(env, CREATOR), body: { site: 'ripple', ref: 'space' } });
+  const guest = { name: 'A Customer', contact: '@customer' };
+
+  eq('it comes off', (await off()).status, 200);
+  eq('the page no longer offers it', (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types.length, 0);
+  eq('and it cannot be booked', (await call(env, 'POST', '/api/booking/hold',
+    { body: Object.assign({ type: 'space', site: 'ripple' }, guest) })).status, 400);
+  eq('taking it off twice says so rather than pretending', (await off()).status, 404);
+
+  // Not deleted: a booking already sold still has to be able to name what was
+  // bought, and the creator may want it back.
+  const still = await call(env, 'GET', '/api/site/services?site=ripple', { token: signIn(env, CREATOR) });
+  eq('the creator can still see it', still.body.services.length, 1);
+  eq('marked as off', still.body.services[0].active, false);
+
+  await addService(env, CREATOR, { site: 'ripple', ref: 'space', name: 'Their Space', mode: 'async', price: 80 });
+  eq('and switching it back on works', (await call(env, 'GET', '/api/booking/types?site=ripple')).body.types.length, 1);
+}
+
+section('a page that is not built cannot be put on a site');
+{
+  const env = freshEnv();
+  // 'gacha', 'games', 'travel' and 'mine' are published to the setup page with
+  // live: false, so it can show what is coming. A site carrying one would
+  // render a tab that leads nowhere.
+  eq('a site cannot launch with one in the menu', (await create(env, { moreTabs: ['cleanup', 'gacha'] })).status, 400);
+  eq('nor on the top bar', (await create(env, { topTabs: ['swap', 'store', 'games'] })).status, 400);
+  eq('and a real set still launches', (await create(env, {})).status, 200);
+
+  const edit = (body) => call(env, 'POST', '/api/site/edit', { token: signIn(env, CREATOR), body: Object.assign({ slug: 'ripple' }, body) });
+  eq('nor can one be added afterwards', (await edit({ moreTabs: ['cleanup', 'travel'] })).status, 400);
+  eq('the menu is as it was', (await call(env, 'GET', '/api/site?slug=ripple')).body.site.moreTabs.join(','), 'cleanup,wishlist');
+
+  const offered = (await call(env, 'GET', '/api/launch/features')).body.features;
+  ok('the setup page is still told about them, with the flag',
+    offered.some((f) => f.live === false) && offered.some((f) => f.live === true),
+    JSON.stringify(offered.map((f) => [f.id, f.live])));
 }
 
 finish();
