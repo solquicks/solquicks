@@ -1204,6 +1204,26 @@ async function logError(env, route, message) {
   } catch (e) { /* logging must never itself break a request */ }
 }
 
+/// The customer's line in an alert, or a note that they are not mine to pass on.
+///
+/// Every alert goes to one Telegram chat -- this site's -- so a row booked on
+/// a creator's site must never carry the name, the contact or anything the
+/// customer wrote. Knowing a sale happened on the platform is a different
+/// thing from being handed somebody else's customer.
+///
+/// It is one function on purpose. Six alerts built this line by hand and
+/// three of them leaked; written out again, a seventh would have leaked too.
+/// Anything with a site_slug goes through here.
+function customerLine(row) {
+  if (!row) return '';
+  if (row.site_slug) return '\non ' + row.site_slug + ' — their customer, so no details here';
+  // The column was not selected, so whose customer this is cannot be known.
+  // Fail closed: a query that forgets site_slug must not become a leak, which
+  // is exactly how /api/booking/brief leaked.
+  if (row.site_slug === undefined) return '\n(cannot tell whose customer this is — details withheld)';
+  return '\n' + (row.name || 'no name given') + ' · ' + (row.contact || 'no contact given');
+}
+
 /// Optional: set TELEGRAM_ALERT_TOKEN and TELEGRAM_ALERT_CHAT and failures get
 /// pushed to Telegram. Without them everything still records, just silently.
 async function alert(env, text) {
@@ -1272,7 +1292,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-shop-never-counts-stock-it-cannot-see-2026-12-23';
+const BUILD = 'one-place-decides-whose-customer-this-is-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4932,16 +4952,8 @@ const CHECKOUTS = {
     },
     endOf: function (b) { return b.starts_at ? b.starts_at + (b.minutes || 60) * 60000 : null; },
     bookedAlert: function (b) {
-      // A creator's customer is theirs, not mine. These alerts go to one
-      // Telegram chat -- this site's -- so a creator's booking must not carry
-      // that customer's name, how to reach them or what they wrote. Knowing a
-      // sale happened on the platform is a different thing from being handed
-      // somebody else's customer.
-      const head = '📅 New booking ' + b.ref + ' — ' + b.type_id + ' — $' + b.total_usd +
-        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '');
-      return b.site_slug
-        ? head + '\non ' + b.site_slug + ' — their customer, so no details here'
-        : head + '\n' + b.name + ' · ' + b.contact;
+      return '📅 New booking ' + b.ref + ' — ' + b.type_id + ' — $' + b.total_usd +
+        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '') + customerLine(b);
     }
   },
   // A basket of the two above, settled by one payment. It holds no slot of
@@ -4958,10 +4970,7 @@ const CHECKOUTS = {
     overlapBinds: function (g) { return [null, g.starts_at]; },
     endOf: function () { return null; },
     bookedAlert: function (g) {
-      const head = '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd;
-      return g.site_slug
-        ? head + '\non ' + g.site_slug + ' — their customer, so no details here'
-        : head + '\n' + g.name + ' · ' + g.contact;
+      return '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd + customerLine(g);
     }
   },
   // Credits, not an hour. Sessions scheduled up front each hold their own
@@ -4975,7 +4984,7 @@ const CHECKOUTS = {
     endOf: function () { return null; },
     bookedAlert: function (b) {
       return '🎟️ Bundle paid ' + b.ref + ' — ' + b.qty + '× ' + b.type_id +
-        ' — $' + b.total_usd + '\n' + b.name + ' · ' + b.contact;
+        ' — $' + b.total_usd + customerLine(b);
     }
   },
   banner: {
@@ -4987,7 +4996,7 @@ const CHECKOUTS = {
     bookedAlert: function (b) {
       return '🪧 Ad slot booked ' + b.ref + ' — ' + b.weeks + ' week(s), $' + b.total_usd +
         ' from ' + new Date(b.starts_at).toISOString().slice(0, 10) +
-        '\n' + b.name + ' · ' + b.contact + '\nAwaiting creative, then your approval.';
+        customerLine(b) + '\nAwaiting creative, then your approval.';
     }
   }
 };
@@ -5050,8 +5059,8 @@ async function settlePayment(env, kind, b, signature, wallet) {
     return { status: cur ? cur.status : 'unpaid' };
   }
   await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC from ' + v.payer +
-    '\nPaid after the hold ended, and that time had been taken or had passed.\n' +
-    b.name + ' · ' + b.contact + '\nsignature ' + signature);
+    '\nPaid after the hold ended, and that time had been taken or had passed.' +
+    customerLine(b) + '\nsignature ' + signature);
   return { status: 'refund' };
 }
 
@@ -5076,12 +5085,19 @@ async function cartItems(env, ref) {
 /// being updated. Used by both passes below: testing it only in the first left
 /// a window in which a hold taken between the two statements was overwritten.
 /// Takes one bind, the current time.
+// Whether a late payment can still be honoured. Scoped to the site like the
+// guard above: without the last line a creator's booking at the same hour
+// sent a basket line of mine to refund, and mine sent theirs.
+//
+// IS, not =, because both sides are null for this site's own bookings and
+// null = null is not true in SQL.
 const STILL_FREE_BOOKING =
   "(status = 'expired' AND (starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
   'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
   'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
-  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))))';
+  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at ' +
+  'AND o.site_slug IS bookings.site_slug))))';
 const STILL_FREE_BANNER =
   "(status = 'expired' AND (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
@@ -9893,7 +9909,9 @@ export default {
         const details = String(body.details || '').trim().slice(0, 4000);
         if (!ref || !details) return json(request, env, { error: 'reference and details are both needed' }, 400);
 
-        const b = await env.DB.prepare('SELECT ref, wallet, type_id, status, name, contact FROM bookings WHERE ref = ?').bind(ref).first();
+        const b = await env.DB.prepare(
+          'SELECT ref, wallet, type_id, status, name, contact, site_slug FROM bookings WHERE ref = ?'
+        ).bind(ref).first();
         if (!b) return json(request, env, { error: 'no booking with that reference' }, 404);
         if (!(await ownsRow(request, env, b))) {
           return json(request, env, { error: 'sign in with the wallet that booked this to add details', signIn: true }, 403);
@@ -9902,7 +9920,10 @@ export default {
           return json(request, env, { error: 'that booking is not paid for yet' }, 409);
         }
         await env.DB.prepare('UPDATE bookings SET details = ? WHERE ref = ?').bind(details, ref).run();
-        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + '\n' + b.name + ' · ' + b.contact + '\n' + details);
+        // The brief is the customer's own words, so on a creator's site it
+        // stays with the creator and never reaches this chat.
+        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + customerLine(b) +
+          (b.site_slug ? '' : '\n' + details));
         return json(request, env, { ok: true });
       }
 
@@ -10192,7 +10213,7 @@ export default {
         const cal = await calendarSync(env, 'booking', got);
         await alert(env, '🎟️ Bundle credit used — ' + b.ref + ' → ' + got + ' — ' + type.name +
           (startsAt ? ' on ' + new Date(startsAt).toISOString() : '') +
-          '\n' + b.name + ' · ' + b.contact +
+          customerLine(b) +
           '\n' + (credits.left - 1) + ' of ' + b.qty + ' left' +
           (cal.ok ? '' : '\n⚠️ not on the calendar: ' + (cal.error || cal.skipped)));
 

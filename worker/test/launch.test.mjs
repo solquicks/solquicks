@@ -1172,4 +1172,101 @@ section('my diary and my calendar stay mine');
   eq('having never even asked Google for a token', chain.unexpected.length, 0,
     JSON.stringify(chain.unexpected));
 }
+section('a creator booking cannot send my basket to refund');
+{
+  // STILL_FREE_BOOKING decides whether a late-paid basket line is honoured.
+  // Unscoped, a creator's booking at the same hour made my line look taken.
+  const env = freshEnv();
+  await create(env, {});
+  await setHours(env, CREATOR, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, CREATOR, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+
+  const mineSlots = (await call(env, 'GET', '/api/booking/slots?type=space')).body.slots;
+  const when = mineSlots[mineSlots.length - 1].starts;
+
+  // Mine first, into a basket.
+  const ours = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'space', startsAt: when, name: 'My Customer', contact: '@mine' } });
+  eq('somebody books that hour with me', ours.status, 200);
+  const basket = await call(env, 'POST', '/api/cart/checkout',
+    { body: { items: [{ kind: 'booking', ref: ours.body.ref }], name: 'My Customer', contact: '@mine' } });
+  eq('and puts it in a basket', basket.status, 200);
+
+  // The same hour on a creator's site, taken and paid for.
+  const theirs = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: when, name: 'Their Customer', contact: '@theirs' } });
+  eq('a creator sells the same hour', theirs.status, 200);
+  pay({ from: wallet(660), usdc: theirs.body.usdc, reference: theirs.body.reference, to: CREATOR });
+  eq('and is paid for it', (await call(env, 'GET', '/api/booking/watch?ref=' + theirs.body.ref)).body.status, 'paid');
+
+  // My basket is paid after its hold lapsed. The hour is still mine to give.
+  advance(40 * 60000);
+  pay({ from: wallet(661), usdc: basket.body.usdc, reference: basket.body.reference });
+  const got = await call(env, 'GET', '/api/cart/watch?ref=' + basket.body.ref);
+  const said = JSON.stringify(got.body);
+  ok('my late basket is still honoured', said.indexOf('refund') < 0, said);
+  eq('and the booking really is mine',
+    (await call(env, 'GET', '/api/booking/watch?ref=' + ours.body.ref)).body.status, 'paid');
+}
+
+section('no alert hands me somebody else\'s customer');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await addService(env, CREATOR, { site: 'ripple', ref: 'job', name: 'A commission', mode: 'async', price: 100 });
+
+  const payer = wallet(670);
+  const held = await call(env, 'POST', '/api/booking/hold',
+    { token: signIn(env, payer),
+      body: { type: 'job', site: 'ripple', name: 'Jane Private', contact: 'jane@private.test' } });
+  eq('their customer books', held.status, 200);
+  pay({ from: payer, usdc: held.body.usdc, reference: held.body.reference, to: CREATOR });
+  eq('and pays', (await call(env, 'GET', '/api/booking/watch?ref=' + held.body.ref)).body.status, 'paid');
+
+  // The brief is the customer's own words, and was the worst of the three.
+  chain.alerts.length = 0;
+  const brief = await call(env, 'POST', '/api/booking/brief', {
+    token: signIn(env, payer),
+    body: { ref: held.body.ref, details: 'my home address is 14 Private Road and the gate code is 8812' }
+  });
+  eq('they send their brief', brief.status, 200);
+
+  const all = chain.alerts.join('\n');
+  ok('an alert says a brief arrived', all.indexOf(held.body.ref) >= 0, all);
+  ok('but never their name', all.indexOf('Jane Private') < 0, all);
+  ok('nor how to reach them', all.indexOf('jane@private.test') < 0, all);
+  ok('nor a word of what they wrote', all.indexOf('Private Road') < 0 && all.indexOf('8812') < 0, all);
+}
+
+section('a refund alert on a creator site names nobody');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await setHours(env, CREATOR, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, CREATOR, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const when = slots[slots.length - 1].starts;
+  const first = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: when, name: 'Jane Private', contact: 'jane@private.test' } });
+  eq('their customer holds an hour', first.status, 200);
+
+  advance(40 * 60000);
+  const second = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: when, name: 'Second', contact: '@second' } });
+  eq('somebody else takes it', second.status, 200);
+  pay({ from: wallet(680), usdc: second.body.usdc, reference: second.body.reference, to: CREATOR });
+  eq('and pays', (await call(env, 'GET', '/api/booking/watch?ref=' + second.body.ref)).body.status, 'paid');
+
+  chain.alerts.length = 0;
+  pay({ from: wallet(681), usdc: first.body.usdc, reference: first.body.reference, to: CREATOR });
+  eq('the first one pays too late', (await call(env, 'GET', '/api/booking/watch?ref=' + first.body.ref)).body.status, 'refund');
+
+  const all = chain.alerts.join('\n');
+  ok('a refund is flagged', all.indexOf('Refund needed') >= 0, all);
+  ok('without their customer\'s name', all.indexOf('Jane Private') < 0, all);
+  ok('or their contact', all.indexOf('jane@private.test') < 0, all);
+  ok('and says whose site it was', all.indexOf('ripple') >= 0, all);
+}
+
 finish();
