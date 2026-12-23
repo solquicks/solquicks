@@ -3314,9 +3314,12 @@
 .cd-dot { width: 10px; height: 10px; border-radius: 999px; border: 1.5px solid var(--ink); }
 
 /* One tile per income stream. */
-.cd-split { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 4px; }
+.cd-split {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px; margin: 12px 0 4px;
+}
 .cd-pill {
-  flex: 1 1 150px; border: var(--line); border-radius: var(--radius);
+  border: var(--line); border-radius: var(--radius);
   padding: 10px 12px; background: var(--cream);
 }
 .cd-n { font-family: var(--font-head); font-size: 1.3rem; }

@@ -24,7 +24,7 @@ const COLOURS: Record<string, string> = {
 const NOT_COUNTED: Record<string, string> = {
   merch: 'merch',
   swaps: 'your swap share',
-  cleanup: 'your cleanup fees',
+  cleanup: 'cleanup fees',
 };
 
 export default function DashboardEarnings({ token, site }: { token: string; site: Site }) {
@@ -117,13 +117,7 @@ export default function DashboardEarnings({ token, site }: { token: string; site
       {/* Grouped by why, not strung together: merch is money paid somewhere
           else, while the swap and cleanup shares are already in the wallet.
           One sentence covering both would be wrong about one of them. */}
-      <p className="cd-quiet cd-not-counted">
-        Not included: {listOut(absent(data, 'sold on other sites'))}
-        {absent(data, 'sold on other sites').length > 0 &&
-          absent(data, 'already in your wallet').length > 0 ? ', and ' : ''}
-        {listOut(absent(data, 'already in your wallet'))}
-        {absent(data, 'already in your wallet').length > 0 ? ', already in your wallet' : ''}.
-      </p>
+      <p className="cd-quiet cd-not-counted">Not included: {missing(data)}</p>
 
       <div className="cd-months">
         <button type="button" className="cd-small" onClick={() => setMonth(monthStep(now, -1))}>
@@ -143,9 +137,21 @@ function nowUtc(): string {
   return new Date().toISOString().slice(0, 7);
 }
 
-/** The uncounted streams that share one reason. */
-function absent(data: Earnings, why: string): string[] {
-  return data.notCounted.filter((n) => n.why === why).map((n) => NOT_COUNTED[n.id] ?? n.id);
+/**
+ * The uncounted streams, grouped by why.
+ *
+ * Grouped rather than strung together: merch is money paid somewhere else,
+ * while the swap and cleanup shares are already in the wallet. One sentence
+ * covering both would be wrong about one of them.
+ */
+function missing(data: Earnings): string {
+  const whys: string[] = [];
+  const by: Record<string, string[]> = {};
+  for (const n of data.notCounted) {
+    if (!by[n.why]) { by[n.why] = []; whys.push(n.why); }
+    by[n.why].push(NOT_COUNTED[n.id] ?? n.id);
+  }
+  return whys.map((w) => listOut(by[w]) + ', ' + w).join('; ') + '.';
 }
 
 /** "a, b and c" */
