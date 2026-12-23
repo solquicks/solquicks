@@ -206,6 +206,8 @@ export interface Earnings {
   lines: EarningsLine[];
   ownedSince: number | null;
   ourCut: number;
+  /** Absent on a reply from a worker deployed before the split. */
+  ourCutPct?: number;
   notCounted: { id: string; why: string }[];
 }
 
