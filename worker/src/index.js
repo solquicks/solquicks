@@ -8882,8 +8882,10 @@ export default {
         if (!pending || pending.used_at || pending.expires < Date.now()) {
           return json(request, env, { error: 'that request has expired — start again' }, 401);
         }
-        // The session has to still be the wallet that asked, and that wallet
-        // has to still own the site: both can have changed since the nonce.
+        // Not the boundary -- the signature below is, and the ownership query
+        // under it binds the session's own wallet. This turns "did not sign
+        // this" into a sentence that says what actually went wrong when
+        // somebody finishes a request started from another wallet.
         if (pending.old_wallet !== wallet) {
           return json(request, env, { error: 'that request was started by a different wallet' }, 403);
         }

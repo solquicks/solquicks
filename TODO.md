@@ -543,6 +543,49 @@ New bookings, orders waiting to ship, and the domain renewal date.
 ### 5c.3 Edit my site
 Their services, prices, merch, colours, pages, and payout wallet.
 
+### 5c.4 Being paid, and getting back in — **decided 2026-12-23**
+
+Where a creator is paid is the one setting that, if it moved without them, would
+quietly send their whole income somewhere else. So it does not move on a login.
+
+**Changing it normally.** Two signatures: the wallet being paid today, and the
+one taking over. Both sign the same words, which name the site and say what is
+about to happen. The second signature is not ceremony — it is what proves the
+new address can actually be opened by somebody, which is how a typo gets caught
+before a month of earnings goes to an address with no key behind it.
+
+**Built, with tests — [#131](https://github.com/solquicks/solquicks/pull/131).**
+That PR also fixes something the feature exposed: a payment used to be checked
+against wherever the site was paid *at the moment the money landed*, not the
+address the customer was actually shown. Harmless while a wallet could never
+move; a lost payment the day it could. The payee is now written when the price
+is locked.
+
+**If the wallet is gone.** Two ways back, approved 2026-12-23:
+
+1. **A backup wallet**, added at setup or later. Adding, changing or removing it
+   is itself signed by the main wallet, and the backup signs when it is added.
+   If the main wallet is lost, the backup and the new wallet together move the
+   payout address.
+2. **No backup: a request, then a wait of seven days.** The current wallet can
+   cancel it at any point in that week, and nothing moves unless the user
+   approves it themselves at the end. An unapproved request lapses. Identity is
+   checked by the creator getting in touch through the account already listed on
+   their own site — we ask for no identity documents and keep none.
+
+**Still to settle before this is built:**
+
+- A creator who has lost their wallet cannot sign in at all, so the request has
+  to be fileable from outside the dashboard. That needs the email sender
+  (§0) before it can be finished.
+- While a request is open the site must be able to stop taking payments, so
+  money does not keep arriving somewhere nobody can reach — and a stranger
+  filing a request must not be able to shut a working shop. Pausing is the
+  user's own call, after they have checked who they are talking to.
+- Creators still get no notification of anything, bookings included (§5c.2).
+  Until they do, there is nobody to notice a change they did not ask for, which
+  is what the cancel window depends on.
+
 ### What the code actually does today — checked on `main`, 2026-12-23
 
 - **A creator's site shows our services and our merch.** `/api/booking/types`
