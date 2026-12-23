@@ -648,6 +648,38 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq("the creator earns from their own community, not us", owed.body.fee.to, nova);
   }
 
+  section("a paused storefront takes no cut of a wishlist buy");
+  {
+    // The fee here is the creator's in full, so pausing means the buyer pays
+    // the shop's price and nothing on top -- not that we keep the creator's
+    // percent while they are trying to work out where their money goes.
+    const env = withSp3nd();
+    const nova = wallet(32);
+    makeSite(env, 'nova', nova);
+    env._db.prepare('UPDATE sites SET payments_paused_at = ? WHERE slug = ?')
+      .run(Date.now(), 'nova');
+    const { buyerToken, item } = await listed(env, { site: 'nova' });
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item, site: 'nova' } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St',
+        city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    // Read BEFORE paying: the figure stored when SP3ND priced it is what the
+    // buyer sees on their own list of claims, and asking to pay rewrites it.
+    // A stale fee here would promise a charge that never comes.
+    const quotedList = await call(env, 'GET', '/api/wishlist/claim', { token: buyerToken });
+    eq('their list shows no cut as soon as it is priced', quotedList.body.claims[0].fee, '0.00');
+    eq('next to the price they really pay', quotedList.body.claims[0].total, '42.50');
+
+    const owed = await call(env, 'POST', '/api/wishlist/pay',
+      { token: buyerToken, body: { claim: claimId, site: 'nova' } });
+    // No fee line at all, not a line reading zero: there is no instruction to
+    // sign, so the buyer pays the shop's price and nothing else.
+    eq('the buyer is asked for no cut while the storefront is paused', owed.body.fee, null);
+    eq('and is still asked for the goods themselves, in full', owed.body.total, '42.50');
+  }
+
   // --- A row worth reading: a picture, what it is, and why ----------------
   //
   // The point of the redesign. The assertions that matter here are the ones

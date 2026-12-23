@@ -1463,7 +1463,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-sold-site-does-not-keep-paying-the-seller-2026-12-23';
+const BUILD = 'a-paused-till-takes-nothing-from-anywhere-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4003,6 +4003,7 @@ async function scanWallet(env, wallet, siteSlug) {
     };
   });
 
+  const cleanupPayee = await payeeState(env, siteSlug);
   return {
     accounts: out,
     // False means a price lookup failed, not that these tokens are worthless.
@@ -4011,8 +4012,10 @@ async function scanWallet(env, wallet, siteSlug) {
     pricesOk: pricesOk,
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
-    feePct: CLEANUP_FEE_PCT,
-    treasury: await payeeFor(env, siteSlug),
+    // The whole cleanup fee is the storefront's, so a paused site charges
+    // none of it rather than letting us keep a cut the creator stopped.
+    feePct: cleanupPayee.paused ? 0 : CLEANUP_FEE_PCT,
+    treasury: cleanupPayee.wallet,
     pointsPerBurn: BURN_POINTS_PER_ACCOUNT,
     // so the page can show what the reclaimed rent is actually worth
     solUsd: await solUsd(env)
@@ -4095,6 +4098,21 @@ async function payeeFor(env, siteSlug) {
   return row.payout_wallet || row.wallet;
 }
 
+/// Who gets paid AND whether the owner has stopped their till, in one read.
+///
+/// Pausing has to reach every fee a site earns, not only the ones that quote a
+/// price through a hold. A creator who pauses because they are unsure where
+/// their money is going should not keep earning into that same wallet from
+/// swaps, wallet cleanups and wishlist buys in the meantime.
+async function payeeState(env, siteSlug) {
+  if (!siteSlug) return { wallet: env.TREASURY_WALLET || null, paused: false };
+  const row = await env.DB.prepare(
+    "SELECT wallet, payout_wallet, payments_paused_at FROM sites WHERE slug = ? AND status = 'live'"
+  ).bind(siteSlug).first();
+  if (!row) return { wallet: null, paused: false };
+  return { wallet: row.payout_wallet || row.wallet, paused: !!row.payments_paused_at };
+}
+
 /// A swap on a creator's storefront earns both of us.
 ///
 /// Jupiter takes exactly one fee account per swap, and it must be a token
@@ -4134,9 +4152,12 @@ function splitLamports(lamports) {
 /// and pay the difference to no one, which is a discount we never agreed to.
 async function swapCreatorWallet(env, siteSlug) {
   if (!siteSlug) return null;
-  const wallet = await payeeFor(env, siteSlug).catch(function () { return null; });
+  const st = await payeeState(env, siteSlug).catch(function () { return { wallet: null }; });
+  const wallet = st.wallet;
   if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
-  return wallet;
+  // Still a creator storefront while paused, so the fee stays in SOL and the
+  // swapper's price does not change shape. Only the creator's share stops.
+  return { wallet: wallet, paused: !!st.paused };
 }
 
 /// The text of every memo in a parsed transaction.
@@ -8242,12 +8263,16 @@ export default {
           return json(request, env, { error: 'That price could not be read. Nobody has been charged.' }, 502);
         }
         const now = Date.now();
+        // The whole wishlist fee is the storefront's, so a paused site charges
+        // none of it. The buyer pays the shop's price and nothing on top.
+        const quoting = await payeeState(env, claim.site_slug);
+        const feeCents = cents === null ? null : (quoting.paused ? 0 : wishlistFeeCents(cents));
         await env.DB.prepare(
           'UPDATE wishlist_claims SET status = ?, cart_id = ?, order_id = ?, order_number = ?, ' +
           'total_cents = ?, fee_cents = ?, currency = ?, updated_at = ? WHERE id = ?'
         ).bind(
           ready ? 'quoted' : 'reviewing', cart.data.cart_id, d.order_id, d.order_number || null,
-          cents, cents === null ? null : wishlistFeeCents(cents), d.currency || 'USDC', now, claim.id
+          cents, feeCents, d.currency || 'USDC', now, claim.id
         ).run();
 
         if (ready) {
@@ -8320,8 +8345,9 @@ export default {
         // brought in line before they are shown it.
         const cents = centsFrom(tx.data.amount);
         if (cents === null) return json(request, env, { error: 'That price could not be read.' }, 502);
-        const fee = wishlistFeeCents(cents);
-        const treasury = await payeeFor(env, claim.site_slug);
+        const payee = await payeeState(env, claim.site_slug);
+        const fee = payee.paused ? 0 : wishlistFeeCents(cents);
+        const treasury = payee.wallet;
         await env.DB.prepare(
           'UPDATE wishlist_claims SET total_cents = ?, fee_cents = ?, pay_to = ?, memo = ?, ' +
           'currency = ?, updated_at = ? WHERE id = ?'
@@ -9763,8 +9789,10 @@ export default {
         // swapper's own transaction. Deliberately before `fee` is settled: a
         // fee account here would send the whole cut to us in the output token,
         // where it cannot be divided.
-        const creatorPayTo = await swapCreatorWallet(env, siteOf(url, null))
+        const creator = await swapCreatorWallet(env, siteOf(url, null))
           .catch(function () { return null; });
+        const creatorPayTo = creator ? creator.wallet : null;
+        const creatorPaused = !!(creator && creator.paused);
         const fee = holderOrUnknown === UNKNOWN || creatorPayTo ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
@@ -9798,13 +9826,19 @@ export default {
         // and that rate depends on holder status too — so an unknown holder
         // waives this just as it waives the token fee, rather than quietly
         // charging a Moon Ranger the full rate.
-        const feeLamports = fee || holderOrUnknown === UNKNOWN
+        const fullFee = fee || holderOrUnknown === UNKNOWN
           ? 0
           : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
-        const charged = fee || feeLamports > 0;
         // What the creator's storefront earns of that, shown so the page can
         // say so rather than leaving it as an unexplained SOL charge.
-        const creatorCut = creatorPayTo && feeLamports ? splitLamports(feeLamports).creator : 0;
+        //
+        // While the storefront is paused their share is not charged at all,
+        // rather than charged and kept by us: the swapper pays our quarter and
+        // no more. Pausing is a creator saying stop paying me, not a windfall.
+        const cut = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        const creatorCut = creatorPaused ? 0 : cut.creator;
+        const feeLamports = cut.ours + creatorCut;
+        const charged = fee || feeLamports > 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
         return json(request, env, {
@@ -9837,13 +9871,15 @@ export default {
         // quote now succeeds (see above) and this returned a 500: a price on
         // screen and a failure on Swap.
         const UNKNOWN_TIER = Symbol('holder unknown');
-        const [feeAccount, tierOrUnknown, creatorPayTo] = await Promise.all([
+        const [feeAccount, tierOrUnknown, creator] = await Promise.all([
           swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
           perkTier(env, user).catch(function () { return UNKNOWN_TIER; }),
           // Resolved here and not taken from the body: the client naming its
           // own payout wallet would be the client choosing where our fee goes.
           swapCreatorWallet(env, siteOf(url, body)).catch(function () { return null; })
         ]);
+        const creatorPayTo = creator ? creator.wallet : null;
+        const creatorPaused = !!(creator && creator.paused);
         const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
         // The quote arrives from the browser, so its fee rate is checked against
@@ -9871,10 +9907,12 @@ export default {
             return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
           }
         }
-        const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
+        const fullFee = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
         // Three quarters to the storefront, our quarter to the treasury. With
-        // no creator the whole thing stays ours, exactly as before.
-        const cut = creatorPayTo ? splitLamports(feeLamports) : { ours: feeLamports, creator: 0 };
+        // no creator the whole thing stays ours, exactly as before. Paused, the
+        // creator's three quarters are not charged -- see the quote.
+        const split = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        const cut = { ours: split.ours, creator: creatorPaused ? 0 : split.creator };
         const ourLamports = cut.ours;
 
         const payload = {
