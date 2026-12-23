@@ -44,9 +44,20 @@ const DEV_API = (() => {
     return '';
   }
 })();
-const POLICY = DEV_API
-  ? BASE_POLICY.replace('connect-src ', `connect-src ${DEV_API} `)
-  : BASE_POLICY;
+// `next dev` cannot run under the real policy, and the error badge it puts on
+// every page is the symptom: React builds its development stack traces with
+// eval(), and the dev client injects inline bootstrap scripts that do not
+// carry this request's nonce. Neither happens in a production build -- React
+// never uses eval() there, and Next stamps its scripts with the nonce it
+// reads from the request.
+//
+// So development gets a policy that lets its own tooling run, and production
+// gets the one in vercel.json untouched. Guarded by NODE_ENV, which a
+// deployed build always sets: the relaxed form cannot reach anybody.
+const DEV = process.env.NODE_ENV !== 'production';
+let POLICY = BASE_POLICY;
+if (DEV_API) POLICY = POLICY.replace('connect-src ', `connect-src ${DEV_API} `);
+if (DEV) POLICY = POLICY.replace("script-src 'self';", "script-src 'self' 'unsafe-inline' 'unsafe-eval';");
 
 // Plain files (/fees, /launch, /stake-init, /stake-admin, the games, anything with an extension)
 // get their policy from vercel.json, and a second one here would be enforced too.
@@ -60,7 +71,12 @@ type ContinueInit = { headers?: HeadersInit; request?: { headers?: Headers } };
 export async function proxy(request: NextRequest, event: NextFetchEvent): Promise<Response> {
   const page = rendersHere(request.nextUrl.pathname);
   const nonce = page ? btoa(crypto.randomUUID()) : '';
-  const policy = page ? POLICY.replace("script-src 'self';", `script-src 'self' 'nonce-${nonce}';`) : '';
+  // No nonce in development: the policy there allows inline scripts outright,
+  // and a nonce alongside 'unsafe-inline' would switch the allowance off again
+  // in every browser that understands nonces -- which is the whole problem.
+  const policy = !page ? ''
+    : DEV ? POLICY
+    : POLICY.replace("script-src 'self';", `script-src 'self' 'nonce-${nonce}';`);
 
   // The request Next.js renders from carries the policy, which is where it finds the nonce.
   const withPolicy = (init?: ContinueInit): ContinueInit | undefined => {
