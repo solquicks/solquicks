@@ -19,8 +19,10 @@ whatever order they are numbered in below.
 
 Then, in this order, after all four are done:
 
-5. **Brand kit tool** — §4.1b
-6. **Swap and savings graphs, trending filters** — §2b and §5d
+5. **Creator merch checkout** — §5c.4 — decided 2026-12-23: *"links first then
+   directly into checkout"*
+6. **Brand kit tool** — §4.1b
+7. **Swap and savings graphs, trending filters** — §2b and §5d
 
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
@@ -163,8 +165,8 @@ Moon Rangers, then Wishlist, Games, Referrals.
 
 - **Real data only.** Booking names and prices from `/api/booking/types`;
   plushie price and stock from the store. Nothing hard-coded.
-- **The ad band needs its booked state**, showing the advertiser — not only
-  the "available" state.
+- **The ad band has two states, both approved** — the slim striped strip when
+  nothing is sold, and the booked state below. Build both.
 - **Text on Fur, Stripe and Sky is Ink, not white.** White on orange is too
   low contrast.
 - **The card flip works by keyboard**, the hidden side is out of tab order,
@@ -181,23 +183,45 @@ Moon Rangers, then Wishlist, Games, Referrals.
 - Before it merges, send desktop and phone screenshots of the **built** page
   for comparison against the approved design.
 
-### The ad band: what advertisers get today — checked on `main`, 2026-12-23
+### The ad band — approved 2026-12-23
+
+The user approved both states. Source: `home-ad.html`, images
+`6-booked-ad-desktop.png` and `7-booked-ad-phone.png`, in
+`/Users/solquicks/Developer/stor-trek/homepage-design/`.
+
+**Unsold:** the slim striped strip from the approved homepage.
+
+**Booked, desktop:** a **720x240 picture (3 / 1)** with a **340px Ink panel
+beside it** holding the sponsor's name, the headline, the button and a
+**"Paid ad"** label. Bandana stripes on both sides of the band, never over the
+advertiser's picture.
+
+**Booked, <=1100px:** the picture goes full width at 3 / 1, panel underneath.
+
+**Booked, phone:** still **3 / 1** (about 390x130), so the whole picture shows.
+Not the 2 / 1 crop - with `object-fit: cover` that cuts a third off a 3 / 1
+image. The user was told the phone ad is shorter than today's and approved it.
+
+Handle these when building it:
+
+- a picture that is **not** 3 / 1 is shown whole, not cropped
+- a long sponsor name or headline **must not overflow** the 240px panel
+- a booked ad with **no picture** needs a sensible fallback
+- Fizzwick Soda and `sponsor.svg` are **made up** - keep them off the live site
+- the existing **review step and link handling for ads stay exactly as they
+  are**
+
+#### What the slot renders today, for comparison - checked on `main`, 2026-12-23
 
 There is **no written size promise anywhere**: no pixel dimensions in the copy,
-the booking flow or the creative upload. So the only thing a new band can be
-measured against is what the slot actually renders today, in
-`app/globals.css`:
+the booking flow or the creative upload. Today, in `app/globals.css`, the
+canvas is **3 / 1 with a 150px floor** (about 640x213 at the 640px container),
+with the headline, sponsor and CTA in a footer row **below** it; on phones
+(<=480px) it becomes **2 / 1, min-height 130px**.
 
-- a full-width image canvas at **aspect-ratio 3 / 1, min-height 150px** — about
-  **640×213** at the current 640px container
-- **below it**, a footer row carrying the headline, the sponsor's name and a
-  call-to-action button
-- on phones (≤480px) the canvas becomes **2 / 1, min-height 130px**
-
-That is what £/$500 a month has been buying. **If the new band gives less
-image area than this, say so before it merges** — an advertiser mid-run would
-be getting less than they bought, with nothing in writing to point at either
-way.
+So the desktop picture gets **larger** (720x240), and the phone picture gets
+**shorter but uncropped**. The user has seen and approved that trade. Leaving a
+written size promise for advertisers is still **deferred**, not decided.
 
 ---
 
@@ -543,7 +567,37 @@ New bookings, orders waiting to ship, and the domain renewal date.
 ### 5c.3 Edit my site
 Their services, prices, merch, colours, pages, and payout wallet.
 
-### 5c.4 Being paid, and getting back in — **decided 2026-12-23**
+**Shipped so far:** site details (PR 126), services and prices per site
+(PR 128), merch as links per site (PR 128), their own opening hours and
+timezone (PR 129), and where they are paid (PR 131, §5c.5). Still to build:
+the screens themselves.
+
+### 5c.4 Creator merch checkout — decided 2026-12-23, built last
+
+The user's words: *"links first then directly into checkout"*. Listings now,
+the real checkout straight after the homepage.
+
+**Why it cannot be skipped.** The approved dashboard shows merch income,
+"14 orders" and "2 orders to ship", and the rule is 1% of all revenue except
+swaps. None of that can be true while the sale happens on somebody else's
+site — we never learn that it happened.
+
+**Until the checkout exists:**
+
+- Leave merch income and "orders to ship" **out** of the dashboard. Do not
+  show them as zero; a zero is a claim, and we have no count at all.
+- The merch editor **tells creators buyers pay on the linked site**.
+- **No 1% is shown or claimed** on linked merch.
+- **No stock counts** on a creator's shop — done in PR 129. Nothing here ever
+  learns a thing sold, so "3 left" would stay 3 after the last one went. The
+  creator marks a thing gone by setting its quantity to none.
+
+**Send the peer a short plan before writing any of it**, covering: payment
+straight to the creator's wallet with the 1% taken in the same transaction;
+stock holds so two people cannot buy the last one; delivery addresses visible
+only to that creator and deleted after a set time; order status; and refunds.
+
+### 5c.5 Being paid, and getting back in — **decided 2026-12-23**
 
 Where a creator is paid is the one setting that, if it moved without them, would
 quietly send their whole income somewhere else. So it does not move on a login.
