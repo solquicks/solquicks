@@ -142,6 +142,33 @@ function signInMessage(wallet, nonce, expires) {
 /// income should not sit around waiting to be replayed.
 const PAYOUT_NONCE_TTL_MS = 10 * 60 * 1000;
 
+/// How long a payout change waits when there is something to lose.
+///
+/// Not the seven days a lost owner wallet takes. The owner is signing here, so
+/// ownership is proven; the day exists so whoever holds the payout wallet
+/// today can notice and stop it, and so a freshly stolen owner wallet cannot
+/// redirect the money in the same minute it is stolen.
+const PAYOUT_HOLD_MS = 24 * 60 * 60 * 1000;
+
+/// What the owner, and any wallet being newly named, sign to change where a
+/// site's money goes.
+///
+/// Deliberately different words from payoutChangeMessage: that one hands the
+/// whole site over, this one only moves the money. A signature collected for
+/// one must never read as a signature for the other.
+function payeeChangeMessage(site, owner, payee, nonce, expires) {
+  return 'solquicks.com — change where ' + site + ' receives money.\n\n' +
+    (payee
+      ? 'Future payments for this site go to the wallet below. It receives money only: ' +
+        'it cannot sign in to this site, change it, or moderate it.\n\n' +
+        'Paid to: ' + payee + '\n'
+      : 'This site goes back to being paid at the wallet that signs in.\n\n') +
+    'Site: ' + site + '\n' +
+    'Signed in as: ' + owner + '\n' +
+    'Nonce: ' + nonce + '\n' +
+    'Expires: ' + new Date(expires).toISOString();
+}
+
 /// What both wallets sign to move a site's income.
 ///
 /// It names the site and the action, so neither signature can be lifted onto
@@ -196,6 +223,35 @@ async function unpricedRowsFor(env, site) {
     n += (row && row.n) || 0;
   }
   return n;
+}
+
+/// The payout change this site is waiting on, if any.
+async function pendingPayoutChange(env, site) {
+  return env.DB.prepare(
+    'SELECT * FROM payout_changes WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL ' +
+    'ORDER BY effective_at LIMIT 1'
+  ).bind(site).first();
+}
+
+/// Put every payout change that has waited its day into effect.
+///
+/// Runs on the schedule rather than when somebody next looks, so a creator who
+/// never opens the dashboard still gets paid where they asked to be. Marking
+/// the row applied is conditional, so two runs overlapping cannot both do it.
+async function applyDuePayoutChanges(env) {
+  const due = await env.DB.prepare(
+    'SELECT * FROM payout_changes WHERE applied_at IS NULL AND cancelled_at IS NULL AND effective_at <= ? LIMIT 50'
+  ).bind(Date.now()).all();
+  for (const row of (due.results || [])) {
+    const claimed = await env.DB.prepare(
+      'UPDATE payout_changes SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+    ).bind(Date.now(), row.id).run();
+    if (claimed.meta.changes !== 1) continue;
+    await env.DB.prepare('UPDATE sites SET payout_wallet = ? WHERE slug = ?')
+      .bind(row.new_wallet || null, row.site_slug).run();
+    await alert(env, '💸 Payout address changed — ' + row.site_slug + '\n' +
+      (row.new_wallet ? 'now paid to ' + row.new_wallet : 'back to the owner wallet'));
+  }
 }
 
 async function verifySignature(wallet, message, signatureB64) {
@@ -418,7 +474,7 @@ async function ownsAnnouncements(request, env, site) {
   const wallet = await getSession(request, env);
   if (!wallet) return false;
   if (!site) return !!env.TREASURY_WALLET && wallet === env.TREASURY_WALLET;
-  const owner = await treasuryFor(env, site).catch(function () { return null; });
+  const owner = await ownerOf(env, site).catch(function () { return null; });
   return !!owner && owner === wallet;
 }
 
@@ -1037,7 +1093,7 @@ const RATE_RULES = [
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Tighter than the rest of the dashboard: this one moves where money goes.
-  { match: ['/api/site/payout', '/api/site/payout/start'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
+  { match: ['/api/site/payout', '/api/site/payout/start', '/api/site/payee', '/api/site/payee/start', '/api/site/payee/cancel'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1355,7 +1411,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-wallet-change-that-did-not-happen-is-not-reported-as-done-2026-12-23';
+const BUILD = 'a-wallet-that-only-receives-money-gets-no-say-over-anything-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3744,7 +3800,7 @@ async function awardWeeklySwapPrizes(env) {
 
 /// `siteSlug` decides who the cleanup fee belongs to. On a creator's storefront
 /// the rent they help their own audience reclaim earns them, not us — the same
-/// rule every other paid thing on a site follows (treasuryFor). A site that is
+/// rule every other paid thing on a site follows (payeeFor). A site that is
 /// not live resolves to no treasury, and no treasury means no fee is added at
 /// all, so the holder simply keeps the whole of their rent.
 /// Things that look like junk and are not.
@@ -3904,7 +3960,7 @@ async function scanWallet(env, wallet, siteSlug) {
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
     feePct: CLEANUP_FEE_PCT,
-    treasury: await treasuryFor(env, siteSlug),
+    treasury: await payeeFor(env, siteSlug),
     pointsPerBurn: BURN_POINTS_PER_ACCOUNT,
     // so the page can show what the reclaimed rent is actually worth
     solUsd: await solUsd(env)
@@ -3955,11 +4011,36 @@ async function ownsSite(env, siteSlug, wallet) {
   return !!row;
 }
 
-async function treasuryFor(env, siteSlug) {
+/// Who OWNS a site: signs in, edits it, moderates its lists.
+///
+/// Split from payeeFor deliberately. These were one function, which was safe
+/// only while a site's owner and its payee were the same wallet by definition.
+/// They are not any more -- a creator can be paid somewhere else -- and one
+/// function answering both questions would have handed owner and moderator
+/// powers to a wallet whose only job is to receive money, or taken them from
+/// an owner who moved where they are paid.
+///
+/// A storefront that is not live resolves to the main site, same as before, so
+/// the two answers still cannot disagree about whose storefront this is.
+async function ownerOf(env, siteSlug) {
   if (!siteSlug) return env.TREASURY_WALLET || null;
   const row = await env.DB.prepare("SELECT wallet FROM sites WHERE slug = ? AND status = 'live'")
     .bind(siteSlug).first();
   return row ? row.wallet : null;
+}
+
+/// Who GETS PAID for a site. The owner, unless they have named somewhere else.
+///
+/// Receives money and nothing more: this answer must never decide whether
+/// somebody may sign in, edit a site or moderate it. See ownerOf.
+async function payeeFor(env, siteSlug) {
+  if (!siteSlug) return env.TREASURY_WALLET || null;
+  const row = await env.DB.prepare(
+    "SELECT wallet, payout_wallet FROM sites WHERE slug = ? AND status = 'live'"
+  ).bind(siteSlug).first();
+  if (!row) return null;
+  // Null payout_wallet is the ordinary case: the owner is paid.
+  return row.payout_wallet || row.wallet;
 }
 
 /// A swap on a creator's storefront earns both of us.
@@ -4001,7 +4082,7 @@ function splitLamports(lamports) {
 /// and pay the difference to no one, which is a discount we never agreed to.
 async function swapCreatorWallet(env, siteSlug) {
   if (!siteSlug) return null;
-  const wallet = await treasuryFor(env, siteSlug).catch(function () { return null; });
+  const wallet = await payeeFor(env, siteSlug).catch(function () { return null; });
   if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
   return wallet;
 }
@@ -5075,14 +5156,14 @@ async function settlePayment(env, kind, b, signature, wallet) {
   const purpose = kind.purpose + b.ref;
   // The address this row was quoted to, written when the price was locked.
   //
-  // Not treasuryFor again: that resolves the site's wallet NOW. Once a creator
+  // Not payeeFor again: that resolves where the site is paid NOW. Once a creator
   // can change where they are paid, a customer who was shown one address, paid
   // it, and arrived here a moment later would have their payment checked
   // against a different address and refused -- money gone, no booking. The
   // fallback is for rows quoted before the column existed, which is safe for
   // exactly those rows because their site's wallet has never changed; a payout
   // change is refused while any of them is unpaid.
-  const treasury = b.pay_to || await treasuryFor(env, b.site_slug);
+  const treasury = b.pay_to || await payeeFor(env, b.site_slug);
   const v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
     { reference: b.reference, createdAt: b.created_at });
   if (!v.ok) {
@@ -6217,6 +6298,7 @@ export default {
     // stop the health check from running
     ctx.waitUntil(refreshAnalytics(env).catch(function () {}));
     ctx.waitUntil(expireHolds(env));
+    ctx.waitUntil(applyDuePayoutChanges(env));
     ctx.waitUntil(sweepExpired(env));
     // record site swaps first, then pay out a closed week from complete numbers
     // Swaps the browser could not finish come first: the fee-account scan below
@@ -7664,7 +7746,7 @@ export default {
         let moderator = false;
         try {
           const who = await getProfile(request, env, site);
-          const ownerWallet = who ? await treasuryFor(env, site) : null;
+          const ownerWallet = who ? await ownerOf(env, site) : null;
           moderator = !!(who && who.wallet && ownerWallet && who.wallet === ownerWallet);
         } catch (e) {
           moderator = false;
@@ -7774,10 +7856,11 @@ export default {
 
         // The storefront's own owner keeps a separate list with no limit on it.
         // Everybody else is on the community list.
-        // treasuryFor is the same rule the money follows: a storefront that is
-        // not live resolves to the main site, so one answer cannot disagree with
-        // the other about whose storefront this is.
-        const ownerWallet = await treasuryFor(env, site);
+        // ownerOf, not payeeFor: a wallet that only receives money has no say
+        // over somebody else's wishlist. A storefront that is not live resolves
+        // to the main site, so one answer cannot disagree with the other about
+        // whose storefront this is.
+        const ownerWallet = await ownerOf(env, site);
         const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
         const kind = isOwner ? 'owner' : 'community';
 
@@ -7908,9 +7991,9 @@ export default {
         if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
         const id = typeof (body && body.id) === 'string' ? body.id : '';
 
-        // Same rule the money follows, so the two cannot disagree about whose
-        // storefront this is.
-        const ownerWallet = await treasuryFor(env, site);
+        // ownerOf, not payeeFor: moderating a list is an owner's power and
+        // never a payee's.
+        const ownerWallet = await ownerOf(env, site);
         const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
 
         // Only 'open' either way. A claimed item is already off the public
@@ -8186,7 +8269,7 @@ export default {
         const cents = centsFrom(tx.data.amount);
         if (cents === null) return json(request, env, { error: 'That price could not be read.' }, 502);
         const fee = wishlistFeeCents(cents);
-        const treasury = await treasuryFor(env, claim.site_slug);
+        const treasury = await payeeFor(env, claim.site_slug);
         await env.DB.prepare(
           'UPDATE wishlist_claims SET total_cents = ?, fee_cents = ?, pay_to = ?, memo = ?, ' +
           'currency = ?, updated_at = ? WHERE id = ?'
@@ -8699,9 +8782,14 @@ export default {
         const got = await env.DB.prepare(
           'SELECT slug, name, handle, tagline, avatar, top_tabs, more_tabs, socials, brand, ' +
           'domain, status, usdc_pct, token_pct, platform_pct, created_at, ' +
-          'hours_tz, hours_open, hours_close, hours_days ' +
+          'hours_tz, hours_open, hours_close, hours_days, payout_wallet ' +
           'FROM sites WHERE wallet = ? ORDER BY created_at'
         ).bind(wallet).all();
+        const waiting = {};
+        for (const r of (got.results || [])) {
+          const p = await pendingPayoutChange(env, r.slug);
+          if (p) waiting[r.slug] = { to: p.new_wallet || null, effectiveAt: p.effective_at };
+        }
         return json(request, env, {
           sites: (got.results || []).map(function (r) {
             return {
@@ -8723,6 +8811,14 @@ export default {
                 tz: r.hours_tz, open: r.hours_open, close: r.hours_close,
                 days: (function () { try { return JSON.parse(r.hours_days || '[]'); } catch (e) { return []; } })()
               } : null,
+              // The wallet signed in right now, always. Said plainly so the
+              // screen never has to guess which of the two it is looking at.
+              ownerWallet: wallet,
+              // Null means the owner is paid, which is the ordinary case.
+              payoutWallet: r.payout_wallet || null,
+              // A change that has been asked for and is waiting out its day,
+              // so the screen can show it and offer to stop it.
+              payoutChange: waiting[r.slug] || null,
               createdAt: r.created_at
             };
           })
@@ -8830,6 +8926,151 @@ export default {
         return json(request, env, { ok: true });
       }
 
+      // Naming a separate wallet to be paid at, or going back to being paid
+      // at the owner wallet.
+      //
+      // This is NOT the owner change below it. Ownership -- signing in,
+      // editing the site, moderating its lists -- stays exactly where it is.
+      // The two sign different words so neither signature can be presented as
+      // the other.
+      if (path === '/api/site/payee/start' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare(
+          'SELECT wallet, payout_wallet, owner_changed_at FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(site, wallet).first();
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const raw = String((body.payoutWallet === null || body.payoutWallet === undefined) ? '' : body.payoutWallet).trim();
+        const next = raw === '' ? null : raw;
+        if (next !== null && !canSign(next)) {
+          return json(request, env, { error: 'that is not a wallet address that can sign for itself' }, 400);
+        }
+        if (next !== null && next === row.wallet) {
+          return json(request, env, {
+            error: 'that is the wallet you already sign in with — leave this blank to be paid there'
+          }, 400);
+        }
+        if ((row.payout_wallet || null) === next) {
+          return json(request, env, { error: 'that is already where this site is paid' }, 400);
+        }
+        if (await pendingPayoutChange(env, site)) {
+          return json(request, env, { error: 'a change to this is already waiting — cancel it first' }, 409);
+        }
+
+        const nonce = randomToken();
+        const expires = Date.now() + PAYOUT_NONCE_TTL_MS;
+        await env.DB.prepare(
+          'INSERT INTO payee_nonces (nonce, site_slug, owner, new_wallet, expires) VALUES (?, ?, ?, ?, ?)'
+        ).bind(nonce, site, wallet, next, expires).run();
+        // Says now, before anything is signed, whether this takes effect at
+        // once or waits -- so nobody signs expecting one and gets the other.
+        const waits = !!row.payout_wallet ||
+          !!(row.owner_changed_at && Date.now() - row.owner_changed_at < PAYOUT_HOLD_MS);
+        return json(request, env, {
+          nonce: nonce,
+          expires: expires,
+          waitsHours: waits ? PAYOUT_HOLD_MS / 3600000 : 0,
+          needsPayoutSignature: next !== null,
+          message: payeeChangeMessage(site, wallet, next, nonce, expires)
+        });
+      }
+
+      if (path === '/api/site/payee' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const nonce = String(body.nonce || '').trim();
+        const ownerSig = String(body.ownerSignature || '').trim();
+        const payeeSig = String(body.payoutSignature || '').trim();
+        if (!nonce || !ownerSig) return json(request, env, { error: 'the owner wallet has to sign' }, 400);
+        // Its own table, so a request raised to hand the whole site over is
+        // simply not here to be found.
+        const pending = await env.DB.prepare('SELECT * FROM payee_nonces WHERE nonce = ?').bind(nonce).first();
+        if (!pending || pending.used_at || pending.expires < Date.now()) {
+          return json(request, env, { error: 'that request has expired — start again' }, 401);
+        }
+        const row = await env.DB.prepare(
+          'SELECT wallet, payout_wallet, owner_changed_at FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(pending.site_slug, wallet).first();
+        if (!row || pending.owner !== wallet) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const next = pending.new_wallet || null;
+        const msg = payeeChangeMessage(pending.site_slug, pending.owner, next, nonce, pending.expires);
+        let ownerOk = false;
+        try { ownerOk = await verifySignature(pending.owner, msg, ownerSig); } catch (e) { ownerOk = false; }
+        if (!ownerOk) return json(request, env, { error: 'the owner wallet did not sign this' }, 401);
+        // A wallet being newly named signs too, which is what proves somebody
+        // holds it. Going back to the owner names nobody new, so there is
+        // nothing to prove and nothing to sign.
+        if (next !== null) {
+          let payeeOk = false;
+          try { payeeOk = await verifySignature(next, msg, payeeSig); } catch (e) { payeeOk = false; }
+          if (!payeeOk) return json(request, env, { error: 'the wallet being paid did not sign this' }, 401);
+        }
+
+        const spent = await env.DB.prepare(
+          'UPDATE payee_nonces SET used_at = ? WHERE nonce = ? AND used_at IS NULL'
+        ).bind(Date.now(), nonce).run();
+        if (spent.meta.changes !== 1) {
+          return json(request, env, { error: 'that request has already been used' }, 409);
+        }
+
+        // Waits when there is something to lose: a payout wallet already in
+        // place whose holder deserves a chance to object, or an ownership
+        // change recent enough that this could be a thief's second step.
+        const waits = !!row.payout_wallet ||
+          !!(row.owner_changed_at && Date.now() - row.owner_changed_at < PAYOUT_HOLD_MS);
+        if (!waits) {
+          await env.DB.prepare('UPDATE sites SET payout_wallet = ? WHERE slug = ? AND wallet = ?')
+            .bind(next, pending.site_slug, wallet).run();
+          await alert(env, '💸 Payout address set — ' + pending.site_slug + '\n' +
+            (next ? 'paid to ' + next : 'back to the owner wallet'));
+          return json(request, env, { ok: true, payoutWallet: next, effectiveAt: null });
+        }
+        const effectiveAt = Date.now() + PAYOUT_HOLD_MS;
+        await env.DB.prepare(
+          'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind(newId('pc'), pending.site_slug, next, wallet, effectiveAt, Date.now()).run();
+        await alert(env, '⏳ Payout change requested — ' + pending.site_slug + '\n' +
+          (next ? 'to ' + next : 'back to the owner wallet') + ', takes effect in 24 hours');
+        return json(request, env, { ok: true, payoutWallet: row.payout_wallet || null, effectiveAt: effectiveAt });
+      }
+
+      // Stopping a waiting change. A session is enough on purpose: somebody
+      // racing to stop their income being redirected should not be made to
+      // find a signing flow first, and cancelling can only ever leave things
+      // as they already are.
+      if (path === '/api/site/payee/cancel' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare('SELECT wallet, payout_wallet FROM sites WHERE slug = ?')
+          .bind(site).first();
+        // The owner, or whoever is being paid today and stands to lose it.
+        if (!row || (wallet !== row.wallet && wallet !== row.payout_wallet)) {
+          return json(request, env, { error: 'not yours to cancel' }, 403);
+        }
+        const change = await pendingPayoutChange(env, site);
+        if (!change) return json(request, env, { error: 'nothing is waiting' }, 404);
+        const stopped = await env.DB.prepare(
+          'UPDATE payout_changes SET cancelled_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+        ).bind(Date.now(), change.id).run();
+        if (stopped.meta.changes !== 1) {
+          return json(request, env, { error: 'it already went through' }, 409);
+        }
+        await alert(env, '🛑 Payout change cancelled — ' + site + '\nby ' + wallet);
+        return json(request, env, { ok: true });
+      }
+
       // Moving where a creator is paid. Two steps, because two different
       // wallets have to sign the same words.
       //
@@ -8888,6 +9129,8 @@ export default {
         if (!nonce || !fromSig || !toSig) {
           return json(request, env, { error: 'both wallets have to sign' }, 400);
         }
+        // Its own table, so a request raised to move the money is not here to
+        // be found either. The two cannot be confused without a schema change.
         const pending = await env.DB.prepare('SELECT * FROM payout_nonces WHERE nonce = ?').bind(nonce).first();
         if (!pending || pending.used_at || pending.expires < Date.now()) {
           return json(request, env, { error: 'that request has expired — start again' }, 401);
@@ -8935,8 +9178,14 @@ export default {
         // the same wallet spend different nonces, so both get this far, and the
         // loser would otherwise be told its address won and I would be sent an
         // alert naming a wallet the site is not paid at.
-        const moved = await env.DB.prepare('UPDATE sites SET wallet = ? WHERE slug = ? AND wallet = ?')
-          .bind(pending.new_wallet, pending.site_slug, pending.old_wallet).run();
+        // payout_wallet is deliberately untouched: handing the site over does
+        // not move where it is paid, and a creator who has named a separate
+        // payout wallet keeps it. owner_changed_at is written so a payout
+        // change cannot follow this within the day -- a stolen owner wallet
+        // must not be able to redirect the money as its next step.
+        const moved = await env.DB.prepare(
+          'UPDATE sites SET wallet = ?, owner_changed_at = ? WHERE slug = ? AND wallet = ?'
+        ).bind(pending.new_wallet, Date.now(), pending.site_slug, pending.old_wallet).run();
         if (moved.meta.changes !== 1) {
           return json(request, env, {
             error: 'where this site is paid changed while you were signing — check it, then start again'
@@ -9598,7 +9847,7 @@ export default {
           holderDiscountPct: HOLDER_DISCOUNT_PCT,
           holder: !!adTier,
           discountPct: discountPctFor(adTier),
-          payTo: await treasuryFor(env, siteOf(url, null)),
+          payTo: await payeeFor(env, siteOf(url, null)),
           rules: 'Your creative is reviewed before it runs — no adult content, ' +
             'no unaudited token launches, nothing that impersonates anyone. If I ' +
             'turn it down you get a full refund, no argument.'
@@ -9644,7 +9893,7 @@ export default {
         // Whose slot this is, fixed at hold time for the same reason a booking's
         // is: it decides the wallet the money is checked against.
         const adSite = siteOf(url, body);
-        const adPayTo = await treasuryFor(env, adSite);
+        const adPayTo = await payeeFor(env, adSite);
         if (adSite && !adPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
 
         let starts = 0, ends = 0, placed = false;
@@ -9790,7 +10039,7 @@ export default {
           // have to know which perk beats which.
           discountPct: discountPctFor(holder),
           // A creator's own site quotes their wallet, not mine.
-          payTo: await treasuryFor(env, site)
+          payTo: await payeeFor(env, site)
         });
       }
 
@@ -9844,7 +10093,7 @@ export default {
         // it is the confirm that refuses, which is how it behaved before any
         // of this and what an enquiry -- which needs no payment at all --
         // relies on.
-        const payTo = await treasuryFor(env, site);
+        const payTo = await payeeFor(env, site);
         if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
 
         const type = await bookingTypeFor(env, site, body.type);
@@ -9972,7 +10221,7 @@ export default {
           return json(request, env, { error: 'those are from different sites — check out one at a time' }, 409);
         }
         const cartSite = sites[0] || null;
-        const cartPayTo = await treasuryFor(env, cartSite);
+        const cartPayTo = await payeeFor(env, cartSite);
         if (cartSite && !cartPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
 
         const total = Math.round(rows.reduce(function (sum, r) { return sum + Number(r.row.total_usd || 0); }, 0) * 100) / 100;
@@ -10134,7 +10383,7 @@ export default {
           note: 'Points are a score. They are not money and they cannot be cashed out. ' +
             'They unlock guns, traits and skins in the Moon Rangers game. ' +
             'Points you buy cannot be wagered in the points flip.',
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await payeeFor(env, siteOf(url, null))
         });
       }
 
@@ -10221,7 +10470,7 @@ export default {
           tier: holder,
           discountPct: discountPctFor(holder),
           policy: BUNDLE_POLICY,
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await payeeFor(env, siteOf(url, null))
         });
       }
 
@@ -10274,7 +10523,7 @@ export default {
         const q = bundleQuote(bundle, holder);
 
         const site = siteOf(url, body);
-        const payTo = await treasuryFor(env, site);
+        const payTo = await payeeFor(env, site);
         if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
 
         const ref = bundleRef();

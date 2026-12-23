@@ -1293,6 +1293,360 @@ section('a refund alert on a creator site names nobody');
   ok('and says whose site it was', all.indexOf('ripple') >= 0, all);
 }
 
+// Naming a separate payout wallet, start to finish.
+async function setPayee(env, owner, site, payee, opts = {}) {
+  const token = opts.token !== undefined ? opts.token : signIn(env, owner.address);
+  const started = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site, payoutWallet: payee ? payee.address : null } });
+  if (started.status !== 200) return { started, done: null };
+  const msg = started.body.message;
+  const done = await call(env, 'POST', '/api/site/payee', {
+    token,
+    body: {
+      nonce: started.body.nonce,
+      ownerSignature: owner.sign(msg),
+      payoutSignature: payee ? payee.sign(msg) : undefined
+    }
+  });
+  return { started, done };
+}
+
+section('a creator can be paid somewhere other than where they sign in');
+{
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+
+  const { started, done } = await setPayee(env, owner, 'ripple', purse);
+  eq('the owner may name one', started.status, 200);
+  eq('nothing waits the first time', started.body.waitsHours, 0);
+  ok('and the new wallet has to sign too', started.body.needsPayoutSignature === true, JSON.stringify(started.body));
+  eq('it takes effect at once', done.status, 200);
+  eq('and says where the money goes now', done.body.payoutWallet, purse.address);
+
+  const row = env._db.prepare('SELECT wallet, payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('the owner is unchanged', row.wallet, owner.address);
+  eq('and the payee is the new wallet', row.payout_wallet, purse.address);
+
+  const mine = await call(env, 'GET', '/api/site/mine', { token: signIn(env, owner.address) });
+  eq('the dashboard shows who signs in', mine.body.sites[0].ownerWallet, owner.address);
+  eq('and who gets paid', mine.body.sites[0].payoutWallet, purse.address);
+}
+
+section('the wallet that only receives money can do nothing else');
+{
+  // The whole point of splitting ownerOf from payeeFor. Each of these reads
+  // one of those two functions, and each asserts the exact refusal -- a bare
+  // "it was refused" passes when the refusal came from a missing field.
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', purse);
+  const purseToken = signIn(env, purse.address);
+  const ownerToken = signIn(env, owner.address);
+
+  const mine = await call(env, 'GET', '/api/site/mine', { token: purseToken });
+  eq('it cannot sign in to the site', (mine.body.sites || []).length, 0);
+
+  const svc = await call(env, 'POST', '/api/site/services',
+    { token: purseToken, body: { site: 'ripple', ref: 'x', name: 'X', mode: 'async', price: 1 } });
+  eq('it cannot add a service', svc.status, 404);
+
+  const edit = await call(env, 'POST', '/api/site/edit',
+    { token: purseToken, body: { slug: 'ripple', tagline: 'mine now' } });
+  eq('or edit the site', edit.status, 404);
+  eq('and the site is untouched',
+    env._db.prepare('SELECT tagline FROM sites WHERE slug = ?').get('ripple').tagline, 'Making waves');
+
+  // ownerOf lives behind this one. A complete, valid post, so a 403 can only
+  // be the owner check and not a missing title.
+  const post = { site: 'ripple', title: 'From the owner', body: 'Hello from the top.' };
+  const theirs = await call(env, 'POST', '/api/announcements', { token: purseToken, body: post });
+  eq('it cannot speak as the owner', theirs.status, 403);
+  const ours = await call(env, 'POST', '/api/announcements', { token: ownerToken, body: post });
+  eq('while the owner can, so that 403 was the owner check', ours.status, 200);
+
+  // ownerOf again: the owner's own wishlist has no limit, everybody else is on
+  // the community list. A payee is everybody else.
+  const wish = await call(env, 'POST', '/api/wishlist',
+    { token: purseToken, body: { url: 'https://www.amazon.com/dp/B0ABCDEFGH', country: 'us', postal: '10007', title: 'A kettle', site: 'ripple' } });
+  if (wish.status === 200) {
+    eq('its wishes are community wishes, not the owner\'s', wish.body.kind, 'community');
+  } else {
+    ok('its wishes are not the owner\'s', wish.status >= 400, String(wish.status));
+  }
+  const ownerWish = await call(env, 'POST', '/api/wishlist',
+    { token: ownerToken, body: { url: 'https://www.amazon.com/dp/B0ZYXWVUTS', country: 'us', postal: '10007', title: 'A pan', site: 'ripple' } });
+  eq("and the owner's are the owner's", ownerWish.body.kind, 'owner');
+
+  const hand = await call(env, 'POST', '/api/site/payout/start',
+    { token: purseToken, body: { site: 'ripple', newWallet: signer().address } });
+  eq('it cannot hand the site to somebody else', hand.status, 404);
+
+  const grab = await call(env, 'POST', '/api/site/payee/start',
+    { token: purseToken, body: { site: 'ripple', payoutWallet: signer().address } });
+  eq('or move the money on again', grab.status, 404);
+
+  const stop = await call(env, 'POST', '/api/site/payee/cancel',
+    { token: signIn(env, wallet(4242)), body: { site: 'ripple' } });
+  eq('and a stranger cannot cancel what is waiting', stop.status, 403);
+}
+
+section('the money really does go to the payout wallet');
+{
+  // The column being set proves nothing on its own. This follows an actual
+  // payment: the address the customer is shown, and the one that settles.
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setHours(env, owner.address, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, owner.address, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+  await setPayee(env, owner, 'ripple', purse);
+
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const held = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[0].starts, name: 'Pay', contact: '@pay' } });
+  eq('a customer is shown the payout wallet', held.body.payTo, purse.address);
+  ok('and not the wallet that signs in', held.body.payTo !== owner.address, held.body.payTo);
+
+  pay({ from: wallet(820), usdc: held.body.usdc, reference: held.body.reference, to: purse.address });
+  eq('paying it books the time', (await call(env, 'GET', '/api/booking/watch?ref=' + held.body.ref)).body.status, 'paid');
+
+  // And the owner wallet is now the wrong address to pay.
+  const second = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[3].starts, name: 'Wrong', contact: '@wrong' } });
+  pay({ from: wallet(821), usdc: second.body.usdc, reference: second.body.reference, to: owner.address });
+  const stuck = await call(env, 'GET', '/api/booking/watch?ref=' + second.body.ref);
+  ok('paying the owner wallet does not', stuck.body.status !== 'paid', stuck.body.status);
+}
+
+section('replacing a payout wallet gives its holder a day to object');
+{
+  const owner = signer();
+  const first = signer();
+  const second = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', first);
+
+  const again = await setPayee(env, owner, 'ripple', second);
+  eq('the second one is told it waits', again.started.body.waitsHours, 24);
+  eq('and nothing moves yet', again.done.body.payoutWallet, first.address);
+  ok('but it says when it will', again.done.body.effectiveAt > Date.now(), String(again.done.body.effectiveAt));
+  const still = env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('the money still goes to the wallet in place', still.payout_wallet, first.address);
+
+  // The holder of the wallet about to lose the income can stop it, without
+  // being the owner and without a signing flow.
+  const stopped = await call(env, 'POST', '/api/site/payee/cancel',
+    { token: signIn(env, first.address), body: { site: 'ripple' } });
+  eq('and its holder can stop it', stopped.status, 200);
+  await runScheduled(env);
+  advance(25 * 60 * 60 * 1000);
+  await runScheduled(env);
+  const after = env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('so the day passes and nothing happened', after.payout_wallet, first.address);
+}
+
+section('a payout change nobody stops goes through on its own');
+{
+  const owner = signer();
+  const first = signer();
+  const second = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', first);
+  await setPayee(env, owner, 'ripple', second);
+
+  await runScheduled(env);
+  eq('not before its time', env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple').payout_wallet, first.address);
+  advance(25 * 60 * 60 * 1000);
+  chain.alerts.length = 0;
+  await runScheduled(env);
+  eq('and then it does', env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple').payout_wallet, second.address);
+  ok('with a word to me', chain.alerts.join('\n').indexOf('Payout address changed') >= 0, chain.alerts.join('\n'));
+
+  // Running again must not do it twice or alert twice.
+  chain.alerts.length = 0;
+  await runScheduled(env);
+  eq('once only', chain.alerts.filter((a) => a.indexOf('Payout address changed') >= 0).length, 0);
+}
+
+section('handing the site over leaves the money where it was told to go');
+{
+  const owner = signer();
+  const purse = signer();
+  const heir = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', purse);
+
+  const token = signIn(env, owner.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: heir.address } });
+  const msg = started.body.message;
+  const done = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: owner.sign(msg), newSignature: heir.sign(msg) }
+  });
+  eq('the site changes hands', done.status, 200);
+  const row = env._db.prepare('SELECT wallet, payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('the new owner signs in', row.wallet, heir.address);
+  eq('and the money still goes where it was told', row.payout_wallet, purse.address);
+
+  // A thief who has just taken the owner wallet must not be able to redirect
+  // the money in the same breath, even though they can sign for it.
+  const grab = await call(env, 'POST', '/api/site/payee/start',
+    { token: signIn(env, heir.address), body: { site: 'ripple', payoutWallet: signer().address } });
+  eq('and a change straight afterwards waits', grab.body.waitsHours, 24);
+}
+
+section('a stolen site cannot redirect the money the same minute');
+{
+  // No separate payout wallet anywhere in this one, so the 24 hours can only
+  // be coming from the handover itself.
+  const owner = signer();
+  const heir = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  const token = signIn(env, owner.address);
+
+  const fresh = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: signer().address } });
+  eq('before any handover, naming one is immediate', fresh.body.waitsHours, 0);
+
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: heir.address } });
+  const msg = started.body.message;
+  eq('the site changes hands', (await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: owner.sign(msg), newSignature: heir.sign(msg) }
+  })).status, 200);
+
+  const after = await call(env, 'POST', '/api/site/payee/start',
+    { token: signIn(env, heir.address), body: { site: 'ripple', payoutWallet: signer().address } });
+  eq('afterwards it waits a day', after.body.waitsHours, 24);
+
+  advance(25 * 60 * 60 * 1000);
+  const later = await call(env, 'POST', '/api/site/payee/start',
+    { token: signIn(env, heir.address), body: { site: 'ripple', payoutWallet: signer().address } });
+  eq('and once the day is past it does not', later.body.waitsHours, 0);
+}
+
+section('two scheduled runs at the same instant apply a change once');
+{
+  const owner = signer();
+  const first = signer();
+  const second = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', first);
+  await setPayee(env, owner, 'ripple', second);
+  advance(25 * 60 * 60 * 1000);
+
+  // Hold one run at the moment it marks the change done, and let a second run
+  // go all the way past it. Reading the due rows and claiming one are separate
+  // steps, so without the conditional claim both would apply it and alert.
+  chain.alerts.length = 0;
+  const door = env.DB.pauseBefore(/^UPDATE payout_changes SET applied_at/);
+  const a = runScheduled(env);
+  await door.reached;
+  await runScheduled(env);
+  door.release();
+  await a;
+
+  eq('the wallet moved', env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple').payout_wallet, second.address);
+  eq('and I was told once, not twice',
+    chain.alerts.filter((x) => x.indexOf('Payout address changed') >= 0).length, 1);
+}
+
+section('a signature for one change is not a signature for the other');
+{
+  const owner = signer();
+  const other = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  const token = signIn(env, owner.address);
+
+  // A nonce minted to move the money, spent on the endpoint that hands the
+  // whole site over.
+  const payee = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: other.address } });
+  const crossed = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: payee.body.nonce, oldSignature: owner.sign(payee.body.message),
+      newSignature: other.sign(payee.body.message) }
+  });
+  ok('a money-change request cannot hand the site over', crossed.status >= 400, String(crossed.status));
+  eq('and the owner is unchanged', env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple').wallet, owner.address);
+
+  // And the other way round.
+  const hand = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: other.address } });
+  const crossedBack = await call(env, 'POST', '/api/site/payee', {
+    token, body: { nonce: hand.body.nonce, ownerSignature: owner.sign(hand.body.message),
+      payoutSignature: other.sign(hand.body.message) }
+  });
+  ok('and a handover request cannot move the money', crossedBack.status >= 400, String(crossedBack.status));
+  eq('and nothing is paid elsewhere', env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple').payout_wallet, null);
+
+  // The words themselves differ, which is the real guard.
+  ok('the two say different things', payee.body.message !== hand.body.message, 'identical messages');
+  ok('and the money one says it grants nothing', /cannot sign in/.test(payee.body.message), payee.body.message);
+}
+
+section('a payout wallet nobody should be able to name');
+{
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  const token = signIn(env, owner.address);
+
+  const nowhere = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: offCurveAddress() } });
+  eq('an address with no key behind it is refused', nowhere.status, 400);
+
+  const same = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: owner.address } });
+  eq('and so is the wallet that already signs in', same.status, 400);
+  ok('with a sentence that says what to do instead', /leave this blank/.test(same.body.error || ''), same.body.error);
+
+  const already = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: null } });
+  eq('removing one that was never set is refused', already.status, 400);
+
+  // Only the owner's own signature will do, even with a live session.
+  const started = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: purse.address } });
+  const noSig = await call(env, 'POST', '/api/site/payee', {
+    token, body: { nonce: started.body.nonce, ownerSignature: purse.sign(started.body.message),
+      payoutSignature: purse.sign(started.body.message) }
+  });
+  eq('a session is not a signature', noSig.status, 401);
+  const unsigned = await call(env, 'POST', '/api/site/payee', {
+    token, body: { nonce: started.body.nonce, ownerSignature: owner.sign(started.body.message) }
+  });
+  eq('and the wallet being paid has to prove it exists', unsigned.status, 401);
+}
+
+section('going back to being paid at the owner wallet');
+{
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', purse);
+
+  const back = await setPayee(env, owner, 'ripple', null);
+  eq('the owner can ask for it back', back.started.status, 200);
+  ok('with nobody new to sign', back.started.body.needsPayoutSignature === false, JSON.stringify(back.started.body));
+  eq('and it waits, because somebody is losing income', back.started.body.waitsHours, 24);
+  advance(25 * 60 * 60 * 1000);
+  await runScheduled(env);
+  eq('then the owner is paid again', env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple').payout_wallet, null);
+}
+
 section('where a creator is paid moves only when both wallets say so');
 {
   const held = signer();          // paid today
