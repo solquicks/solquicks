@@ -240,18 +240,70 @@ async function pendingPayoutChange(env, site) {
 /// the row applied is conditional, so two runs overlapping cannot both do it.
 async function applyDuePayoutChanges(env) {
   const due = await env.DB.prepare(
-    'SELECT * FROM payout_changes WHERE applied_at IS NULL AND cancelled_at IS NULL AND effective_at <= ? LIMIT 50'
+    'SELECT * FROM payout_changes WHERE applied_at IS NULL AND cancelled_at IS NULL AND held_at IS NULL ' +
+    'AND effective_at <= ? LIMIT 50'
   ).bind(Date.now()).all();
   for (const row of (due.results || [])) {
+    // The ownership check is part of the claim, not a read before it.
+    //
+    // Whoever asked for this has to still own the site at the moment it takes
+    // effect. Without that, an owner could request a change to their own
+    // wallet, hand the site over, and have this redirect the new owner's
+    // income a day later -- a sale with a tap left running. Handover cancels
+    // waiting changes too; this is the backstop for any route that forgets.
     const claimed = await env.DB.prepare(
-      'UPDATE payout_changes SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+      'UPDATE payout_changes SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL ' +
+      'AND requested_by = (SELECT wallet FROM sites WHERE slug = payout_changes.site_slug)'
     ).bind(Date.now(), row.id).run();
-    if (claimed.meta.changes !== 1) continue;
+    if (claimed.meta.changes !== 1) {
+      // Either another run of this got there first, or the owner has changed.
+      // Re-read rather than guess: a row still sitting here untouched failed
+      // the ownership test, and leaving it would retry it every minute for
+      // ever.
+      const still = await env.DB.prepare(
+        'SELECT applied_at, cancelled_at FROM payout_changes WHERE id = ?'
+      ).bind(row.id).first();
+      if (still && !still.applied_at && !still.cancelled_at) {
+        await env.DB.prepare(
+          'UPDATE payout_changes SET cancelled_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+        ).bind(Date.now(), row.id).run();
+        await alert(env, '🛑 Payout change dropped — ' + row.site_slug + '\n' +
+          'the wallet that asked for it no longer owns the site');
+      }
+      continue;
+    }
     await env.DB.prepare('UPDATE sites SET payout_wallet = ? WHERE slug = ?')
       .bind(row.new_wallet || null, row.site_slug).run();
     await alert(env, '💸 Payout address changed — ' + row.site_slug + '\n' +
       (row.new_wallet ? 'now paid to ' + row.new_wallet : 'back to the owner wallet'));
   }
+}
+
+/// Stop everything in flight for a site's payout address.
+///
+/// Called when the site changes hands. A waiting change was signed by a wallet
+/// that is about to stop being the owner, and an unused nonce was raised by
+/// one, so neither means anything any more -- and leaving either alive is how
+/// a seller keeps a tap running into their own wallet after the sale.
+async function clearPayoutRequests(env, site) {
+  const now = Date.now();
+  await env.DB.prepare(
+    'UPDATE payout_changes SET cancelled_at = ? WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+  ).bind(now, site).run();
+  await env.DB.prepare(
+    'UPDATE payee_nonces SET used_at = ? WHERE site_slug = ? AND used_at IS NULL'
+  ).bind(now, site).run();
+}
+
+/// Is this site refusing new orders?
+///
+/// Its own read rather than a flag on payeeFor, because settling an order that
+/// was already quoted must keep working: pausing stops money arriving, it does
+/// not strand money somebody has already sent.
+async function paymentsPaused(env, site) {
+  if (!site) return false;
+  const row = await env.DB.prepare('SELECT payments_paused_at FROM sites WHERE slug = ?').bind(site).first();
+  return !!(row && row.payments_paused_at);
 }
 
 async function verifySignature(wallet, message, signatureB64) {
@@ -1093,7 +1145,7 @@ const RATE_RULES = [
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Tighter than the rest of the dashboard: this one moves where money goes.
-  { match: ['/api/site/payout', '/api/site/payout/start', '/api/site/payee', '/api/site/payee/start', '/api/site/payee/cancel'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
+  { match: ['/api/site/payout', '/api/site/payout/start', '/api/site/payee', '/api/site/payee/start', '/api/site/payee/cancel', '/api/site/pause'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1411,7 +1463,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-wallet-that-only-receives-money-gets-no-say-over-anything-2026-12-23';
+const BUILD = 'a-sold-site-does-not-keep-paying-the-seller-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -8782,13 +8834,20 @@ export default {
         const got = await env.DB.prepare(
           'SELECT slug, name, handle, tagline, avatar, top_tabs, more_tabs, socials, brand, ' +
           'domain, status, usdc_pct, token_pct, platform_pct, created_at, ' +
-          'hours_tz, hours_open, hours_close, hours_days, payout_wallet ' +
+          'hours_tz, hours_open, hours_close, hours_days, payout_wallet, ' +
+          'payments_paused_at, payee_refused_at ' +
           'FROM sites WHERE wallet = ? ORDER BY created_at'
         ).bind(wallet).all();
         const waiting = {};
         for (const r of (got.results || [])) {
           const p = await pendingPayoutChange(env, r.slug);
-          if (p) waiting[r.slug] = { to: p.new_wallet || null, effectiveAt: p.effective_at };
+          if (p) {
+            waiting[r.slug] = {
+              to: p.new_wallet || null,
+              effectiveAt: p.held_at ? null : p.effective_at,
+              held: !!p.held_at
+            };
+          }
         }
         return json(request, env, {
           sites: (got.results || []).map(function (r) {
@@ -8819,6 +8878,10 @@ export default {
               // A change that has been asked for and is waiting out its day,
               // so the screen can show it and offer to stop it.
               payoutChange: waiting[r.slug] || null,
+              // The owner's own stop button, and whether a payout change is
+              // sitting waiting for one of us rather than for the clock.
+              paymentsPaused: !!r.payments_paused_at,
+              payoutDisputed: !!r.payee_refused_at,
               createdAt: r.created_at
             };
           })
@@ -8940,7 +9003,7 @@ export default {
         const site = siteOf(url, body);
         if (!site) return json(request, env, { error: 'which site?' }, 400);
         const row = await env.DB.prepare(
-          'SELECT wallet, payout_wallet, owner_changed_at FROM sites WHERE slug = ? AND wallet = ?'
+          'SELECT wallet, payout_wallet, owner_changed_at, payee_refused_at FROM sites WHERE slug = ? AND wallet = ?'
         ).bind(site, wallet).first();
         if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
 
@@ -8994,7 +9057,7 @@ export default {
           return json(request, env, { error: 'that request has expired — start again' }, 401);
         }
         const row = await env.DB.prepare(
-          'SELECT wallet, payout_wallet, owner_changed_at FROM sites WHERE slug = ? AND wallet = ?'
+          'SELECT wallet, payout_wallet, owner_changed_at, payee_refused_at FROM sites WHERE slug = ? AND wallet = ?'
         ).bind(pending.site_slug, wallet).first();
         if (!row || pending.owner !== wallet) {
           return json(request, env, { error: 'no site of yours by that name' }, 404);
@@ -9034,13 +9097,70 @@ export default {
           return json(request, env, { ok: true, payoutWallet: next, effectiveAt: null });
         }
         const effectiveAt = Date.now() + PAYOUT_HOLD_MS;
-        await env.DB.prepare(
-          'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?)'
-        ).bind(newId('pc'), pending.site_slug, next, wallet, effectiveAt, Date.now()).run();
+        // Held back when the wallet being paid has already stopped a change
+        // this owner asked for. One of the two is not who they say they are
+        // and nothing here can tell which, so it waits for a person rather
+        // than letting either of them win by repeating themselves: an owner
+        // who keeps asking, or a thief on the payout wallet who keeps
+        // cancelling. Meanwhile the owner can pause payments, so nothing more
+        // arrives anywhere they do not trust.
+        const held = row.payee_refused_at ? Date.now() : null;
+        try {
+          await env.DB.prepare(
+            'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at, held_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).bind(newId('pc'), pending.site_slug, next, wallet, effectiveAt, Date.now(), held).run();
+        } catch (e) {
+          // The partial unique index. Two requests signed at the same instant
+          // both got past the read above; only one may wait at a time, or
+          // cancelling the one you can see leaves the other running.
+          return json(request, env, {
+            error: 'a change to this is already waiting — cancel it first'
+          }, 409);
+        }
+        if (held) {
+          await alert(env, '🖐 Payout change HELD — ' + pending.site_slug + '\n' +
+            'the payout wallet cancelled an earlier one; somebody has to decide this');
+          return json(request, env, {
+            ok: true, payoutWallet: row.payout_wallet || null, effectiveAt: null, held: true,
+            message: 'The wallet you are paid at stopped your last request. We will not move this ' +
+              'automatically — somebody here has to check it with you first. You can pause payments ' +
+              'in the meantime so nothing more arrives there.'
+          });
+        }
         await alert(env, '⏳ Payout change requested — ' + pending.site_slug + '\n' +
           (next ? 'to ' + next : 'back to the owner wallet') + ', takes effect in 24 hours');
         return json(request, env, { ok: true, payoutWallet: row.payout_wallet || null, effectiveAt: effectiveAt });
+      }
+
+      // An owner's stop button for their own site's income.
+      //
+      // A session is enough, and deliberately so: this is the one control that
+      // matters while a creator is arguing about where their money goes, and
+      // making them sign for it would be making them wait. It cannot send
+      // anybody's money anywhere -- the worst it can do is turn the shop off,
+      // which the owner may do at any time for any reason.
+      //
+      // Only the owner, not the payout wallet: a wallet that exists to receive
+      // money has no business closing the shop.
+      if (path === '/api/site/pause' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const paused = body.paused === true;
+        const at = paused ? Date.now() : null;
+        await env.DB.prepare('UPDATE sites SET payments_paused_at = ? WHERE slug = ? AND wallet = ?')
+          .bind(at, site, wallet).run();
+        await alert(env, (paused ? '⏸ Payments paused — ' : '▶️ Payments resumed — ') + site);
+        // Orders already quoted are untouched on purpose: each one settles to
+        // the address it was shown, and refusing them now would take money
+        // somebody has already sent and give them nothing for it.
+        return json(request, env, { ok: true, paused: paused });
       }
 
       // Stopping a waiting change. A session is enough on purpose: somebody
@@ -9061,11 +9181,23 @@ export default {
         }
         const change = await pendingPayoutChange(env, site);
         if (!change) return json(request, env, { error: 'nothing is waiting' }, 404);
+        // Every waiting change, not the one this read happened to return.
+        // The index allows only one, but cancelling by id would silently
+        // leave a second running if that ever stopped being true, and this
+        // is the button somebody presses to stop their income moving.
         const stopped = await env.DB.prepare(
-          'UPDATE payout_changes SET cancelled_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
-        ).bind(Date.now(), change.id).run();
-        if (stopped.meta.changes !== 1) {
+          'UPDATE payout_changes SET cancelled_at = ? WHERE site_slug = ? ' +
+          'AND applied_at IS NULL AND cancelled_at IS NULL'
+        ).bind(Date.now(), site).run();
+        if (stopped.meta.changes < 1) {
           return json(request, env, { error: 'it already went through' }, 409);
+        }
+        // Remember a payout wallet stopping its own replacement. If the owner
+        // asks again, that next request is held for a person rather than
+        // applied, because repeating yourself should not decide who is honest.
+        if (wallet === row.payout_wallet && change.requested_by === row.wallet) {
+          await env.DB.prepare('UPDATE sites SET payee_refused_at = ? WHERE slug = ?')
+            .bind(Date.now(), site).run();
         }
         await alert(env, '🛑 Payout change cancelled — ' + site + '\nby ' + wallet);
         return json(request, env, { ok: true });
@@ -9198,6 +9330,10 @@ export default {
         await env.DB.prepare(
           'UPDATE payout_nonces SET used_at = ? WHERE site_slug = ? AND used_at IS NULL'
         ).bind(Date.now(), pending.site_slug).run();
+        // And anything in flight about where the money goes. A change the old
+        // owner signed would otherwise come into effect a day after the sale
+        // and send the new owner's income to the seller.
+        await clearPayoutRequests(env, pending.site_slug);
         await alert(env, '🔑 Payout wallet changed — ' + pending.site_slug +
           '\n' + pending.old_wallet + ' → ' + pending.new_wallet);
         return json(request, env, { ok: true, wallet: pending.new_wallet });
@@ -9895,6 +10031,9 @@ export default {
         const adSite = siteOf(url, body);
         const adPayTo = await payeeFor(env, adSite);
         if (adSite && !adPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (adSite && await paymentsPaused(env, adSite)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
 
         let starts = 0, ends = 0, placed = false;
         for (let attempt = 0; attempt < 3 && !placed; attempt++) {
@@ -10095,6 +10234,9 @@ export default {
         // relies on.
         const payTo = await payeeFor(env, site);
         if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (site && await paymentsPaused(env, site)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
 
         const type = await bookingTypeFor(env, site, body.type);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
@@ -10223,6 +10365,9 @@ export default {
         const cartSite = sites[0] || null;
         const cartPayTo = await payeeFor(env, cartSite);
         if (cartSite && !cartPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (cartSite && await paymentsPaused(env, cartSite)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
 
         const total = Math.round(rows.reduce(function (sum, r) { return sum + Number(r.row.total_usd || 0); }, 0) * 100) / 100;
         const wallet = cartWallet;
@@ -10525,6 +10670,9 @@ export default {
         const site = siteOf(url, body);
         const payTo = await payeeFor(env, site);
         if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (site && await paymentsPaused(env, site)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
 
         const ref = bundleRef();
         const reference = newReference();

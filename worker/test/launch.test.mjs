@@ -9,7 +9,7 @@
 
 import { generateKeyPairSync as createKeyPair, sign as nodeSign } from 'node:crypto';
 import { _internals } from '../src/index.js';
-import { chain, freshEnv as blankEnv, call as rawCall, signIn, wallet, ok, eq, section, finish, TREASURY, pay, advance, runScheduled } from './harness.mjs';
+import { chain, freshEnv as blankEnv, call as rawCall, signIn, wallet, ok, eq, section, finish, TREASURY, pay, advance, runScheduled, HOUR } from './harness.mjs';
 
 // Holding anything now needs a signed-in wallet (security fix 2026-10-29).
 // Tests that are not about who is signed in hold as one stand-in buyer; a test
@@ -1970,4 +1970,256 @@ section('a customer pays the address they were shown, not the one in force later
   eq('paying the quoted address still books it', watched.body.status, 'paid');
 }
 
+
+section('a seller cannot leave a tap running into their own wallet');
+{
+  // The whole point of the handover hold is that a stolen owner wallet cannot
+  // redirect the money as its next step. The mirror of it: a change the OLD
+  // owner signed must not come into effect after the site has changed hands,
+  // or selling a site hands over the shop and keeps the till.
+  const owner = signer();
+  const heir = signer();
+  const keep = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  // A payout wallet already in place, so the seller's next request waits its
+  // day rather than applying at once -- which is exactly the window they
+  // would be exploiting.
+  await setPayee(env, owner, 'ripple', signer());
+
+  const sneak = await setPayee(env, owner, 'ripple', keep);
+  eq('the old owner queues a change to their own wallet', sneak.done.status, 200);
+  ok('and it is waiting, not done', sneak.done.body.effectiveAt > 0, JSON.stringify(sneak.done.body));
+
+  const token = signIn(env, owner.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: heir.address } });
+  const msg = started.body.message;
+  const handed = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: owner.sign(msg), newSignature: heir.sign(msg) }
+  });
+  eq('then sells the site', handed.status, 200);
+
+  const dropped = env._db.prepare(
+    'SELECT cancelled_at FROM payout_changes WHERE site_slug = ?'
+  ).get('ripple');
+  ok('the waiting change is cancelled by the handover', !!dropped.cancelled_at, JSON.stringify(dropped));
+
+  advance(25 * HOUR);
+  await runScheduled(env);
+  const row = env._db.prepare('SELECT wallet, payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('the new owner still owns it', row.wallet, heir.address);
+  ok('and the seller is not being paid', row.payout_wallet !== keep.address, String(row.payout_wallet));
+}
+
+section('a waiting change the handover somehow missed still does not apply');
+{
+  // The backstop for the test above. The handover clears waiting changes, but
+  // the apply step must not take a change on trust either: it binds the
+  // requester to the site's CURRENT owner in the same statement that marks it
+  // applied. Here the cancellation is undone by hand, which is the state any
+  // future route that forgets to clear would leave behind.
+  const owner = signer();
+  const heir = signer();
+  const keep = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', signer());
+  await setPayee(env, owner, 'ripple', keep);
+
+  const token = signIn(env, owner.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: heir.address } });
+  const msg = started.body.message;
+  await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: owner.sign(msg), newSignature: heir.sign(msg) }
+  });
+  // Put the seller's change back exactly as it was before the handover.
+  env._db.prepare('UPDATE payout_changes SET cancelled_at = NULL WHERE site_slug = ?').run('ripple');
+
+  advance(25 * HOUR);
+  await runScheduled(env);
+  const row = env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  ok('the apply step refuses it on its own', row.payout_wallet !== keep.address, String(row.payout_wallet));
+  const after = env._db.prepare('SELECT applied_at, cancelled_at FROM payout_changes WHERE site_slug = ?').get('ripple');
+  ok('and does not leave it to be retried for ever', !!after.cancelled_at, JSON.stringify(after));
+  ok('nor records it as applied', !after.applied_at, JSON.stringify(after));
+}
+
+section('only one payout change can be waiting at a time');
+{
+  const owner = signer();
+  const a = signer();
+  const b = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', signer());
+
+  const first = await setPayee(env, owner, 'ripple', a);
+  eq('the first one is queued', first.done.status, 200);
+
+  // Both requests started before either was signed, which is what gets past a
+  // read-then-write check at /payee/start.
+  const token = signIn(env, owner.address);
+  const startedB = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: b.address } });
+  eq('a second cannot even be started', startedB.status, 409);
+}
+
+section('two payout changes signed at the same instant');
+{
+  const owner = signer();
+  const a = signer();
+  const b = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', signer());
+
+  const token = signIn(env, owner.address);
+  // Two nonces raised before either is spent: the read at /payee/start cannot
+  // see a change that has not been inserted yet, so both get this far.
+  const s1 = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: a.address } });
+  env._db.prepare('DELETE FROM payout_changes WHERE site_slug = ?').run('ripple');
+  const s2 = await call(env, 'POST', '/api/site/payee/start',
+    { token, body: { site: 'ripple', payoutWallet: b.address } });
+  eq('both requests are raised', s1.status + s2.status, 400);
+
+  const d1 = await call(env, 'POST', '/api/site/payee', {
+    token, body: { nonce: s1.body.nonce, ownerSignature: owner.sign(s1.body.message), payoutSignature: a.sign(s1.body.message) }
+  });
+  const d2 = await call(env, 'POST', '/api/site/payee', {
+    token, body: { nonce: s2.body.nonce, ownerSignature: owner.sign(s2.body.message), payoutSignature: b.sign(s2.body.message) }
+  });
+  eq('the first is queued', d1.status, 200);
+  eq('and the second is refused rather than queued beside it', d2.status, 409);
+
+  const waiting = env._db.prepare(
+    'SELECT COUNT(*) AS n FROM payout_changes WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+  ).get('ripple');
+  eq('exactly one is waiting', waiting.n, 1);
+}
+
+section('cancelling stops every waiting change, not the first one it finds');
+{
+  const owner = signer();
+  const a = signer();
+  const b = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', signer());
+  await setPayee(env, owner, 'ripple', a);
+
+  // The index is dropped for exactly as long as it takes to put a second
+  // waiting row in. That row cannot occur while the index is there, which is
+  // the point -- this is checking the second line of defence, so that if the
+  // index is ever dropped or the state arrives by some route nobody has
+  // thought of, cancel still stops everything. Stopping only the row the read
+  // returned is how somebody presses the button, sees it succeed, and is
+  // redirected anyway.
+  env._db.prepare('DROP INDEX idx_payout_changes_one_waiting').run();
+  env._db.prepare(
+    'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)'
+  ).run('pc_forced', 'ripple', b.address, owner.address, Date.now() + 1000, Date.now());
+  // Not put back: this env is this test's own, and with two waiting rows in
+  // it the index could not be created anyway -- which is itself the proof
+  // that the state being checked here cannot arise while it exists.
+
+  const stop = await call(env, 'POST', '/api/site/payee/cancel',
+    { token: signIn(env, owner.address), body: { site: 'ripple' } });
+  eq('the owner stops it', stop.status, 200);
+  const left = env._db.prepare(
+    'SELECT COUNT(*) AS n FROM payout_changes WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+  ).get('ripple');
+  eq('and nothing is left running', left.n, 0);
+
+  advance(25 * HOUR);
+  await runScheduled(env);
+  const row = env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  ok('neither of them gets the money', row.payout_wallet !== a.address && row.payout_wallet !== b.address,
+    String(row.payout_wallet));
+}
+
+section('a payout wallet cannot block its replacement for ever');
+{
+  // The dispute this cannot resolve on its own: either the owner is trying to
+  // move away from a wallet they no longer control, or somebody holding the
+  // payout wallet is cancelling every replacement to keep the income. Nothing
+  // here can tell which. So the second attempt waits for a person instead of
+  // letting whoever repeats themselves win.
+  const owner = signer();
+  const thief = signer();
+  const safe = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', thief);
+
+  const first = await setPayee(env, owner, 'ripple', safe);
+  eq('the owner asks to move away', first.done.status, 200);
+
+  const stop = await call(env, 'POST', '/api/site/payee/cancel',
+    { token: signIn(env, thief.address), body: { site: 'ripple' } });
+  eq('the payout wallet stops it', stop.status, 200);
+
+  const again = await setPayee(env, owner, 'ripple', safe);
+  eq('the owner may ask again', again.done.status, 200);
+  eq('but it is held rather than queued', again.done.body.held, true);
+  eq('and no clock is given for it', again.done.body.effectiveAt, null);
+
+  advance(30 * HOUR);
+  await runScheduled(env);
+  const row = env._db.prepare('SELECT payout_wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('so waiting it out changes nothing', row.payout_wallet, thief.address);
+}
+
+section('an owner can shut their own till while that is sorted out');
+{
+  const owner = signer();
+  const thief = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setHours(env, owner.address,
+    { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, owner.address,
+    { site: 'ripple', ref: 'hour', name: 'An hour with them', mode: 'slot', minutes: 60, price: 100 });
+  await setPayee(env, owner, 'ripple', thief);
+
+  const slot = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots[0].starts;
+  const paused = await call(env, 'POST', '/api/site/pause',
+    { token: signIn(env, owner.address), body: { site: 'ripple', paused: true } });
+  eq('the owner pauses payments', paused.status, 200);
+
+  const held = await call(env, 'POST', '/api/booking/hold', {
+    body: { site: 'ripple', type: 'hour', startsAt: slot, name: 'Someone', contact: 'a@b.co' }
+  });
+  eq('and nothing new can be ordered', held.status, 503);
+
+  const back = await call(env, 'POST', '/api/site/pause',
+    { token: signIn(env, owner.address), body: { site: 'ripple', paused: false } });
+  eq('the owner can open again', back.status, 200);
+  const held2 = await call(env, 'POST', '/api/booking/hold', {
+    body: { site: 'ripple', type: 'hour', startsAt: slot, name: 'Someone', contact: 'a@b.co' }
+  });
+  eq('and the shop takes orders', held2.status, 200);
+}
+
+section('the wallet being paid cannot shut the shop');
+{
+  const owner = signer();
+  const purse = signer();
+  const env = freshEnv();
+  await create(env, { wallet: owner.address });
+  await setPayee(env, owner, 'ripple', purse);
+
+  const theirs = await call(env, 'POST', '/api/site/pause',
+    { token: signIn(env, purse.address), body: { site: 'ripple', paused: true } });
+  eq('a wallet that only receives money is refused', theirs.status, 404);
+  const row = env._db.prepare('SELECT payments_paused_at FROM sites WHERE slug = ?').get('ripple');
+  ok('and the site is still open', !row.payments_paused_at, String(row.payments_paused_at));
+
+  const mine = await call(env, 'POST', '/api/site/pause',
+    { token: signIn(env, owner.address), body: { site: 'ripple', paused: true } });
+  eq('while the owner may', mine.status, 200);
+}
 finish();
