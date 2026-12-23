@@ -480,7 +480,15 @@ CREATE TABLE IF NOT EXISTS wishlist_items (
   kind        TEXT NOT NULL DEFAULT 'community',
   url         TEXT NOT NULL,
   title       TEXT,
+  -- `note` is the member's reason for wanting it; `summary` is what the thing
+  -- actually is. Both are needed: the reason only lands once you know the
+  -- object. See migrations/016.
   note        TEXT,
+  summary     TEXT,
+  -- A small data URL, never a link to somebody else's server.
+  image       TEXT,
+  -- The member's own rough figure, shown as "~$99" and never as a promise.
+  price_usd   REAL,
   country     TEXT NOT NULL,
   postal_code TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'open',

@@ -452,6 +452,18 @@ jobs:
         working-directory: test/browser
         run: node next-onramp.test.mjs
 
+      # The suites whose names do not start with next-feature, which the glob
+      # above silently skipped. Several of these had never run in CI at all:
+      # they passed locally and nowhere else, which is the same as not having
+      # them. Listed one by one so adding a file is a deliberate act.
+      - name: Next.js site, the rest of the pages
+        working-directory: test/browser
+        run: |
+          for t in next-wishlist next-profile next-swap-redesign next-logout next-wallet; do
+            echo "== $t"
+            node "$t.test.mjs" || exit 1
+          done
+
       # The build Vercel runs, with D3 DNA routing in front (proxy.ts), and the
       # per-visit nonce policy proxy.ts sets, checked in a real browser.
       - name: Next.js server build, D3 routing

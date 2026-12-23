@@ -648,6 +648,183 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq("the creator earns from their own community, not us", owed.body.fee.to, nova);
   }
 
+  // --- A row worth reading: a picture, what it is, and why ----------------
+  //
+  // The point of the redesign. The assertions that matter here are the ones
+  // about who may change a row, because an item is a public request for a
+  // stranger's money and a row that can be edited underneath them is a way to
+  // take it: claim a cheap thing, have it swapped for an expensive one.
+
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+  const PNG2 = 'data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4H';
+
+  section('a row carries a picture, what it is, and why');
+  {
+    const env = envWithMail();
+    const token = await joinByEmail(env, 'ada@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', {
+      token,
+      body: Object.assign({
+        url: AMZN, title: 'Noise-cancelling headphones',
+        summary: 'Over-ear, wired, for long train journeys',
+        note: 'I work from trains three days a week and cannot hear myself think.',
+        price: 328, image: PNG
+      }, HERE)
+    });
+    eq('it goes up', added.status, 200);
+
+    const [row] = (await call(env, 'GET', '/api/wishlist')).body.community;
+    eq('the picture comes back', row.image, PNG);
+    eq('what it is comes back', row.summary, 'Over-ear, wired, for long train journeys');
+    ok('and why they want it', /cannot hear myself think/.test(row.note), String(row.note));
+    eq('the price is the number they typed', row.price, 328);
+  }
+
+  section('the price is theirs, and is not allowed to be nonsense');
+  {
+    const env = envWithMail();
+    const token = await joinByEmail(env, 'bo@example.com');
+    const add = (price, url) => call(env, 'POST', '/api/wishlist', {
+      token, body: Object.assign({ url, price }, HERE)
+    });
+
+    // Each of these is dropped rather than refused: a bad price should not
+    // stop somebody posting the thing they want.
+    await add(-5, AMZN);
+    eq('a negative price is simply not shown', (await call(env, 'GET', '/api/wishlist')).body.community[0].price, null);
+
+    const holder = await joinByEmail(env, 'cy@example.com');
+    await call(env, 'POST', '/api/wishlist', { token: holder, body: Object.assign({ url: AMZN2, price: 'free' }, HERE) });
+    const words = (await call(env, 'GET', '/api/wishlist')).body.community.find((r) => r.url === AMZN2);
+    eq('and neither is a word', words.price, null);
+
+    const dee = await joinByEmail(env, 'dee@example.com');
+    await call(env, 'POST', '/api/wishlist', { token: dee, body: Object.assign({ url: 'https://www.ebay.com/itm/123456789012', price: 9e9 }, HERE) });
+    const silly = (await call(env, 'GET', '/api/wishlist')).body.community.find((r) => /ebay/.test(r.url));
+    eq('nor a number nobody is paying', silly.price, null);
+  }
+
+  section('the picture is checked on the server, not only in the browser');
+  {
+    const env = envWithMail();
+    const token = await joinByEmail(env, 'eve@example.com');
+    const tryImage = (image, url) => call(env, 'POST', '/api/wishlist', {
+      token, body: Object.assign({ url, image }, HERE)
+    });
+
+    // The one that matters. An SVG is a document that can carry script, and
+    // this is rendered on a page strangers read.
+    const svg = await tryImage('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', AMZN);
+    eq('an SVG is refused', svg.status, 400);
+
+    // Only data URLs. A link means our page fetches whatever is behind it
+    // later, and whatever is behind it can change after it was approved.
+    const linked = await tryImage('https://example.com/kettle.png', AMZN);
+    eq('a link to somebody else\'s server is refused', linked.status, 400);
+
+    const js = await tryImage('data:text/html;base64,PHNjcmlwdD4=', AMZN);
+    eq('and so is anything that is not an image', js.status, 400);
+
+    const huge = await tryImage('data:image/png;base64,' + 'A'.repeat(300000), AMZN);
+    eq('an enormous one is refused', huge.status, 400);
+
+    eq('none of them got onto the list', (await call(env, 'GET', '/api/wishlist')).body.community.length, 0);
+
+    const good = await tryImage(PNG, AMZN);
+    eq('a small PNG is fine', good.status, 200);
+  }
+
+  section('only the person whose item it is can change it');
+  {
+    const env = envWithMail();
+    const mine = await joinByEmail(env, 'fay@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', {
+      token: mine, body: Object.assign({ url: AMZN, title: 'A kettle', price: 40 }, HERE)
+    });
+    const id = added.body.id;
+
+    const stranger = await joinByEmail(env, 'mal@example.com');
+    const theirs = await call(env, 'POST', '/api/wishlist/edit', {
+      token: stranger, body: { id, title: 'A gold kettle', price: 4000 }
+    });
+    eq('a stranger cannot edit it', theirs.status, 404);
+
+    const out = await call(env, 'POST', '/api/wishlist/edit', { body: { id, title: 'Nope' } });
+    eq('and neither can somebody signed in as nobody', out.status, 401);
+
+    const still = (await call(env, 'GET', '/api/wishlist')).body.community.find((r) => r.id === id);
+    eq('the title is untouched', still.title, 'A kettle');
+    eq('and so is the price', still.price, 40);
+
+    const ok1 = await call(env, 'POST', '/api/wishlist/edit', {
+      token: mine, body: { id, title: 'A better kettle', summary: 'Stovetop, 1.5L', price: 55 }
+    });
+    eq('the person who listed it can', ok1.status, 200);
+    const now = (await call(env, 'GET', '/api/wishlist')).body.community.find((r) => r.id === id);
+    eq('the title changed', now.title, 'A better kettle');
+    eq('what it is was added', now.summary, 'Stovetop, 1.5L');
+    eq('and the price moved', now.price, 55);
+  }
+
+  section('an edit leaves alone what it does not mention');
+  {
+    const env = envWithMail();
+    const token = await joinByEmail(env, 'gus@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', {
+      token,
+      body: Object.assign({ url: AMZN, title: 'A kettle', note: 'Mine broke', image: PNG, price: 40 }, HERE)
+    });
+    const id = added.body.id;
+
+    await call(env, 'POST', '/api/wishlist/edit', { token, body: { id, price: 45 } });
+    const after = (await call(env, 'GET', '/api/wishlist')).body.community[0];
+    eq('the price changed', after.price, 45);
+    eq('the note is still there', after.note, 'Mine broke');
+    eq('and so is the picture', after.image, PNG);
+
+    // Sending an empty one is how you take a picture off, as against leaving
+    // it out, which is how you say nothing about it.
+    await call(env, 'POST', '/api/wishlist/edit', { token, body: { id, image: '' } });
+    eq('an empty picture clears it', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, null);
+
+    const nothing = await call(env, 'POST', '/api/wishlist/edit', { token, body: { id } });
+    eq('an edit that changes nothing says so', nothing.status, 400);
+
+    const bad = await call(env, 'POST', '/api/wishlist/edit', {
+      token, body: { id, image: 'data:image/svg+xml;base64,PHN2Zz4=' }
+    });
+    eq('and an edit cannot sneak an SVG in either', bad.status, 400);
+    eq('nothing was written', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, null);
+
+    const swapped = await call(env, 'POST', '/api/wishlist/edit', { token, body: { id, image: PNG2 } });
+    eq('a good one replaces it', swapped.status, 200);
+    eq('and it comes back', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, PNG2);
+  }
+
+  section('an item somebody is buying cannot be changed underneath them');
+  {
+    // The attack this closes: list something cheap, wait for a stranger to
+    // claim it, then edit it into something expensive before they pay. The
+    // statement matches on status 'open', so a claimed row simply does not
+    // match and nothing is written.
+    const env = withSp3nd();
+    const { ownerToken, buyerToken, item } = await listed(env);
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item } });
+
+    const sneak = await call(env, 'POST', '/api/wishlist/edit', {
+      token: ownerToken, body: { id: item, title: 'A car', price: 40000 }
+    });
+    eq('the person who listed it cannot edit it once it is claimed', sneak.status, 404);
+
+    const row = env._db.prepare('SELECT title, price_usd, status FROM wishlist_items WHERE id = ?').get(item);
+    eq('the title in the database is unchanged', row.title, 'A kettle');
+    eq('and no price was written', row.price_usd, null);
+    eq('and it is still being bought', row.status, 'claimed');
+
+    const gone = await call(env, 'POST', '/api/wishlist/remove', { token: ownerToken, body: { id: item } });
+    eq('nor can they pull it out from under the buyer', gone.status, 404);
+  }
+
 } catch (e) {
   ok('the suite ran to the end', false, (e && e.stack) || String(e));
 }

@@ -12,14 +12,23 @@ The September list is archived at [docs/todo-archive-2026-09-09.md](docs/todo-ar
 Set by the user on 2026-12-23. This is the order the sections get built in,
 whatever order they are numbered in below.
 
-1. **Bookings** — §5b
-2. **Wishlist redesign** — §5
-3. **Creator dashboard** — §5c
+1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
+2. **Wishlist redesign** — §5 — **design approved (option A), building now**
+3. **Creator dashboard** — §5c — design drawn, waiting on the user
 4. **Homepage** — §3
+
+Then, in this order, after all four are done:
+
+5. **Brand kit tool** — §4.1b
+6. **Swap and savings graphs, trending filters** — §2b and §5d
 
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
 already in flight.
+
+> Where the brand kit ranks against the homepage has **not** been put to the
+> user. It is listed after the four on the assumption that the four come
+> first; if they want it sooner, it moves.
 
 ---
 
@@ -77,6 +86,29 @@ anything — the bug is visual, not structural.
 - [ ] Audit the live page at several widths, screenshot each
 - [ ] Fix alignment, matching and symmetry
 - [ ] Show the user before merging
+
+### 2b — Too much data, and a trending list in no order
+
+The user: *"the swapping page and the savings page needs some graphs or
+something because its too much data and information. on the token swap page
+the trending tokens are also in random order and thres no filter to view top
+trading or down bad"*. The savings half is §5d.
+
+**Why it reads as random:** `trendingFrom()` keeps GeckoTerminal's own trending
+order and nothing on the page explains it. The live 1h list opens ZEC, SOLC,
+Grinch — neither change nor volume in order. Each pool already carries change,
+volume and liquidity, so the page has what it needs to sort.
+
+- [ ] Filters: **Top traded** (volume, the default), **Top gainers**, **Down
+      bad** — working with the existing 1h / 6h / 24h windows
+- [ ] Pull a **wider set before sorting**. The list stops at 10 from one page of
+      `trending_pools`, and sorting only those 10 gives a top-volume list that
+      is not a top-volume list. Mind the CoinGecko Demo key's limits
+- [ ] Keep the **$50k liquidity floor**
+- [ ] Small price charts on rows, and a chart for the chosen token
+- [ ] Cut the text on show; tuck details behind a tap. **Risk warnings stay
+      visible** — they are the thing that must not be tucked away
+- [ ] Show the user a design before building
 
 ---
 
@@ -136,6 +168,33 @@ recognisably theirs but unmistakably ours underneath.
 
 *Partly built:* #112 landed colours and a heading font picked at setup. This
 extends it to deriving a kit from an uploaded image.
+
+### 4.1b Brand kit tool — a feature in its own right
+
+Added 2026-12-23. The user: *"this needs to be an added feature and we should
+test it out with my pfp to see what it gives us"*.
+
+**One tool, two customers.** It serves creators at setup *and* solquicks.com
+itself. Not two versions — our own site is the first thing it is pointed at,
+which is also how it gets tested honestly: if the kit it gives us is one we
+would not ship, it is not ready to sell.
+
+- [ ] Derive from an uploaded picture: a palette, a heading typeface, and
+      whether the picture is pixel art (the `pixel` flag #112 already stores)
+- [ ] Feed `cleanBrand()` / `brandProblem()`, which already exist and already
+      enforce a 7:1 contrast floor for text on the page and on a card. The
+      generator must produce kits that *pass* those checks rather than new
+      checks being added to let generated kits through
+- [ ] **Preview only.** Colours, the heading font, and how home / book / swap
+      would actually look. Nothing on the live site changes until the user says
+- [ ] Warnings and payment panels keep house colours — the existing rule
+- [ ] Test run on the user's own pfp. If it is not clear which image is current,
+      ask rather than guess
+
+**No paid service and no new key is needed.** Pulling a palette out of an image
+is canvas work in the browser, the same place the avatar is already shrunk, and
+the typeface is a pick from a fixed list. If that turns out to be wrong, say so
+before using anything that costs money.
 
 ### 4.2 Everything we need from them
 - Contact information
@@ -238,20 +297,61 @@ login and profile.
 
 ---
 
-## 5 — Wishlist redesign (page and profile)
+## 5 — Wishlist redesign (page and profile)  ← **approved, building**
 
-Both the Wishlist page and the Wishlist panel in the Profile are poor: **no
+Both the Wishlist page and the Wishlist panel in the Profile were poor: **no
 picture, no user, no information.**
 
-Each item should show:
-- [ ] The item's **picture**
-- [ ] The item's **name**
-- [ ] A quick line on **what it is**
-- [ ] **Why the user needs it**
-- [ ] Who asked for it
+**Design approved 2026-12-23: option A, one row per item.** Mockup at
+`docs/mockups/wishlist.html`. The user saw both layouts and the Profile panel
+and picked the row.
 
-Needs doing in both places — the menu row (for someone browsing and buying) and
-the Profile panel (where a member edits their own listings).
+Each item shows:
+- [x] The item's **picture**
+- [x] The item's **name**
+- [x] A quick line on **what it is**
+- [x] **Why the user needs it**
+- [x] Who asked for it — with their own picture, not just a name
+
+### The three questions the design was stuck on, and how they were settled
+
+- **Where the picture comes from:** the member supplies it, by the same route
+  a profile photo already takes — shrunk to a square in the browser,
+  size-capped, never SVG. Our server never fetches a link a stranger chose,
+  which is the thing this project's own audit rules exist to stop.
+- **SP3ND was not rejected on principle, only on evidence.** It cannot be
+  tested from here: its keys are write-only in Cloudflare and no endpoint
+  returns product data without starting a real claim against somebody's
+  address. If it does return images, it fills the same column later.
+- **The price** is the member's own rough figure, shown as `~$99` and never as
+  a promise. SP3ND's reply at checkout stays the only thing that can authorise
+  a charge.
+
+### Schema
+
+`note` already existed and becomes the **why**, with no migration. Migration
+`016` adds `summary` (the **what**), `image` and `price_usd`.
+
+- [ ] **Run the migration before the deploy** —
+      `cd worker && npx wrangler d1 execute solquicks-points --remote --yes --file migrations/016-wishlist-item-detail.sql`.
+      The deploy does not apply migrations. Additive columns, so safe to run first.
+
+### The two checks that had to come with it
+
+- [x] **Only the creator can edit or take down an item**, and a **claimed or
+      bought one cannot be edited at all.** Both conditions live inside the one
+      `UPDATE` statement rather than in a check before it, because a check and
+      a write can disagree and a single statement cannot. This closes a real
+      attack: list something cheap, wait for a stranger to claim it, then edit
+      it into something expensive before they pay.
+- [x] **The picture is validated on the server too**, not only in the browser:
+      data URL only, PNG/JPEG/WebP, size-capped, **never SVG** — an SVG is a
+      document that can carry script, rendered on a page strangers read.
+
+Both are mutation-tested: breaking the owner check, the status check, or the
+picture check each makes the suite fail. Also added
+`test/browser/next-wishlist.test.mjs` — **there was no browser test for this
+page at all before**, so the whole redesign was otherwise unverified.
 
 ---
 
