@@ -348,10 +348,40 @@ Each item shows:
       data URL only, PNG/JPEG/WebP, size-capped, **never SVG** — an SVG is a
       document that can carry script, rendered on a page strangers read.
 
+### Two more found in review, both fixed in the same PR
+
+- [x] **The page's owner can take anything off it.** There was no owner
+      take-down at all: anyone could leave a picture on somebody else's public
+      page and be the only person able to remove it. An owner who cannot
+      moderate their own shopfront does not really own it. Scoped to that
+      site — a creator moderates their own page and nobody else's, and the
+      main site's owner is **not** a global moderator of every storefront.
+- [x] **Pictures are no longer carried in the list.** Measured rather than
+      guessed: at 256px webp q0.85 a flat graphic is ~1 KB, a realistic
+      product shot ~7 KB, pure noise ~67 KB. The first cap of 220 KB was ~30×
+      what a real picture needs, and at 200 items an adversarial list would
+      have been ~44 MB in one response with every byte read out of D1 on each
+      load. The cap is now 96 KB and each picture has its own address,
+      `/api/wishlist/photo/<id>?v=<fingerprint>`, cached immutably with an
+      ETag.
+      - The version is a fingerprint **of the picture**, not `updated_at`.
+        `updated_at` was wrong twice over: it changes when the *price* changes,
+        throwing away a perfectly good cached picture, and it does *not* change
+        when two edits land in the same millisecond, serving a stale one.
+
 Both are mutation-tested: breaking the owner check, the status check, or the
-picture check each makes the suite fail. Also added
-`test/browser/next-wishlist.test.mjs` — **there was no browser test for this
-page at all before**, so the whole redesign was otherwise unverified.
+picture check each makes the suite fail. So does breaking the
+site scope on owner take-down — though **only after the test was fixed.** The
+first version of that test passed for the wrong reason: the creator in it was
+not an owner of the target's site either, so it failed on the ownership check
+and never reached the site clause at all. The mutation is what found that.
+
+Also added `test/browser/next-wishlist.test.mjs` — **there was no browser test
+for this page at all before**, so the whole redesign was otherwise unverified.
+Wiring it into CI turned up that the `next-feature*` glob had been silently
+skipping five suites (`next-wishlist`, `next-profile`, `next-swap-redesign`,
+`next-logout`, `next-wallet`); they ran locally and nowhere else. Now listed
+explicitly.
 
 ---
 

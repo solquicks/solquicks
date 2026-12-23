@@ -674,7 +674,10 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq('it goes up', added.status, 200);
 
     const [row] = (await call(env, 'GET', '/api/wishlist')).body.community;
-    eq('the picture comes back', row.image, PNG);
+    ok('the row points at a picture', /^\/api\/wishlist\/photo\//.test(row.photo || ''), String(row.photo));
+    eq('but does not carry the bytes', row.image, undefined);
+    const shot = await call(env, 'GET', row.photo);
+    eq('and the picture is served from there', shot.status, 200);
     eq('what it is comes back', row.summary, 'Over-ear, wired, for long train journeys');
     ok('and why they want it', /cannot hear myself think/.test(row.note), String(row.note));
     eq('the price is the number they typed', row.price, 328);
@@ -780,12 +783,12 @@ section('mail goes out over an ordinary API, with no nameserver move');
     const after = (await call(env, 'GET', '/api/wishlist')).body.community[0];
     eq('the price changed', after.price, 45);
     eq('the note is still there', after.note, 'Mine broke');
-    eq('and so is the picture', after.image, PNG);
+    ok('and so is the picture', !!after.photo, String(after.photo));
 
     // Sending an empty one is how you take a picture off, as against leaving
     // it out, which is how you say nothing about it.
     await call(env, 'POST', '/api/wishlist/edit', { token, body: { id, image: '' } });
-    eq('an empty picture clears it', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, null);
+    eq('an empty picture clears it', (await call(env, 'GET', '/api/wishlist')).body.community[0].photo, null);
 
     const nothing = await call(env, 'POST', '/api/wishlist/edit', { token, body: { id } });
     eq('an edit that changes nothing says so', nothing.status, 400);
@@ -794,11 +797,11 @@ section('mail goes out over an ordinary API, with no nameserver move');
       token, body: { id, image: 'data:image/svg+xml;base64,PHN2Zz4=' }
     });
     eq('and an edit cannot sneak an SVG in either', bad.status, 400);
-    eq('nothing was written', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, null);
+    eq('nothing was written', (await call(env, 'GET', '/api/wishlist')).body.community[0].photo, null);
 
     const swapped = await call(env, 'POST', '/api/wishlist/edit', { token, body: { id, image: PNG2 } });
     eq('a good one replaces it', swapped.status, 200);
-    eq('and it comes back', (await call(env, 'GET', '/api/wishlist')).body.community[0].image, PNG2);
+    ok('and it comes back', !!(await call(env, 'GET', '/api/wishlist')).body.community[0].photo);
   }
 
   section('an item somebody is buying cannot be changed underneath them');
@@ -823,6 +826,131 @@ section('mail goes out over an ordinary API, with no nameserver move');
 
     const gone = await call(env, 'POST', '/api/wishlist/remove', { token: ownerToken, body: { id: item } });
     eq('nor can they pull it out from under the buyer', gone.status, 404);
+  }
+
+  section('a picture has its own address, and is not carried in the list');
+  {
+    const env = envWithMail();
+    const token = await joinByEmail(env, 'hal@example.com');
+    await call(env, 'POST', '/api/wishlist', {
+      token, body: Object.assign({ url: AMZN, image: PNG }, HERE)
+    });
+
+    const list = await call(env, 'GET', '/api/wishlist');
+    const row = list.body.community[0];
+
+    // The point of the change: a long list used to carry every picture, so a
+    // page of them was megabytes and all of it was read out of D1 each time.
+    const asText = JSON.stringify(list.body);
+    eq('the list does not contain the picture data', asText.includes('base64'), false);
+    ok('the address carries a version, so it can be cached forever',
+      /\?v=[A-Za-z0-9]+$/.test(row.photo), row.photo);
+
+    const got = await call(env, 'GET', row.photo);
+    eq('the picture is there', got.status, 200);
+    eq('and says what it is', got.headers.get('Content-Type'), 'image/png');
+    ok('cached hard', /immutable/.test(got.headers.get('Cache-Control') || ''), got.headers.get('Cache-Control'));
+    ok('and never sniffed into something else',
+      /nosniff/.test(got.headers.get('X-Content-Type-Options') || ''));
+
+    const tag = got.headers.get('ETag');
+    ok('it has a version tag', !!tag, String(tag));
+    const again = await call(env, 'GET', row.photo, { headers: { 'If-None-Match': tag } });
+    eq('asking again with the tag sends no bytes back', again.status, 304);
+
+    // Editing the picture has to change the address, or a cached copy would
+    // outlive the thing it was a picture of.
+    await call(env, 'POST', '/api/wishlist/edit', { token, body: { id: row.id, image: PNG2 } });
+    const moved = (await call(env, 'GET', '/api/wishlist')).body.community[0];
+    ok('changing the picture changes the address', moved.photo !== row.photo, moved.photo);
+    eq('and the new one is served', (await call(env, 'GET', moved.photo)).headers.get('Content-Type'), 'image/webp');
+
+    // The version is the picture, not the row. Changing the price must not
+    // throw away a cached copy of a picture that did not change.
+    await call(env, 'POST', '/api/wishlist/edit', { token, body: { id: row.id, price: 99 } });
+    const repriced = (await call(env, 'GET', '/api/wishlist')).body.community[0];
+    eq('changing the price leaves the picture cached', repriced.photo, moved.photo);
+    eq('and the price really did change', repriced.price, 99);
+
+    await call(env, 'POST', '/api/wishlist/remove', { token, body: { id: row.id } });
+    eq('a taken-down item serves no picture', (await call(env, 'GET', moved.photo)).status, 404);
+    eq('and neither does an id that never existed',
+      (await call(env, 'GET', '/api/wishlist/photo/w_nope')).status, 404);
+  }
+
+  section('the person whose page it is can take anything off it');
+  {
+    // This did not exist, and it mattered the moment members could post
+    // pictures: anyone could leave an image on somebody else's public page
+    // and be the only person able to remove it.
+    const env = envWithMail();
+    const member = await joinByEmail(env, 'ivy@example.com');
+    const added = await call(env, 'POST', '/api/wishlist', {
+      token: member, body: Object.assign({ url: AMZN, title: 'Something unwelcome', image: PNG }, HERE)
+    });
+    const id = added.body.id;
+
+    const stranger = await joinByEmail(env, 'nosy@example.com');
+    eq('a passer-by still cannot take it down',
+      (await call(env, 'POST', '/api/wishlist/remove', { token: stranger, body: { id } })).status, 404);
+    eq('it is still up', (await call(env, 'GET', '/api/wishlist')).body.community.length, 1);
+
+    const owner = signIn(env, TREASURY);
+    const seen = await call(env, 'GET', '/api/wishlist', { token: owner });
+    eq('the owner is told they can moderate', seen.body.moderator, true);
+    eq('a signed-out reader is not', (await call(env, 'GET', '/api/wishlist')).body.moderator, false);
+
+    const pulled = await call(env, 'POST', '/api/wishlist/remove', { token: owner, body: { id } });
+    eq('the owner can take it down', pulled.status, 200);
+    eq('and it is recorded as a moderator doing it', pulled.body.asOwner, true);
+    eq('it is off the list', (await call(env, 'GET', '/api/wishlist')).body.community.length, 0);
+    eq('and its picture stops being served',
+      (await call(env, 'GET', '/api/wishlist/photo/' + id)).status, 404);
+  }
+
+  section('an owner moderates their own page and nobody else\'s');
+  {
+    const env = envWithMail();
+    const nova = wallet(71);
+    makeSite(env, 'nova', nova);
+
+    // One item on the main site, one on the storefront.
+    const a = await joinByEmail(env, 'jo@example.com');
+    const main = await call(env, 'POST', '/api/wishlist', { token: a, body: Object.assign({ url: AMZN }, HERE) });
+    const b = await joinByEmail(env, 'kit@example.com');
+    const onNova = await call(env, 'POST', '/api/wishlist', {
+      token: b, body: Object.assign({ url: AMZN2, site: 'nova' }, HERE)
+    });
+
+    const novaOwner = signIn(env, nova);
+    const reach = await call(env, 'POST', '/api/wishlist/remove', {
+      token: novaOwner, body: { id: main.body.id }
+    });
+    eq("a creator cannot reach onto the main site's list", reach.status, 404);
+
+    // The one that matters, and the one the first version of this test missed:
+    // above, the creator is simply not an owner of the main site, so it fails
+    // the ownership check and never reaches the site clause at all. Here they
+    // ARE an owner -- of nova -- and aim at an item on another list. Only the
+    // site clause can stop this.
+    const crossed = await call(env, 'POST', '/api/wishlist/remove', {
+      token: novaOwner, body: { id: main.body.id, site: 'nova' }
+    });
+    eq('nor can they moderate another page while owning their own', crossed.status, 404);
+    eq('the main item is still up', (await call(env, 'GET', '/api/wishlist')).body.community.length, 1);
+
+    const mainOwner = signIn(env, TREASURY);
+    const down = await call(env, 'POST', '/api/wishlist/remove', {
+      token: mainOwner, body: { id: onNova.body.id, site: 'nova' }
+    });
+    eq("nor is the main site's owner a moderator of every storefront", down.status, 404);
+    eq('the storefront item is still up',
+      (await call(env, 'GET', '/api/wishlist?site=nova')).body.community.length, 1);
+
+    const own = await call(env, 'POST', '/api/wishlist/remove', {
+      token: novaOwner, body: { id: onNova.body.id, site: 'nova' }
+    });
+    eq('the creator can take down what is on their own page', own.status, 200);
   }
 
 } catch (e) {

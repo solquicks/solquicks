@@ -5,6 +5,7 @@ import { PublicKey, TransactionInstruction } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { errorText, sendInstructions, usdcTransferIx } from '@/lib/send';
 import { siteParam, withSite } from '@/lib/site';
+import { POINTS_API } from '@/lib/config';
 import {
   clearProfileSession, loadProfileSession, profileApi, saveProfileSession, type Profile,
 } from '@/lib/profile';
@@ -32,7 +33,10 @@ interface Item {
   // because the reason only lands once you know the object.
   summary: string | null;
   note: string | null;
-  image: string | null;
+  // An address on the worker, not the bytes. The list used to carry every
+  // picture inline, which made a long list a multi-megabyte response and read
+  // all of it out of D1 on every load.
+  photo: string | null;
   // The member's own rough figure, shown as "~$99". Never a promise: the real
   // total comes from the shop at checkout.
   price: number | null;
@@ -47,6 +51,9 @@ interface Lists {
   community: Item[];
   owner: Item[];
   buying: boolean;
+  // True when the person reading this owns the page. Draws a Take down button
+  // on other people's rows; the worker checks again before removing anything.
+  moderator?: boolean;
 }
 
 interface Claim {
@@ -171,6 +178,8 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
   const [postal, setPostal] = useState('');
   // Which of my own rows is open for editing, and the fields while it is.
   const [editing, setEditing] = useState<string | null>(null);
+  const [hadPhoto, setHadPhoto] = useState(false);
+  const [dropPhoto, setDropPhoto] = useState(false);
   const [draft, setDraft] = useState({ title: '', summary: '', note: '', price: '', image: '' });
 
   const loadLists = useCallback(async () => {
@@ -344,16 +353,28 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
       summary: it.summary || '',
       note: it.note || '',
       price: it.price === null ? '' : String(it.price),
-      image: it.image || '',
+      // Empty does not mean "no picture" here, it means "not touched". The
+      // picture is no longer in the list to copy, and the worker leaves out
+      // what an edit does not mention -- so saying nothing keeps it.
+      image: '',
     });
+    setHadPhoto(!!it.photo);
+    setDropPhoto(false);
   }
 
   async function saveEdit(id: string) {
     setBusy(true);
     setMsg('');
+    // image is sent only when there is something to say about it: a new one,
+    // or an empty string to take the old one off. Left out otherwise, which
+    // is what tells the worker to leave it alone.
+    const { image, ...rest } = draft;
+    const body: Record<string, unknown> = { id, ...rest };
+    if (image) body.image = image;
+    else if (dropPhoto) body.image = '';
     const r = await profileApi<{ saved?: boolean; error?: string }>('/api/wishlist/edit', {
       method: 'POST',
-      body: withSite({ id, ...draft }),
+      body: withSite(body),
     });
     setBusy(false);
     if (r && r.saved) {
@@ -662,9 +683,9 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
         {shown.map((it) => (
           <li key={it.id} className="wl-item">
             <div className="wl-shot">
-              {it.image ? (
+              {it.photo ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={it.image} alt="" />
+                <img src={POINTS_API + it.photo} alt="" loading="lazy" />
               ) : (
                 <span className="wl-noshot">{(it.title || shopOf(it.url))[0].toUpperCase()}</span>
               )}
@@ -706,7 +727,18 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
                         Take down
                       </button>
                     </>
-                  ) : lists && lists.buying ? (
+                  ) : (
+                    <>
+                      {lists && lists.moderator && (
+                        // The page's owner, on somebody else's item. Their
+                        // shopfront, their call -- and until this existed a
+                        // member could leave a picture on it that only they
+                        // could take back off.
+                        <button type="button" className="wl-plain" onClick={() => removeItem(it.id)}>
+                          Take down
+                        </button>
+                      )}
+                      {lists && lists.buying ? (
                     <button
                       type="button"
                       className="wl-buy"
@@ -716,10 +748,12 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
                     >
                       Buy this for {it.by}
                     </button>
-                  ) : (
-                    <span className="wl-soon" title="Waiting on the SP3ND connection">
-                      Buying opens soon
-                    </span>
+                      ) : (
+                        <span className="wl-soon" title="Waiting on the SP3ND connection">
+                          Buying opens soon
+                        </span>
+                      )}
+                    </>
                   )}
                 </span>
               </div>
@@ -753,7 +787,7 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
                       onChange={(e) => setDraft({ ...draft, price: e.target.value })}
                     />
                     <label className="wl-file">
-                      {draft.image ? 'Change picture' : 'Add a picture'}
+                      {draft.image || (hadPhoto && !dropPhoto) ? 'Change picture' : 'Add a picture'}
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
@@ -764,15 +798,16 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
                         }
                       />
                     </label>
-                    {draft.image && (
+                    {(draft.image || (hadPhoto && !dropPhoto)) && (
                       <button
                         type="button"
                         className="wl-plain"
-                        onClick={() => setDraft({ ...draft, image: '' })}
+                        onClick={() => { setDraft({ ...draft, image: '' }); setDropPhoto(true); }}
                       >
                         Remove picture
                       </button>
                     )}
+                    {dropPhoto && !draft.image && <span className="wl-meta">Picture will be removed</span>}
                   </div>
                   <div className="wl-row">
                     <button type="button" disabled={busy} onClick={() => saveEdit(it.id)}>

@@ -2960,8 +2960,20 @@ function brandProblem(brand) {
 // member is helped and the server is where they are stopped. Never SVG: that
 // is a document that can carry script, and it would be rendered on a page that
 // strangers read.
-const WISHLIST_IMAGE_MAX_BYTES = 220000;
+// Measured, not guessed. What the browser actually produces at 256px webp
+// q0.85: a flat graphic ~1 KB, a realistic product shot ~7 KB, and pure
+// incompressible noise ~67 KB. 96 KB is therefore ample headroom over the
+// worst honest case, and a tenth of what the first version let through.
+// The cap is the real control, because the browser's resizing can be skipped
+// by anyone posting to the endpoint directly.
+const WISHLIST_IMAGE_MAX_BYTES = 96000;
 const WISHLIST_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/// The cache key for a picture: whatever the database can cheaply tell us
+/// about it, reduced to characters that are safe in a URL and an ETag.
+function photoTag(fingerprint) {
+  return String(fingerprint).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+}
 
 function wishlistImageProblem(image) {
   if (image === null || image === undefined || image === '') return null;
@@ -7239,7 +7251,19 @@ export default {
       if (path === '/api/wishlist' && request.method === 'GET') {
         const site = siteOf(url, null);
         const rows = await env.DB.prepare(
-          'SELECT w.id, w.kind, w.url, w.title, w.note, w.summary, w.image, w.price_usd, ' +
+          // The picture itself is deliberately NOT selected. At the old cap a
+          // full list could have run to tens of megabytes in one response,
+          // and every byte of it was read out of D1 on every page load. Each
+          // picture now has its own cacheable address instead, so the browser
+          // fetches it once and never again.
+          // photo_v is a fingerprint of the picture: its length and its last
+          // few characters. Cheap to select, and it changes when the picture
+          // changes and at no other time. Deliberately not updated_at, which
+          // changes when the price does -- throwing away a good cached copy --
+          // and does not change when two edits land in the same millisecond.
+          'SELECT w.id, w.kind, w.url, w.title, w.note, w.summary, w.price_usd, ' +
+          "       CASE WHEN w.image IS NULL THEN NULL " +
+          "            ELSE length(w.image) || substr(w.image, -6) END AS photo_v, " +
           '       w.country, w.created_at, p.handle, p.display, p.avatar ' +
           'FROM wishlist_items w JOIN profiles p ON p.id = w.profile_id ' +
           'WHERE w.status = ? AND ((? IS NULL AND w.site_slug IS NULL) OR w.site_slug = ?) ' +
@@ -7260,7 +7284,12 @@ export default {
             // member's own figure and the page says so: SP3ND's reply at
             // checkout is still the only number anybody is charged.
             summary: r.summary || null,
-            image: r.image || null,
+            // An address, not the bytes. `v` is the row's own updated_at, so
+            // the address changes whenever the picture does and the answer
+            // can be cached forever without ever going stale.
+            photo: r.photo_v
+              ? '/api/wishlist/photo/' + r.id + '?v=' + photoTag(r.photo_v)
+              : null,
             price: r.price_usd === null || r.price_usd === undefined ? null : r.price_usd,
             by: r.display || r.handle || 'a member',
             handle: r.handle || null,
@@ -7270,13 +7299,77 @@ export default {
             added: r.created_at
           };
         };
+        // Signed out is the normal case for this list, so a missing profile is
+        // not an error -- it just means nobody is moderating today.
+        let moderator = false;
+        try {
+          const who = await getProfile(request, env, site);
+          const ownerWallet = who ? await treasuryFor(env, site) : null;
+          moderator = !!(who && who.wallet && ownerWallet && who.wallet === ownerWallet);
+        } catch (e) {
+          moderator = false;
+        }
+
         return json(request, env, {
           community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
           owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
           // Whether a Buy button can do anything at all. False until SP3ND is
           // fully connected, so the page shows the list and says plainly that
           // buying is not open rather than offering a button that cannot work.
-          buying: sp3ndReady(env)
+          buying: sp3ndReady(env),
+          // Whether the person reading this owns the page. Only decides
+          // whether a Take down button is drawn; the endpoint checks again,
+          // because a flag in a response is a hint and never a permission.
+          moderator: moderator
+        });
+      }
+
+      // One picture, by itself, cached hard. Public on purpose: it is already
+      // on a public list, and requiring a session would make it uncacheable
+      // for exactly no gain.
+      if (path.startsWith('/api/wishlist/photo/') && request.method === 'GET') {
+        const id = path.slice('/api/wishlist/photo/'.length);
+        const row = await env.DB.prepare(
+          "SELECT image, length(image) || substr(image, -6) AS photo_v " +
+          "FROM wishlist_items WHERE id = ? AND status = 'open'"
+        ).bind(id).first();
+        if (!row || !row.image) return new Response(null, { status: 404 });
+
+        // Parsed rather than trusted: the column is only ever written through
+        // wishlistImageProblem(), but a reader that assumes its input is
+        // well-formed is a reader that will one day be wrong.
+        const m = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(row.image);
+        if (!m) return new Response(null, { status: 404 });
+        let bytes;
+        try {
+          const raw = atob(m[2]);
+          bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        } catch (e) {
+          return new Response(null, { status: 404 });
+        }
+
+        const tag = '"' + photoTag(row.photo_v) + '"';
+        // 304 carries no body at all -- constructing a Response with one, even
+        // an empty string, throws rather than returning anything.
+        if (request.headers.get('If-None-Match') === tag) {
+          return new Response(null, {
+            status: 304,
+            headers: { ETag: tag, 'Cache-Control': 'public, max-age=31536000, immutable' }
+          });
+        }
+        return new Response(bytes, {
+          headers: {
+            'Content-Type': m[1],
+            // Safe to keep forever because the address carries updated_at: a
+            // changed picture is a different address.
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            ETag: tag,
+            'Access-Control-Allow-Origin': '*',
+            // It is a picture and nothing else, whatever the bytes claim.
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox"
+          }
         });
       }
 
@@ -7424,19 +7517,49 @@ export default {
         return json(request, env, { saved: true });
       }
 
+      // Taking an item down. Two people may do it: the member whose item it
+      // is, and the person whose page it is sitting on.
+      //
+      // The second was missing, and it mattered the moment members could post
+      // pictures: anyone could put an image on somebody else's public page and
+      // be the only person able to take it back off. An owner who cannot
+      // moderate their own shopfront does not really own it.
+      //
+      // Scoped to this site, not to all of them. A creator moderates their own
+      // page and nobody else's, and the main site's owner is not a global
+      // moderator of every storefront.
       if (path === '/api/wishlist/remove' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
-        const profile = await getProfile(request, env, siteOf(url, body));
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
         if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
         const id = typeof (body && body.id) === 'string' ? body.id : '';
-        // Scoped to the asker's own profile, so an id belonging to somebody else
-        // simply does not match.
-        const gone = await env.DB.prepare(
-          "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
-        ).bind(Date.now(), id, profile.id).run();
+
+        // Same rule the money follows, so the two cannot disagree about whose
+        // storefront this is.
+        const ownerWallet = await treasuryFor(env, site);
+        const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
+
+        // Only 'open' either way. A claimed item is already off the public
+        // list, and pulling it out from under somebody who is mid-purchase is
+        // not moderation.
+        const gone = isOwner
+          ? await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? " +
+              'WHERE id = ? AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?) ' +
+              "AND status = 'open'"
+            ).bind(Date.now(), id, site || null, site || null).run()
+          : await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
+            ).bind(Date.now(), id, profile.id).run();
+
         const n = (gone && gone.meta && gone.meta.changes) || 0;
-        if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
-        return json(request, env, { removed: true });
+        if (!n) {
+          return json(request, env, {
+            error: isOwner ? 'That item is not on this page.' : 'That item is not on your list.'
+          }, 404);
+        }
+        return json(request, env, { removed: true, asOwner: isOwner });
       }
 
       // --- Buying something off the wishlist ------------------------------

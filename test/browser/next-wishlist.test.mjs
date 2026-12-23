@@ -30,12 +30,12 @@ const MINE = {
   title: 'Noise-cancelling headphones',
   summary: 'Over-ear, wired, for long train journeys',
   note: 'I work from trains three days a week and cannot hear myself think.',
-  image: PNG, price: 328, country: 'US',
+  photo: '/api/wishlist/photo/w_1?v=abc123', price: 328, country: 'US',
   by: 'Fox Fan', handle: 'foxfan', avatar: FACE, added: Date.now(),
 };
 const THEIRS = {
   id: 'w_2', url: 'https://www.ebay.com/itm/123456789012',
-  title: null, summary: null, note: null, image: null, price: null,
+  title: null, summary: null, note: null, photo: null, price: null,
   country: 'GB', by: 'Ria', handle: 'ria', avatar: null, added: Date.now(),
 };
 
@@ -68,7 +68,18 @@ try {
 
     const shot = mine.locator('.wl-shot img');
     eq('the item has a picture', await shot.count(), 1);
-    eq('and it is the one the member supplied', await shot.getAttribute('src'), PNG);
+
+    // The address, not the bytes. The list used to carry every picture
+    // inline, which made a long list a multi-megabyte response.
+    // Asserted by its tail rather than its whole address: the API base is
+    // substituted at build time, and pinning it here would make this test
+    // fail on a build that is perfectly correct.
+    const src = await shot.getAttribute('src');
+    ok('it is fetched from its own address on the worker',
+      src.endsWith('/api/wishlist/photo/w_1?v=abc123') && /^https?:\/\//.test(src), src);
+    ok('and is not inlined into the page', !/base64/.test(src), src.slice(0, 40));
+    eq('pictures below the fold are not fetched until needed',
+      await shot.getAttribute('loading'), 'lazy');
 
     // Contained, not cropped: cropping the middle out of a product shot is
     // how you lose the product.
@@ -158,7 +169,13 @@ try {
     eq('saving sends one edit', b.posted.length, 1);
     eq('for the right item', b.posted[0].id, 'w_1');
     eq('with the new price', b.posted[0].price, '299');
-    eq('and the picture it already had', b.posted[0].image, PNG);
+
+    // The picture is no longer in the list to copy, so an edit that does not
+    // touch it must say nothing about it at all -- the worker leaves out what
+    // an edit does not mention. Sending an empty string here would have
+    // deleted a picture the member never asked to remove.
+    eq('and says nothing about the picture it did not touch',
+      'image' in b.posted[0], false);
 
     await b.close();
   }
@@ -193,6 +210,50 @@ try {
 
     await b.close();
   }
+  // --- the page's owner can take anything off it -------------------------
+  {
+    const removed = [];
+    const b = await open(env, env.NEW, '/#wishlist', {
+      signedIn: true,
+      worker: (p, _u, body, method) => {
+        if (p === '/api/profile') return ME;
+        if (p === '/api/wishlist' && method === 'GET') return { ...LIST, moderator: true };
+        if (p === '/api/wishlist/remove') { removed.push(body); return { removed: true }; }
+        return undefined;
+      },
+    });
+    await b.page.waitForTimeout(1200);
+
+    const theirs = b.page.locator('.wl-item').nth(1);
+    ok('the owner gets a Take down on somebody else\'s row',
+      (await theirs.innerText()).includes('Take down'));
+    eq('and can still buy it', await theirs.locator('.wl-buy').count(), 1);
+    eq('but not edit it', (await theirs.innerText()).includes('Edit'), false);
+
+    await theirs.getByRole('button', { name: 'Take down' }).click();
+    await b.page.waitForTimeout(400);
+    eq('taking it down asks for the right item', removed.length && removed[0].id, 'w_2');
+
+    await b.close();
+  }
+
+  // Without the flag, nobody else's row offers it.
+  {
+    const b = await open(env, env.NEW, '/#wishlist', {
+      signedIn: true,
+      worker: (p, _u, _b, method) => {
+        if (p === '/api/profile') return ME;
+        if (p === '/api/wishlist' && method === 'GET') return { ...LIST, moderator: false };
+        return undefined;
+      },
+    });
+    await b.page.waitForTimeout(1200);
+    const theirs = b.page.locator('.wl-item').nth(1);
+    eq('an ordinary member gets no Take down on another row',
+      (await theirs.innerText()).includes('Take down'), false);
+    await b.close();
+  }
+
 } catch (e) {
   ok('the suite ran to the end', false, (e && e.stack) || String(e));
 } finally {
