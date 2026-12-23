@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-  earningsFor, money, monthName, monthStep,
+  earningsFor, money, monthName, monthStep, whenLine,
   type Earnings, type Site,
 } from '@/lib/dashboard';
 
@@ -16,12 +16,15 @@ import {
 
 const COLOURS: Record<string, string> = {
   bookings: 'var(--orange)',
+  bundles: 'var(--crimson)',
   ads: 'var(--pink)',
+  gifts: 'var(--green)',
 };
 
 const NOT_COUNTED: Record<string, string> = {
-  merch: 'Merch',
-  swaps: 'Swap share',
+  merch: 'merch',
+  swaps: 'your swap share',
+  cleanup: 'your cleanup fees',
 };
 
 export default function DashboardEarnings({ token, site }: { token: string; site: Site }) {
@@ -40,6 +43,9 @@ export default function DashboardEarnings({ token, site }: { token: string; site
 
   const now = data.month;
   const earned = data.lines.filter((l) => l.usd > 0);
+  // Only the streams that made something get a tile. Four zeroes is a wall of
+  // nothing that buries the one line that did earn.
+  const tiles = data.total > 0 ? earned : data.lines.slice(0, 2);
   // A bar of nothing is a shape that says something untrue, so it only
   // appears once there is something to divide up.
   const bar = data.total > 0 ? earned : [];
@@ -60,6 +66,15 @@ export default function DashboardEarnings({ token, site }: { token: string; site
             (data.payments === 1 ? ' payment' : ' payments')
           : 'Nothing arrived this month'}
       </div>
+
+      {/* A site that changed hands did not hand over its takings. Saying so
+          is the difference between a short month and a wrong one. */}
+      {data.ownedSince && (
+        <p className="cd-quiet">
+          You took this site over on {whenLine(data.ownedSince)}. Anything paid before that went
+          to the previous owner and is not counted here.
+        </p>
+      )}
 
       {bar.length > 0 && (
         <>
@@ -83,7 +98,7 @@ export default function DashboardEarnings({ token, site }: { token: string; site
       )}
 
       <div className="cd-split">
-        {data.lines.map((l) => (
+        {tiles.map((l) => (
           <div className="cd-pill" key={l.id}>
             <div className="cd-n">{money(l.usd)}</div>
             <div className="cd-l">{l.name} · {l.count} {l.unit}</div>
@@ -99,14 +114,15 @@ export default function DashboardEarnings({ token, site }: { token: string; site
         <b>{data.ourCut > 0 ? '−' + money(data.ourCut) : 'None taken yet'}</b>
       </div>
 
+      {/* Grouped by why, not strung together: merch is money paid somewhere
+          else, while the swap and cleanup shares are already in the wallet.
+          One sentence covering both would be wrong about one of them. */}
       <p className="cd-quiet cd-not-counted">
-        Not in this total:{' '}
-        {data.notCounted.map((n, i) => (
-          <span key={n.id}>
-            {i > 0 && '; '}
-            <b>{NOT_COUNTED[n.id] ?? n.id}</b> — {n.why}
-          </span>
-        ))}.
+        Not included: {listOut(absent(data, 'sold on other sites'))}
+        {absent(data, 'sold on other sites').length > 0 &&
+          absent(data, 'already in your wallet').length > 0 ? ', and ' : ''}
+        {listOut(absent(data, 'already in your wallet'))}
+        {absent(data, 'already in your wallet').length > 0 ? ', already in your wallet' : ''}.
       </p>
 
       <div className="cd-months">
@@ -125,4 +141,15 @@ export default function DashboardEarnings({ token, site }: { token: string; site
 /** This month where the reader is — the furthest forward there is to look. */
 function nowUtc(): string {
   return new Date().toISOString().slice(0, 7);
+}
+
+/** The uncounted streams that share one reason. */
+function absent(data: Earnings, why: string): string[] {
+  return data.notCounted.filter((n) => n.why === why).map((n) => NOT_COUNTED[n.id] ?? n.id);
+}
+
+/** "a, b and c" */
+function listOut(xs: string[]): string {
+  if (xs.length < 2) return xs[0] ?? '';
+  return xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
 }

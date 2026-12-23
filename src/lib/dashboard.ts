@@ -204,6 +204,7 @@ export interface Earnings {
   total: number;
   payments: number;
   lines: EarningsLine[];
+  ownedSince: number | null;
   ourCut: number;
   notCounted: { id: string; why: string }[];
 }

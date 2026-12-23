@@ -2457,9 +2457,50 @@ section('Earnings count money that arrived, and nothing else');
   paid({ ref: 'e7', usd: 999, at: Date.UTC(2026, 9, 15, 17, 0, 0) });
   paid({ ref: 'e8', usd: 999, at: Date.UTC(2026, 11, 15, 17, 0, 0) });
 
+  // A bundle: the money is on its own row, and the sessions redeemed out of
+  // it are written at zero. Leaving bundles out loses the largest sale a
+  // creator makes; counting the redemptions as well would bill it twice.
+  env._db.prepare(
+    'INSERT INTO bundles (ref, bundle_id, type_id, qty, base_usd, discount_pct, total_usd, ' +
+    "status, created_at, paid_at, site_slug) VALUES ('bu1', 'five', 'intro', 5, 750, 20, 600, " +
+    "'paid', ?, ?, 'ripple')"
+  ).run(nov - HOUR, nov);
+  // Two sessions already taken out of it, priced at zero as the real path does.
+  for (const r of ['red1', 'red2']) {
+    env._db.prepare(
+      'INSERT INTO bookings (ref, type_id, mode, minutes, base_usd, rush_pct, discount_pct, ' +
+      "total_usd, status, created_at, site_slug, bundle_ref) " +
+      "VALUES (?, 'intro', 'slot', 30, 0, 0, 0, 0, 'confirmed', ?, 'ripple', 'bu1')"
+    ).run(r, nov);
+  }
+
+  // A wishlist gift: the goods are SP3ND's money, the fee is the creator's.
+  env._db.prepare(
+    'INSERT INTO wishlist_claims (id, item_id, site_slug, buyer_profile, status, total_cents, ' +
+    "fee_cents, created_at, updated_at) VALUES ('wc1', 'i1', 'ripple', 'p1', 'paid', 12000, 600, ?, ?)"
+  ).run(nov - HOUR, nov);
+  // One that nobody has paid for.
+  env._db.prepare(
+    'INSERT INTO wishlist_claims (id, item_id, site_slug, buyer_profile, status, total_cents, ' +
+    "fee_cents, created_at, updated_at) VALUES ('wc2', 'i2', 'ripple', 'p1', 'quoted', 9900, 495, ?, ?)"
+  ).run(nov - HOUR, nov);
+  // One paid on somebody else's storefront.
+  env._db.prepare(
+    'INSERT INTO wishlist_claims (id, item_id, site_slug, buyer_profile, status, total_cents, ' +
+    "fee_cents, created_at, updated_at) VALUES ('wc3', 'i3', 'elsewhere', 'p1', 'paid', 50000, 2500, ?, ?)"
+  ).run(nov - HOUR, nov);
+
   const got = await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-11', { token });
-  eq('the month totals what actually arrived', got.body.total, 800);
-  eq('and counts the payments behind it', got.body.payments, 3);
+  eq('the month totals what actually arrived', got.body.total, 1406);
+  eq('and counts the payments behind it', got.body.payments, 5);
+  const by0 = {};
+  for (const l of got.body.lines) by0[l.id] = l;
+  eq('the bundle is counted once, at what was paid for it', by0.bundles.usd, 600);
+  eq('and the sessions redeemed out of it are not a second sale', by0.bundles.count, 1);
+  ok('nor do they inflate the bookings count',
+    by0.bookings.count === 2, String(by0.bookings.count));
+  eq('only the creator\'s cut of a gift is theirs', by0.gifts.usd, 6);
+  eq('and an unpaid gift is not income', by0.gifts.count, 1);
   const by = {};
   for (const l of got.body.lines) by[l.id] = l;
   eq('bookings are their own line', by.bookings.usd, 400);
@@ -2468,7 +2509,8 @@ section('Earnings count money that arrived, and nothing else');
   eq('read in the creator\'s own timezone', got.body.tz, 'America/New_York');
 
   // What it refuses to count, each as its own assertion.
-  ok('an unpaid hold is not income', got.body.total < 999, String(got.body.total));
+  eq('held, expired, refunded and other-month money are all absent',
+    by.bookings.usd, 400);
   eq('a month with nothing in it says nothing, not a guess',
     (await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-09', { token })).body.total, 0);
   eq('September counts no payments either',
@@ -2483,9 +2525,9 @@ section('Earnings count money that arrived, and nothing else');
 
   // And the two we cannot count say so by name.
   const missing = got.body.notCounted.map((n) => n.id).sort().join(',');
-  eq('merch and swaps are named as uncounted', missing, 'merch,swaps');
+  eq('the three we cannot count are named', missing, 'cleanup,merch,swaps');
   ok('each says why, since a blank looks the same as nothing earned',
-    got.body.notCounted.every((n) => typeof n.why === 'string' && n.why.length > 20),
+    got.body.notCounted.every((n) => typeof n.why === 'string' && n.why.length > 8),
     JSON.stringify(got.body.notCounted));
 
   // The books are the owner's alone.
@@ -2496,6 +2538,49 @@ section('Earnings count money that arrived, and nothing else');
     (await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-11', { token: null })).status, 401);
   eq('a month that is not a month is refused',
     (await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-13', { token })).status, 400);
+}
+
+section('a site that changed hands does not hand over its takings');
+{
+  // The money paid before a handover went to the previous owner's wallet.
+  // Showing it to the new one under "paid to your wallet" would be false, so
+  // the month starts at the handover and the page is told it was cut short.
+  const env = freshEnv();
+  await create(env, {});
+  const token = signIn(env, CREATOR);
+  await call(env, 'POST', '/api/site/hours', {
+    token, body: { site: 'ripple', tz: 'America/New_York', open: 9, close: 18, days: [1, 2, 3, 4, 5] },
+  });
+
+  const early = Date.UTC(2026, 10, 5, 17, 0, 0);
+  const handover = Date.UTC(2026, 10, 10, 17, 0, 0);
+  const later = Date.UTC(2026, 10, 20, 17, 0, 0);
+  const paid = (ref, at, usd) => env._db.prepare(
+    'INSERT INTO bookings (ref, type_id, mode, minutes, base_usd, rush_pct, discount_pct, ' +
+    "total_usd, status, created_at, paid_at, site_slug) " +
+    "VALUES (?, 'intro', 'slot', 30, ?, 0, 0, ?, 'paid', ?, ?, 'ripple')"
+  ).run(ref, usd, usd, at - HOUR, at);
+  paid('before', early, 500);
+  paid('after', later, 120);
+
+  const whole = await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-11', { token });
+  eq('with no handover the whole month is theirs', whole.body.total, 620);
+  eq('and nothing says otherwise', whole.body.ownedSince, null);
+
+  env._db.prepare('UPDATE sites SET owner_changed_at = ? WHERE slug = ?').run(handover, 'ripple');
+  const mine = await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-11', { token });
+  eq('after a handover only what came in since is counted', mine.body.total, 120);
+  eq('and only those payments', mine.body.payments, 1);
+  eq('with the date the page needs to explain it', mine.body.ownedSince, handover);
+
+  // A month entirely before the handover is nothing of theirs, and says so.
+  const old = await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-10', { token });
+  eq('a month before they owned it shows nothing', old.body.total, 0);
+  eq('and is marked as cut short rather than looking empty', old.body.ownedSince, handover);
+
+  // A month wholly after is their whole month, with no caveat to make.
+  const after = await call(env, 'GET', '/api/site/earnings?site=ripple&month=2026-12', { token });
+  eq('a month they owned throughout needs no caveat', after.body.ownedSince, null);
 }
 
 section('a month that loses an hour to the clocks still has every payment in it');
