@@ -188,9 +188,11 @@ function Back({ onClick, label = '← All services' }: { onClick: () => void; la
   );
 }
 
-function groupByDay(slots: { starts: number; rush?: boolean }[]) {
-  const days: { when: number; items: { starts: number; rush?: boolean }[] }[] = [];
-  const seen: Record<string, { starts: number; rush?: boolean }[]> = {};
+type Slot = { starts: number; rush?: boolean; confirm?: boolean };
+
+function groupByDay(slots: Slot[]) {
+  const days: { when: number; items: Slot[] }[] = [];
+  const seen: Record<string, Slot[]> = {};
   for (const s of slots) {
     const key = new Date(s.starts).toDateString();
     if (!seen[key]) {
@@ -1264,10 +1266,18 @@ export default function Book({
                     >
                       {new Date(sl.starts).toLocaleTimeString(undefined, TIME)}
                       {sl.rush ? <em>rush +50%</em> : null}
+                      {sl.confirm ? <em className="bk-tbc">to be confirmed</em> : null}
                     </button>
                   ))}
                   <p className="bk-hint" style={{ marginTop: 10 }}>
                     Times shown in your own timezone.
+                    {s.slots.some((sl: Any) => sl.confirm) ? (
+                      <>
+                        {' '}
+                        A time marked <em>to be confirmed</em> can still be booked and paid for — solquicks will
+                        confirm it with you.
+                      </>
+                    ) : null}
                   </p>
                   <div className="bk-back-foot">
                     <Back onClick={back} />

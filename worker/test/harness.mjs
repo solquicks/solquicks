@@ -77,6 +77,8 @@ export const chain = {
   me: null,        // a test's Magic Eden stand-in: (url) => body
   store: null,     // a test's store.fun stand-in: (url) => body
   gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
+  calendly: null,  // a test's Calendly stand-in: (url, init) => body, or a Response
+  calendlyCalls: [],
   web: null,       // any other host a test answers: (url, init) => body, a Response, or undefined to fall through
   gtCalls: [], gtKeys: [],
   rpcCalls: [], jupCalls: [], meCalls: [],
@@ -183,6 +185,18 @@ globalThis.fetch = async (url, init) => {
     chain.gtCalls.push(u);
     chain.gtKeys.push(((init && init.headers) || {})['x-cg-demo-api-key'] || null);
     const out = chain.gt ? chain.gt(new URL(u)) : null;
+    if (out instanceof Response) return out;
+    if (out === null || out === undefined) return new Response('', { status: 503 });
+    return new Response(JSON.stringify(out), { status: 200 });
+  }
+  // Calendly. The bearer token is recorded as well as the path, because a
+  // token that never reaches Calendly is the failure most easily missed: the
+  // picker simply goes quiet and every time looks free.
+  if (u.startsWith('https://api.calendly.com/')) {
+    const headers = (init && init.headers) || {};
+    const auth = headers.Authorization || headers.authorization || null;
+    chain.calendlyCalls.push({ url: u, token: auth ? String(auth).replace(/^Bearer /, '') : null });
+    const out = chain.calendly ? await chain.calendly(new URL(u), init) : null;
     if (out instanceof Response) return out;
     if (out === null || out === undefined) return new Response('', { status: 503 });
     return new Response(JSON.stringify(out), { status: 200 });

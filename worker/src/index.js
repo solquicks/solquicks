@@ -1267,7 +1267,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'stake-1000-and-season-one-2026-12-22';
+const BUILD = 'calendly-open-times-as-a-hint-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4172,6 +4172,147 @@ async function openSlots(env, type) {
   }
   slots.sort(function (a, b) { return a.starts - b.starts; });
   return slots;
+}
+
+// -- Calendly: a hint about the calendar, and never a gate -------------------
+//
+// The user's rule decides the shape of all of this: a calendar clash must
+// never stop someone booking or paying. "worst case is i reimburse them but
+// 90% of the time i will move things around for the paid service." So nothing
+// here can refuse a booking, and none of it is called from the hold or the
+// confirm path. A missing token, an expired one, a changed plan or an outage
+// at Calendly must not be able to stop a sale; the most it can cost is a slot
+// shown without a note on it.
+//
+// Nothing about the account is written down here either -- not its name, not
+// its slug, not its URI. The event type is looked up every time, because on
+// the live account the name and the slug disagree: the slug is left over from
+// when the session was a different length, so code recognising the event by
+// either string would be code built on something untrue. The two together are
+// the scheduling link, which is private while this repository is public, so
+// neither appears here, in the tests, or in the list.
+const CALENDLY_API = 'https://api.calendly.com';
+const CALENDLY_TYPE_TTL_MS = 60 * 60000;
+const CALENDLY_TIMES_TTL_MS = 5 * 60000;
+// Calendly refuses a range longer than this, counted from the range's start.
+const CALENDLY_MAX_RANGE_DAYS = 31;
+
+/// One GET against Calendly. Returns null for every kind of failure, because
+/// every caller treats "we could not ask" the same way: as no hint at all.
+async function calendlyGet(env, path, params) {
+  if (!env.CALENDLY_TOKEN) return null;
+  const u = new URL(CALENDLY_API + path);
+  const keys = Object.keys(params || {});
+  for (const k of keys) u.searchParams.set(k, String(params[k]));
+  let res;
+  try {
+    res = await fetch(u.toString(), {
+      headers: { Authorization: 'Bearer ' + env.CALENDLY_TOKEN, Accept: 'application/json' }
+    });
+  } catch (e) {
+    await logError(env, 'calendly.fetch', path + ': ' + ((e && e.message) || e));
+    return null;
+  }
+  if (!res.ok) {
+    // A token's scopes are chosen once, when it is created, and a token short
+    // of one fails as a flat 403 with nothing to say which. Logging the path
+    // is what makes that diagnosable at all.
+    await logError(env, 'calendly.' + res.status, path);
+    return null;
+  }
+  return await res.json().catch(function () { return null; });
+}
+
+/// The event type every timed service is booked through, looked up live.
+///
+/// Cached on `env`, which a Worker reuses for the life of an isolate -- so
+/// this is at most one lookup an hour per isolate, and a test gets a clean
+/// slate with each fresh environment.
+async function calendlyEventType(env) {
+  if (!env.CALENDLY_TOKEN) return null;
+  const now = Date.now();
+  const cached = env.__calType;
+  if (cached && now - cached.at < CALENDLY_TYPE_TTL_MS) return cached.value;
+
+  const me = await calendlyGet(env, '/users/me');
+  const host = me && me.resource && me.resource.uri;
+  if (!host) return null;
+
+  const list = await calendlyGet(env, '/event_types', { user: host, active: 'true', count: 100 });
+  const all = (list && list.collection) || [];
+  // A hidden event type is one deliberately kept off the public page, and an
+  // admin-managed one belongs to an organisation rather than to this account.
+  const usable = all.filter(function (t) {
+    return t && t.uri && t.secret !== true && !t.admin_managed && t.type === 'StandardEventType';
+  });
+  const named = env.CALENDLY_EVENT_SLUG
+    ? usable.find(function (t) { return t.slug === env.CALENDLY_EVENT_SLUG; })
+    : null;
+  const pick = named || usable.slice().sort(function (a, b) {
+    return (a.position || 0) - (b.position || 0);
+  })[0];
+  if (!pick) {
+    await logError(env, 'calendly.eventType', 'no usable active event type among ' + all.length);
+    return null;
+  }
+
+  // Deliberately not carried over: scheduling_url, which is the private link,
+  // along with anything else the page has no business seeing.
+  const value = {
+    uri: pick.uri,
+    name: pick.name || null,
+    slug: pick.slug || null,
+    minutes: Number(pick.duration) || null,
+    stepMinutes: Number(pick.start_time_increment) || null,
+    host: host,
+    timezone: (me.resource && me.resource.timezone) || null
+  };
+  env.__calType = { at: now, value: value };
+  return value;
+}
+
+/// The instants Calendly says are open, as a Set of epoch milliseconds.
+///
+/// null is not an empty set. null means the question could not be asked, and
+/// every caller has to keep the two apart: treating null as "nothing is free"
+/// would tell every visitor the calendar is full whenever it is merely
+/// unreachable.
+async function calendlyOpenTimes(env, fromMs, untilMs) {
+  const type = await calendlyEventType(env);
+  if (!type) return null;
+
+  // Calendly rejects a range beginning in the past outright, and one longer
+  // than 31 days from wherever it begins.
+  const from = Math.max(Number(fromMs) || 0, Date.now() + 60000);
+  const until = Math.min(Number(untilMs) || 0, from + CALENDLY_MAX_RANGE_DAYS * 86400000);
+  if (!(until > from)) return null;
+
+  const now = Date.now();
+  const cached = env.__calTimes;
+  if (cached && now - cached.at < CALENDLY_TIMES_TTL_MS &&
+      cached.from <= from && cached.until >= until) {
+    return cached.value;
+  }
+
+  const data = await calendlyGet(env, '/event_type_available_times', {
+    event_type: type.uri,
+    start_time: new Date(from).toISOString(),
+    end_time: new Date(until).toISOString()
+  });
+  if (!data || !Array.isArray(data.collection)) return null;
+
+  const open = new Set();
+  for (const slot of data.collection) {
+    // Only what Calendly itself calls available. `unavailability_reasons` is
+    // never read and never passed on: why the user is busy at a given hour is
+    // their business, and this answer is served to strangers.
+    if (!slot || slot.status !== 'available') continue;
+    const t = Date.parse(slot.start_time);
+    if (!isFinite(t)) continue;
+    open.add(t);
+  }
+  env.__calTimes = { at: now, from: from, until: until, value: open };
+  return open;
 }
 
 /// Rush and holder discount are both multipliers, so the order they are applied
@@ -8534,7 +8675,24 @@ export default {
       if (path === '/api/booking/slots' && request.method === 'GET') {
         const type = bookingType(url.searchParams.get('type'));
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
-        return json(request, env, { type: type.id, minutes: type.minutes, slots: await openSlots(env, type) });
+        const slots = await openSlots(env, type);
+        // The site's own hours still decide which slots exist at all; Calendly
+        // only says which of those the user is genuinely free for. A slot it
+        // does not list stays bookable and payable, and comes back marked as a
+        // time to be confirmed rather than withheld.
+        const open = slots.length
+          ? await calendlyOpenTimes(env, slots[0].starts, slots[slots.length - 1].starts + 60000)
+          : null;
+        return json(request, env, {
+          type: type.id,
+          minutes: type.minutes,
+          slots: open
+            ? slots.map(function (s) { return Object.assign({}, s, { confirm: !open.has(s.starts) }); })
+            : slots,
+          // Whether `confirm` means anything. Without this an unreachable
+          // calendar and a completely free one look identical to the page.
+          calendar: open ? 'live' : 'unchecked'
+        });
       }
 
       // Holds the slot and locks the quote. Nothing is charged here — this
