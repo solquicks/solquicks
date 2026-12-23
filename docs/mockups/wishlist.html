@@ -90,7 +90,7 @@
 <div class="it">
   <div class="shot">🖱️</div>
   <div class="body">
-    <div class="top"><span class="nm">Logitech MX Master 3S</span><span class="price">$99</span></div>
+    <div class="top"><span class="nm">Logitech MX Master 3S</span><span class="price">~$99</span></div>
     <p class="what">A quiet wireless mouse with a thumb wheel, built for long days of scrolling.</p>
     <p class="quote">“My current one double-clicks on its own and I've lost three hours of work to it this month.”</p>
     <div class="foot">
@@ -103,7 +103,7 @@
 <div class="it">
   <div class="shot">🎧</div>
   <div class="body">
-    <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">$328</span></div>
+    <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">~$328</span></div>
     <p class="what">Over-ear headphones that cancel noise well enough to work in a café.</p>
     <p class="quote">“I share a desk with a very loud fan and a louder flatmate.”</p>
     <div class="foot">
@@ -130,7 +130,7 @@
   <div class="g">
     <div class="shot">🖱️</div>
     <div class="in">
-      <div class="top"><span class="nm">MX Master 3S</span><span class="price">$99</span></div>
+      <div class="top"><span class="nm">MX Master 3S</span><span class="price">~$99</span></div>
       <p class="what">A quiet wireless mouse built for long days.</p>
       <p class="quote">“Mine double-clicks on its own.”</p>
       <div class="foot"><span class="who"><span class="pfp">🦊</span> @marcus</span><button class="buy">Buy</button></div>
@@ -139,7 +139,7 @@
   <div class="g">
     <div class="shot">🎧</div>
     <div class="in">
-      <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">$328</span></div>
+      <div class="top"><span class="nm">Sony WH-1000XM5</span><span class="price">~$328</span></div>
       <p class="what">Headphones that cancel out a loud room.</p>
       <p class="quote">“A loud fan and a louder flatmate.”</p>
       <div class="foot"><span class="who"><span class="pfp">🐸</span> @dee</span><button class="buy">Buy</button></div>
@@ -148,7 +148,7 @@
   <div class="g">
     <div class="shot">📚</div>
     <div class="in">
-      <div class="top"><span class="nm">Designing Data-Intensive Apps</span><span class="price">$42</span></div>
+      <div class="top"><span class="nm">Designing Data-Intensive Apps</span><span class="price">~$42</span></div>
       <p class="what">The database book everyone keeps recommending.</p>
       <p class="quote">“Borrowed it twice and had to give it back twice.”</p>
       <div class="foot"><span class="who"><span class="pfp">🐙</span> @ria</span><button class="buy">Buy</button></div>
@@ -185,10 +185,19 @@
     <span class="mini">paste a link and say why you want it</span></div>
 </div>
 
-<span class="banner">What this needs that we do not have</span>
-<p class="why"><b>The picture.</b> Nothing in <code>wishlist_items</code> holds one. Three ways to get it: ask SP3ND, whose API we already have a key for and which may return product data; read the Open Graph image from the product page when an item is added; or let the member paste one. The first is best if it works — worth checking before building anything.</p>
-<p class="why"><b>"What it is."</b> Also not stored. <code>note</code> exists and is already collected, so that can become the "why" with no migration. The "what" needs a new column, or can be left out — the picture and the name may carry it.</p>
-<p class="why"><b>The price.</b> Only known at claim time today. Showing it in the list means fetching it when the item is added, and it will drift.</p>
+<span class="banner">The three open questions, now answered</span>
+<p class="why">These were left open last time, and they are probably why this has been sitting here. Here is a recommendation for each, so the whole thing can be a single yes.</p>
+
+<p class="why"><b>The picture — the member supplies it.</b> Exactly the way a profile photo already works: shrunk to a square in the browser, sent as a small data URL, size-capped, and never SVG, because an SVG is a document that can carry script. No bucket, nothing new to host, and <b>we never fetch anything from a shop ourselves</b> — doing that would mean our server following a link a stranger chose, which is the kind of thing this project's own audit rules exist to prevent. It also stays optional: an item with no picture gets a plain tile with its first letter, so adding something is still a ten-second job.</p>
+<p class="why">The reason this is not "ask SP3ND" is honest rather than principled: <b>it cannot be tested from here.</b> The SP3ND credentials are write-only in Cloudflare, and no endpoint returns product data without starting a real claim against somebody's address. If it does turn out to return a product image, it fills this same column automatically later — so building it this way forecloses nothing.</p>
+
+<p class="why"><b>"What it is" — one new column.</b> <code>note</code> is already collected and already stored, and it becomes the <i>why</i> with no migration at all. The <i>what</i> is a new short field. Worth having: the quote is what makes somebody buy, but it only makes sense once you know what the thing is.</p>
+
+<p class="why"><b>The price — the member's own rough figure, clearly marked.</b> Shown as <b>~$99</b>, never as a price we are promising. The real total comes from SP3ND at checkout and nothing else is allowed to authorise a charge, which is already how the code works. A buyer does need some sense of scale, though — "Buy this for Marcus" with no number at all is a blank cheque — so a rough figure the member types is better than nothing and better than a fetched one that quietly drifts.</p>
+
+<span class="banner">The recommendation</span>
+<p class="why"><b>Option A, the row.</b> What makes somebody buy a thing for a stranger is the reason, not the product shot, and A gives the reason room while the grid squeezes it. The grid is the right shape for Merch, where the picture <i>is</i> the pitch. The Profile panel is the compact editing view, the same either way.</p>
+<p class="why">Say which you want and I will build it. If you would rather see the grid properly first, say so and I will take it further before anything is built.</p>
 
 </div>
 </body>
