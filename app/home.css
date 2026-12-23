@@ -118,6 +118,7 @@
   & .hm-merch > div { position: relative; z-index: 2; width: 46%; }
   & .hm-merch p { margin-top: 24px; max-width: 22em; }
   & .hm-merch .hm-price { font-size: 64px; margin-top: 34px; }
+  & .hm-merch .hm-stock { margin-top: 2px; font-size: 15px; font-weight: 700; opacity: 0.75; }
   & .hm-merch img { position: absolute; width: auto; }
   & .hm-merch .front { height: 760px; right: 26%; top: 44px; z-index: 1; }
   & .hm-merch .side { height: 560px; right: 4%; bottom: -40px; }

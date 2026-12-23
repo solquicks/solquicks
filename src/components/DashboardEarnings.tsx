@@ -33,13 +33,25 @@ export default function DashboardEarnings({ token, site }: { token: string; site
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
+    setError('');
     try { setData(await earningsFor(token, site.slug, month ?? undefined)); }
     catch (e) { setError((e as Error).message); }
   }, [token, site.slug, month]);
 
   useEffect(() => { void load(); }, [load]);
 
-  if (!data) return null;
+  // A creator whose first load failed used to get no card at all and no word
+  // of why. Say what went wrong, and offer the one thing that might fix it.
+  if (!data) {
+    if (!error) return null;
+    return (
+      <section className="cd-card">
+        <h3>Earnings</h3>
+        <p className="cd-err">We could not read your earnings: {error}</p>
+        <button className="cd-small" onClick={() => void load()} type="button">Try again</button>
+      </section>
+    );
+  }
 
   const now = data.month;
   const earned = data.lines.filter((l) => l.usd > 0);

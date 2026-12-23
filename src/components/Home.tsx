@@ -80,6 +80,9 @@ function Streams() {
 
 export default function Home({ onOpen, contact }: { onOpen: (tab: string) => void; contact: boolean }) {
   const [services, setServices] = useState(SERVICES);
+  const [plush, setPlush] = useState<{ usdc: number; stock: string | null }>(
+    { usdc: PLUSHIE_USDC, stock: null },
+  );
   const [flipped, setFlipped] = useState(false);
 
   // Sent here by a Contact link rather than the bare address: show the contact side.
@@ -100,6 +103,23 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         setServices(SERVICES.map((s) => ({ ...s, price: price.get(s.id) || s.price })));
       } catch { /* the prices above stand */ }
     })();
+
+    void (async () => {
+      try {
+        const d: { product?: { priceUsdc?: number; soldOut?: boolean; available?: number; quantity?: number } } =
+          await (await fetch(POINTS_API + '/api/store')).json();
+        const p = d && d.product;
+        if (!live || !p) return;
+        setPlush({
+          usdc: typeof p.priceUsdc === 'number' ? p.priceUsdc : PLUSHIE_USDC,
+          stock: p.soldOut ? 'Sold out'
+            : typeof p.available === 'number' && typeof p.quantity === 'number'
+              ? p.available + ' left of ' + p.quantity
+              : null,
+        });
+      } catch { /* the price above stands */ }
+    })();
+
     return () => { live = false; };
   }, []);
 
@@ -165,7 +185,8 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         <div>
           <h2>Take the fox home</h2>
           <p>Handmade quicks plushie. Extremely foxy. Extremely popular.</p>
-          <p className="wide hm-price">{PLUSHIE_USDC} USDC</p>
+          <p className="wide hm-price">{plush.usdc} USDC</p>
+          {plush.stock && <p className="hm-stock">{plush.stock}</p>}
           <button type="button" className="hm-act" onClick={() => onOpen('store')}>Shop merch</button>
         </div>
         <img className="side" src="/img/home/plush-side.webp" alt="" width={381} height={654} loading="lazy" />
