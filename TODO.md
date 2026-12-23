@@ -296,15 +296,17 @@ will refuse. A 60-minute event type cannot express three days.
       browser. `MC_MAX_DAYS` becomes 3. Calendar entry spans the days bought.
       Report which bundles include MC before touching their prices. Travel
       wording waits on §0.11.
-- [ ] **Remove `CONSULT_CALENDLY` and the link in `Book.tsx`**, and the
-      `calendly.com/solquicks` URLs in the tests. One correction: those test
-      URLs are **made up**, not the private link — they read
-      an invented path, not the private one. So this is tidying a misleading
-      fixture rather than closing a leak — though the account's own page name
-      was in them, which is half of the link, so they are being changed anyway.
-      **Never write the event's slug down**: with the page name it forms the
-      private link, and the user's rule is that it is not to be accessible
-      anywhere on the site.
+- [x] **The scheduling URLs in the tests are fixtures, not the real link.** All
+      of them now use an obviously invented account and path. **Nothing about
+      the account may be written down anywhere in this repository** — not the
+      event's slug, not its name, not the page address, not a URI. Taken
+      together they are the private scheduling link, this repository is public,
+      and the user's rule is that it must not be reachable from anywhere on the
+      site. The worker looks the event up live precisely so that no string here
+      ever has to name it.
+- [ ] **Remove `CONSULT_CALENDLY` and the link in `Book.tsx`.** Belongs with the
+      write half, since that is where `consult` starts getting a time before
+      payment rather than a link afterwards.
 - Free plan: `POST /invitees` works on it (release note 2026-11-03) at **5 calls
   per user per day**, so retries must not burn through that. One event type
   serves every timed service — put the service name and our reference on the
