@@ -3290,3 +3290,11 @@
 /* The warning carries the button that answers it. */
 .cd-warn > p { margin: 0 0 8px; }
 .cd-warn > button { margin-top: 2px; }
+.cd-go {
+  display: inline-block; margin-left: 8px; padding: 1px 8px;
+  border: 1.5px solid var(--ink); border-radius: 999px;
+  font-size: 0.82rem; text-decoration: none;
+  background: var(--card); color: var(--ink);
+}
+.cd-go:hover { background: var(--orange-soft); }
+.cd-gos { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }

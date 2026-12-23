@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-  attentionFor, markHandled, markTimeAgreed, pausePayments, reachLink, shortWallet,
+  attentionFor, markHandled, markTimeAgreed, pausePayments, reachLinks, shortWallet,
   waitedFor, whenLine,
   type Attention, type AttentionItem, type Site,
 } from '@/lib/dashboard';
@@ -143,7 +143,7 @@ export default function DashboardAttention(
       )}
 
       {data.items.map((i) => {
-        const link = i.contact ? reachLink(i.contact) : null;
+        const links = i.contact ? reachLinks(i.contact) : [];
         return (
           <div className="cd-task" key={i.ref}>
             <div className="cd-task-top">
@@ -162,7 +162,7 @@ export default function DashboardAttention(
                 {i.kind === 'confirm' ? (
                   <button type="button" className="cd-small" disabled={busy === i.ref}
                     onClick={() => void act(i.ref, () => markTimeAgreed(token, site.slug, i.ref),
-                      { what: 'Time marked as agreed.', time: true })}>
+                      { what: 'Time marked as agreed. We haven\'t messaged them.', time: true })}>
                     {busy === i.ref ? 'Saving…' : 'Confirm'}
                   </button>
                 ) : (
@@ -177,12 +177,25 @@ export default function DashboardAttention(
 
             {open === i.ref && (
               <div className="cd-reach">
-                {i.contact && (
-                  <p>
-                    <b>Reach them:</b>{' '}
-                    {link
-                      ? <a href={link} rel="noreferrer noopener" target="_blank">{i.contact}</a>
-                      : i.contact}
+                {i.contact && <p><b>Reach them:</b> {i.contact}</p>}
+                {/* On their own line, not trailing the address: on a phone a
+                    lone "X" pill wrapped to the next line reads as a close
+                    button. */}
+                {links.length > 0 && (
+                  <p className="cd-gos">
+                    Open in
+                    {links.map((l) => (
+                      <a className="cd-go" key={l.label} href={l.href}
+                        rel="noreferrer noopener" target="_blank">{l.label}</a>
+                    ))}
+                  </p>
+                )}
+                {/* Two links mean we could not tell which service it is, not
+                    that they are on both. Said plainly, because opening the
+                    wrong one shows a stranger somebody's booking. */}
+                {links.length > 1 && (
+                  <p className="cd-quiet">
+                    A handle on its own could be either — ask them which before you write.
                   </p>
                 )}
                 {i.brief && <p className="cd-brief">{i.brief}</p>}

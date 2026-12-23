@@ -147,14 +147,34 @@ export const markHandled = (t: string, site: string, ref: string, undo = false) 
 export const markTimeAgreed = (t: string, site: string, ref: string, undo = false) =>
   send<{ ok: true }>('/api/site/attention/confirm', t, 'POST', { site, ref, undo });
 
-/** A mailto: or https: link, when the contact is one we can turn into one. */
-export function reachLink(contact: string): string | null {
+export interface Reach {
+  label: string;
+  href: string;
+}
+
+/**
+ * Where a contact can be opened — sometimes more than one place.
+ *
+ * The booking form asks for "@handle, email, or Telegram", so a bare @handle
+ * could be either, and nothing in it says which. Guessing would open a
+ * stranger's Telegram and hand them somebody's booking, so an ambiguous
+ * handle offers both and the creator picks.
+ */
+export function reachLinks(contact: string): Reach[] {
   const c = contact.trim();
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c)) return 'mailto:' + c;
-  if (/^https?:\/\//i.test(c)) return c;
-  if (/^@[A-Za-z0-9_]{4,}$/.test(c)) return 'https://t.me/' + c.slice(1);
-  if (/^(https?:\/\/)?t\.me\/[A-Za-z0-9_]+$/i.test(c)) return 'https://' + c.replace(/^https?:\/\//i, '');
-  return null;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c)) return [{ label: 'Email', href: 'mailto:' + c }];
+  // Before the general https: rule, so a full Telegram address is named as one.
+  if (/^(https?:\/\/)?t\.me\/[A-Za-z0-9_]+$/i.test(c)) {
+    return [{ label: 'Telegram', href: 'https://' + c.replace(/^https?:\/\//i, '') }];
+  }
+  if (/^https?:\/\//i.test(c)) return [{ label: 'Open', href: c }];
+  if (/^@[A-Za-z0-9_]{4,}$/.test(c)) {
+    return [
+      { label: 'Telegram', href: 'https://t.me/' + c.slice(1) },
+      { label: 'X', href: 'https://x.com/' + c.slice(1) },
+    ];
+  }
+  return [];
 }
 
 /** "3 days" / "4 hours" / "just now" — how long somebody has been waiting. */
