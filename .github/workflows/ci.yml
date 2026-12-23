@@ -211,6 +211,13 @@ jobs:
       - name: Every setting the Worker reads is declared
         run: node worker/test/env-check.mjs
 
+      # What the page promises must match what the Worker pays. Six pieces of
+      # copy said 100 a day for half an hour after the rate became 1,000, and
+      # every suite passed, because the one that compares the two pages found
+      # them agreeing - wrongly, on both sides.
+      - name: The staking rate on the page matches the Worker
+        run: node worker/test/rate-copy.mjs
+
       # Session wallet only, server-side challenge values, and match reports
       # that pay a wallet once. Not part of the original Worker job.
       - name: Game routes
