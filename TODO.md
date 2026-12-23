@@ -54,6 +54,7 @@ are the only items Claude cannot do.
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
+| **0.12** | **Should being paid and signing in stay the same wallet?** | Moving a creator's payout address today also moves who can open their dashboard — one column does both jobs. Decides whether a creator can be paid into a cold wallet, and what a backup wallet is backing up. See §5c.5. | Yes (keep joined, with a warning on the screen) or no (split owner from payee). Nothing is blocked either way. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
 ---
@@ -626,6 +627,19 @@ is locked.
    approves it themselves at the end. An unapproved request lapses. Identity is
    checked by the creator getting in touch through the account already listed on
    their own site — we ask for no identity documents and keep none.
+
+**One decision waiting on the user: being paid and signing in are the same
+thing.** `sites.wallet` is both who owns a site and who gets paid, so moving
+the payout address also moves who can open the dashboard — the old wallet
+stops seeing the site entirely. Pinned down in a test rather than changed,
+because it cuts both ways. Against: a creator paid into a cold wallet would
+hand dashboard access to the cold wallet and lose it from the one they use.
+For: recovering the payout wallet recovers the account too, so the backup
+route gives someone their dashboard back with nothing extra built. The
+recommendation put to the user is to leave them joined for now, with the
+dashboard saying so where the change is made, and split them into an owner
+wallet and a payout wallet only if a creator actually asks for a cold payout
+address. Either answer leaves the two-signature change as it is.
 
 **Still to settle before this is built:**
 

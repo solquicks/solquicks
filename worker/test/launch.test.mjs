@@ -1338,6 +1338,30 @@ section('where a creator is paid moves only when both wallets say so');
   ok('the same request cannot be sent twice', again.status >= 400, String(again.status));
 }
 
+section('moving the payout wallet moves the dashboard login with it');
+{
+  // Not an endorsement -- a record of what one column doing two jobs actually
+  // does, so a change to it has to argue with a failing test rather than
+  // discover this on a creator. sites.wallet is both who owns the site and who
+  // is paid, so moving the payee moves who can sign in.
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  const msg = started.body.message;
+  await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+
+  const oldSees = await call(env, 'GET', '/api/site/mine', { token: signIn(env, held.address) });
+  eq('the wallet that used to be paid now sees no site', (oldSees.body.sites || []).length, 0);
+  const newSees = await call(env, 'GET', '/api/site/mine', { token: signIn(env, moving.address) });
+  eq('and the new one has the dashboard', (newSees.body.sites || []).length, 1);
+}
+
 section('two payout changes arriving at the same instant');
 {
   const held = signer();
