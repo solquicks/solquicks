@@ -13,9 +13,9 @@ Set by the user on 2026-12-23. This is the order the sections get built in,
 whatever order they are numbered in below.
 
 1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
-2. **Wishlist redesign** — §5 — **design approved (option A), building now**
-3. **Creator dashboard** — §5c — design drawn, waiting on the user
-4. **Homepage** — §3
+2. **Wishlist redesign** — §5 — **shipped and live** (PR 125)
+3. **Creator dashboard** — §5c — **building**; Edit my site API shipped (PR 126)
+4. **Homepage** — §3 — **design approved 2026-12-23**, build after the dashboard
 
 Then, in this order, after all four are done:
 
@@ -25,6 +25,10 @@ Then, in this order, after all four are done:
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
 already in flight.
+
+> Everything designed from 2026-12-23 onward uses the **approved homepage look**
+> (§3), and is still shown to the user before it is built. That includes the
+> swap and savings redesign (§2b, §5d).
 
 > Where the brand kit ranks against the homepage has **not** been put to the
 > user. It is listed after the four on the assumption that the four come
@@ -112,23 +116,88 @@ volume and liquidity, so the page has what it needs to sort.
 
 ---
 
-## 3 — Homepage
+## 3 — Homepage  ← **design approved 2026-12-23**
 
-Today the homepage is the contact page. It should be a **scrollable,
-interactive page that connects you to every top feature.**
+Today the homepage is the contact page. It becomes a **scrollable, interactive
+page that connects you to every top feature.**
 
-The user's vision, in their order:
+The user approved a design built from the **FTO brand kit** run on their own
+picture — "Yes, use this look". An earlier attempt built from the house style
+(`docs/mockups/homepage-v2.html`) was rejected: "these look horrible it looks
+exactly the same". Both that file and `docs/mockups/homepage.html` are scrap.
 
-1. **Top bar** — the dropdown menu, the 3 main revenue streams, and the
-   login/profile button, with the **ad beneath it**
-2. **A business card** — click it and it **flips over** to show all the socials
-3. **Scroll down** — each featured revenue stream in turn
+### The approved design
 
-Design: start from the house design, and use the **FTO design service** to
-produce iterations rather than inventing from scratch.
+Source and screenshots live outside this repo, in
+`/Users/solquicks/Developer/stor-trek/homepage-design/`:
 
-Earlier mockups exist at `docs/mockups/homepage.html` but were made without
-this brief — treat them as scrap, not a starting point.
+| File | What it is |
+|---|---|
+| `2-homepage-desktop.png`, `3-homepage-phone.png` | the approved design |
+| `4-…`, `5-…` | the business card flipped |
+| `1-brand-kit.png` | the kit it came from |
+| `home.html` (built by `build.py`) | working source — read it for exact sizes and colours, then **rebuild properly as components** |
+| `fox.png`, `plush1.png`, `plush2.png` | cutouts from `public/avatar.png` and the plushie photos |
+
+### Tokens
+
+| Role | Colour |
+|---|---|
+| Fur | `#FE8F35` |
+| Ink | `#2F014C` |
+| Suit | `#523A5C` |
+| Bandana | `#FEFEFE` |
+| Stripe | `#FD8BB1` |
+| Sky | `#D0DFE2` |
+
+Typeface **Anybody** (Google Fonts, OFL). Headings weight 900 at width 150;
+body weight 500 at width 100. **Self-host it the way the site's other fonts
+are served, and check the CSP** before merging.
+
+### Section order
+
+Hero, **Launch your own website**, Book, Savings, Swap, Merch, Wallet Manager,
+Moon Rangers, then Wishlist, Games, Referrals.
+
+### Build rules
+
+- **Real data only.** Booking names and prices from `/api/booking/types`;
+  plushie price and stock from the store. Nothing hard-coded.
+- **The ad band needs its booked state**, showing the advertiser — not only
+  the "available" state.
+- **Text on Fur, Stripe and Sky is Ink, not white.** White on orange is too
+  low contrast.
+- **The card flip works by keyboard**, the hidden side is out of tab order,
+  and reduced motion is respected.
+- The fox cutout is from a 400px original. Keep it **swappable for a larger
+  file**.
+- The "yourname" sites under Launch are **made-up examples**. Keep them
+  generic.
+- **This look is solquicks.com's own.** Creator sites keep their own kit: no
+  fox, no fur orange, no bandana on their pages.
+- Warnings and payment panels **keep their current colours** for now.
+- The user has **not** asked for the rest of the site to be restyled. Do not
+  do it in the homepage PR.
+- Before it merges, send desktop and phone screenshots of the **built** page
+  for comparison against the approved design.
+
+### The ad band: what advertisers get today — checked on `main`, 2026-12-23
+
+There is **no written size promise anywhere**: no pixel dimensions in the copy,
+the booking flow or the creative upload. So the only thing a new band can be
+measured against is what the slot actually renders today, in
+`app/globals.css`:
+
+- a full-width image canvas at **aspect-ratio 3 / 1, min-height 150px** — about
+  **640×213** at the current 640px container
+- **below it**, a footer row carrying the headline, the sponsor's name and a
+  call-to-action button
+- on phones (≤480px) the canvas becomes **2 / 1, min-height 130px**
+
+That is what £/$500 a month has been buying. **If the new band gives less
+image area than this, say so before it merges** — an advertiser mid-run would
+be getting less than they bought, with nothing in writing to point at either
+way.
 
 ---
 
