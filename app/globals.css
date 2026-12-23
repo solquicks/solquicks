@@ -3298,3 +3298,37 @@
 }
 .cd-go:hover { background: var(--orange-soft); }
 .cd-gos { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
+/* The one number a creator opens this page for. */
+.cd-big { font-family: var(--font-head); font-size: 2.6rem; line-height: 1.1; margin-top: 6px; }
+.cd-sub { color: var(--ink-soft); font-size: 0.9rem; margin: 2px 0 14px; }
+
+/* The shape of the month, so it reads without arithmetic. */
+.cd-bar {
+  display: flex; height: 14px; border: var(--line); border-radius: 999px;
+  overflow: hidden; background: var(--cream);
+}
+.cd-bar > i { display: block; }
+.cd-bar > i + i { border-left: var(--line); }
+.cd-key { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 4px; font-size: 0.85rem; }
+.cd-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.cd-dot { width: 10px; height: 10px; border-radius: 999px; border: 1.5px solid var(--ink); }
+
+/* One tile per income stream. */
+.cd-split {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px; margin: 12px 0 4px;
+}
+.cd-pill {
+  border: var(--line); border-radius: var(--radius);
+  padding: 10px 12px; background: var(--cream);
+}
+.cd-n { font-family: var(--font-head); font-size: 1.3rem; }
+.cd-l { color: var(--ink-soft); font-size: 0.82rem; }
+
+/* What we took, on its own line rather than folded into a total. */
+.cd-cut {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  border: var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin-top: 12px; font-size: 0.9rem;
+}
+.cd-months { display: flex; gap: 8px; margin-top: 14px; }

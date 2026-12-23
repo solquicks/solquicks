@@ -193,3 +193,43 @@ export function whenLine(at: number): string {
     weekday: 'long', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
   });
 }
+
+export interface EarningsLine {
+  id: string; name: string; usd: number; count: number; unit: string;
+}
+
+export interface Earnings {
+  month: string;
+  tz: string;
+  total: number;
+  payments: number;
+  lines: EarningsLine[];
+  ownedSince: number | null;
+  ourCut: number;
+  notCounted: { id: string; why: string }[];
+}
+
+export const earningsFor = (t: string, site: string, month?: string) =>
+  send<Earnings>('/api/site/earnings?site=' + encodeURIComponent(site) +
+    (month ? '&month=' + encodeURIComponent(month) : ''), t, 'GET');
+
+/** "December 2026" from "2026-12". */
+export function monthName(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  if (!y || !m) return month;
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleString(undefined, {
+    month: 'long', year: 'numeric', timeZone: 'UTC',
+  });
+}
+
+/** The month before "2026-01" is "2025-12". */
+export function monthStep(month: string, by: number): string {
+  const [y, m] = month.split('-').map(Number);
+  const at = new Date(Date.UTC(y, m - 1 + by, 1));
+  return at.toISOString().slice(0, 7);
+}
+
+/** "$1,920" — whole dollars, because cents are noise at this size. */
+export function money(usd: number): string {
+  return '$' + usd.toLocaleString('en-US', { maximumFractionDigits: usd < 100 ? 2 : 0 });
+}

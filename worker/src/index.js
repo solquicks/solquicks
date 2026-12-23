@@ -1141,7 +1141,7 @@ const RATE_RULES = [
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
   // A creator reading and changing their own site. Reading happens on every
   // visit to the dashboard; changing is a deliberate act and far rarer.
-  { match: ['/api/site/mine', '/api/site/attention'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/site/mine', '/api/site/attention', '/api/site/earnings'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/site/attention/done', '/api/site/attention/confirm'], name: 'siteattention', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
@@ -1464,7 +1464,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-waiting-customer-you-can-actually-answer-2026-12-23';
+const BUILD = 'every-sale-counted-once-and-only-what-is-yours-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4331,6 +4331,40 @@ function tzOffsetMinutes(ts, tz) {
   const hour = g.hour === '24' ? 0 : Number(g.hour);
   const asUtc = Date.UTC(Number(g.year), Number(g.month) - 1, Number(g.day), hour, Number(g.minute), Number(g.second));
   return Math.round((asUtc - ts) / 60000);
+}
+
+/// The calendar month `ts` falls in, where the creator is, as "YYYY-MM".
+function monthIn(tz, ts) {
+  const g = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz || BOOKING_TZ, year: 'numeric', month: '2-digit'
+  }).format(new Date(ts));
+  return g.slice(0, 7);
+}
+
+/// The UTC instants a creator's month starts and ends at: [from, to).
+///
+/// Done by correcting a guess rather than by arithmetic on an offset, because
+/// the offset at the start of a month is not always the offset in the middle
+/// of it. A month that begins the weekend the clocks go forward is an hour
+/// shorter, and a booking paid in that hour belongs to one month or the other,
+/// not to neither.
+function monthSpan(month, tz) {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const mon = Number(m[2]);
+  if (mon < 1 || mon > 12) return null;
+  const edge = function (y, mo) {
+    const guess = Date.UTC(y, mo - 1, 1, 0, 0, 0);
+    // Two passes: the first lands within an hour, the second on the instant.
+    let at = guess - tzOffsetMinutes(guess, tz) * 60000;
+    at = guess - tzOffsetMinutes(at, tz) * 60000;
+    return at;
+  };
+  return {
+    from: edge(year, mon),
+    to: mon === 12 ? edge(year + 1, 1) : edge(year, mon + 1),
+  };
 }
 
 /// Which days and hours a site takes bookings in, and in which timezone.
@@ -9188,6 +9222,128 @@ export default {
       // than faked: orders to ship, which cannot exist until the merch
       // checkout does, and the domain renewal, which needs domains we do not
       // register yet. They are named as missing by the page instead.
+      // What a creator actually earned, and what we actually took.
+      //
+      // The rule here is the same one that governs Needs attention: a number
+      // shown is a claim. So this counts only money we can prove arrived --
+      // a payment verified on chain against the address the buyer was shown
+      // -- and names everything else as uncounted rather than printing a zero.
+      //
+      // Three things the approved design shows are deliberately absent:
+      //
+      //   Merch, because the sale happens on somebody else's site. We never
+      //   learn that it happened, so a total would be a guess and "0" would
+      //   be a lie.
+      //
+      //   The swap share, because the creator's cut is paid to their wallet
+      //   inside the swap transaction itself and nothing here records which
+      //   storefront it came from. They were paid; we just cannot total it.
+      //   That distinction matters enough to say in words, which the page does.
+      //
+      //   Our 1%, because we do not take it. Bookings and ad runs are verified
+      //   for the full amount against the creator's own address, so every cent
+      //   goes to them. Reporting a deduction that never happened would be the
+      //   same lie in the other direction, so the real figure is reported --
+      //   which today is nothing.
+      if (path === '/api/site/earnings' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        // ownsSite, not payeeFor: a wallet that only receives the money has no
+        // business reading the books.
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        // A calendar month in the creator's own opening-hours timezone, so a
+        // booking paid late on the 31st does not land in the wrong month for
+        // the person reading it. Default: the month we are in there now.
+        const siteRow = await env.DB.prepare(
+          'SELECT hours_tz, owner_changed_at FROM sites WHERE slug = ?'
+        ).bind(site).first();
+        const tz = (siteRow && siteRow.hours_tz) || BOOKING_TZ;
+        // monthSpan is the only thing that decides whether a month is a month:
+        // a second check here would be one more place for the two to disagree.
+        const month = url.searchParams.get('month') || monthIn(tz, Date.now());
+        const span = monthSpan(month, tz);
+        if (!span) return json(request, env, { error: 'which month?' }, 400);
+
+        // A site that has changed hands does not hand over its takings with
+        // it. Money paid before the handover went to the previous owner's
+        // wallet, so showing it to this one under "paid to your wallet" would
+        // be false. The window starts at the handover, and the page says so
+        // rather than quietly showing a smaller number.
+        const ownedSince = (siteRow && siteRow.owner_changed_at) || null;
+        const from = ownedSince && ownedSince > span.from ? ownedSince : span.from;
+        const partial = from > span.from;
+
+        // paid_at, not created_at: when the money arrived is what a month of
+        // earnings means. Every table here only sets it on a verified payment.
+        const money = async function (table) {
+          const row = await env.DB.prepare(
+            'SELECT COUNT(*) AS n, COALESCE(SUM(total_usd), 0) AS usd FROM ' + table +
+            " WHERE site_slug = ? AND status IN ('paid', 'confirmed') " +
+            'AND paid_at IS NOT NULL AND paid_at >= ? AND paid_at < ?'
+          ).bind(site, from, span.to).first();
+          return { count: (row && row.n) || 0, usd: Math.round(((row && row.usd) || 0) * 100) / 100 };
+        };
+
+        // A bundle's money sits on its own row, and the sessions redeemed out
+        // of it are written at zero so the same sale is not counted twice --
+        // which is also why leaving bundles out here loses a creator's largest
+        // sales entirely rather than merely understating them. Redeemed rows
+        // never get a paid_at, so they cannot be counted a second time.
+        const wishlist = async function () {
+          const row = await env.DB.prepare(
+            'SELECT COUNT(*) AS n, COALESCE(SUM(fee_cents), 0) AS cents FROM wishlist_claims ' +
+            "WHERE site_slug = ? AND status = 'paid' AND updated_at >= ? AND updated_at < ?"
+          ).bind(site, from, span.to).first();
+          // The goods are SP3ND's money, not the creator's. Only the fee is
+          // theirs, so only the fee is income.
+          return { count: (row && row.n) || 0, usd: Math.round((row && row.cents) || 0) / 100 };
+        };
+
+        const [bookings, bundles, ads, gifts] = await Promise.all([
+          money('bookings'), money('bundles'), money('banner_bookings'), wishlist(),
+        ]);
+
+        const total = Math.round(
+          (bookings.usd + bundles.usd + ads.usd + gifts.usd) * 100) / 100;
+        const lines = [
+          { id: 'bookings', name: 'Bookings', usd: bookings.usd, count: bookings.count,
+            unit: bookings.count === 1 ? 'booking' : 'bookings' },
+          { id: 'bundles', name: 'Bundles', usd: bundles.usd, count: bundles.count,
+            unit: bundles.count === 1 ? 'bundle' : 'bundles' },
+          { id: 'ads', name: 'Ad slot', usd: ads.usd, count: ads.count,
+            unit: ads.count === 1 ? 'run' : 'runs' },
+          { id: 'gifts', name: 'Wishlist fees', usd: gifts.usd, count: gifts.count,
+            unit: gifts.count === 1 ? 'gift' : 'gifts' },
+        ];
+
+        return json(request, env, {
+          month: month, tz: tz, total: total,
+          payments: bookings.count + bundles.count + ads.count + gifts.count,
+          lines: lines,
+          // Set only when this month is cut short by a handover, so the page
+          // can say whose the rest of it was instead of looking wrong.
+          ownedSince: partial ? ownedSince : null,
+          // Reported as the real figure, not the policy one. If this ever
+          // stops being zero it will be because the code started taking it.
+          ourCut: 0,
+          // Each one says why, because "not shown" and "nothing earned" look
+          // identical on a page and mean opposite things.
+          notCounted: [
+            { id: 'merch', why: 'sold on other sites' },
+            { id: 'swaps', why: 'already in your wallet' },
+            // Taken inside the cleanup transaction and never written down, so
+            // the creator has it and nothing here can total it -- the same
+            // shape of gap as the swap share.
+            { id: 'cleanup', why: 'already in your wallet' },
+          ],
+        });
+      }
+
       if (path === '/api/site/attention' && request.method === 'GET') {
         const wallet = await getSession(request, env);
         if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
