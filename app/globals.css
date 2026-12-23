@@ -3103,7 +3103,13 @@
    wallets deliberately in a card of their own: one of them can cost a creator
    their income if it is wrong, and it should not sit in a list next to a
    typeface. */
-.cd-card { margin-top: 16px; }
+/* The dashboard borrows .sw-card for its look, and with it the 516px cap the
+   swap needs above 1040px -- a cap that exists so a swap form does not put the
+   amount and its token pill at opposite ends of a wide screen. A dashboard is
+   a column of rows and wants the page's full width, so it opts back out and
+   lines up with everything else on the page instead of sitting off to one
+   side of it. */
+.cd-card { margin-top: 16px; max-width: none; width: 100%; margin-left: auto; margin-right: auto; }
 .cd-site + .cd-site { margin-top: 26px; }
 .cd-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 4px; }
 .cd-hd h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; color: var(--ink); margin: 0; }
@@ -3238,4 +3244,19 @@
 @media (max-width: 480px) {
   .cd-socials, .cd-two { grid-template-columns: 1fr; }
   .cd-item { flex-direction: column; align-items: flex-start; }
+}
+
+/* An open row's button says Close and looks pressed, so it is obvious which
+   row the form below belongs to when several are stacked down a page. */
+.cd-small.cd-on {
+  background: var(--ink);
+  color: var(--cream);
+  border-color: var(--ink);
+}
+/* The form sits inside the row list, so it needs the breathing room the rows
+   give each other and a clear left edge tying it to the row above it. */
+.cd-rows > div > .cd-edit {
+  margin: 0 0 14px;
+  border-left: var(--line);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }

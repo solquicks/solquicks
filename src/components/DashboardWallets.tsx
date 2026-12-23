@@ -142,51 +142,8 @@ export default function DashboardWallets({ token, site, onSaved, onConnect }: Pr
     setBusy(false);
   };
 
-  return (
-    <div className="sw-card cd-card cd-wallets">
-      <div className="cd-hd">
-        <h3>Wallets for {site.name}</h3>
-        <span className="cd-mini">each does one job</span>
-      </div>
-
-      <div className="cd-rows">
-        <div className="cd-row">
-          <div className="cd-t">
-            <b>Signs in</b>
-            <span>Opens this page, edits the site, moderates your lists</span>
-            <code>{shortWallet(site.ownerWallet)}</code>
-          </div>
-          <button type="button" className="cd-small" onClick={() => { reset(); setFlow('owner'); }}>
-            Hand over
-          </button>
-        </div>
-
-        <div className="cd-row">
-          <div className="cd-t">
-            <b>Gets paid</b>
-            <span>
-              {site.payoutWallet
-                ? 'Receives money only — it cannot open this page or change anything'
-                : 'Not set, so you are paid at the wallet you sign in with'}
-            </span>
-            <code>{shortWallet(site.payoutWallet || site.ownerWallet)}</code>
-          </div>
-          <button type="button" className="cd-small" onClick={() => { reset(); setFlow('payee'); }}>
-            Change
-          </button>
-        </div>
-
-        <div className="cd-row">
-          <div className="cd-t">
-            <b>Backup</b>
-            <span>Not set up yet. Gets your site back if the signing-in wallet is ever lost</span>
-          </div>
-          <span className="cd-soon">Soon</span>
-        </div>
-      </div>
-
-      <Pending site={site} token={token} onSaved={onSaved} />
-
+  const panels = (
+    <>
       {flow && !words && (
         <div className="cd-edit">
           <div className="cd-edit-hd">
@@ -239,6 +196,57 @@ export default function DashboardWallets({ token, site, onSaved, onConnect }: Pr
           {done && <button type="button" className="cd-small" onClick={reset}>Close</button>}
         </div>
       )}
+    </>
+  );
+
+  return (
+    <div className="sw-card cd-card cd-wallets">
+      <div className="cd-hd">
+        <h3>Wallets for {site.name}</h3>
+        <span className="cd-mini">each does one job</span>
+      </div>
+
+      <div className="cd-rows">
+        <div className="cd-row">
+          <div className="cd-t">
+            <b>Signs in</b>
+            <span>Opens this page, edits the site, moderates your lists</span>
+            <code>{shortWallet(site.ownerWallet)}</code>
+          </div>
+          <button type="button" className={'cd-small' + (flow === 'owner' ? ' cd-on' : '')}
+            onClick={() => (flow === 'owner' ? reset() : (reset(), setFlow('owner')))}>
+            {flow === 'owner' ? 'Close' : 'Hand over'}
+          </button>
+        </div>
+        {flow === 'owner' && panels}
+
+        <div className="cd-row">
+          <div className="cd-t">
+            <b>Gets paid</b>
+            <span>
+              {site.payoutWallet
+                ? 'Receives money only — it cannot open this page or change anything'
+                : 'Not set, so you are paid at the wallet you sign in with'}
+            </span>
+            <code>{shortWallet(site.payoutWallet || site.ownerWallet)}</code>
+          </div>
+          <button type="button" className={'cd-small' + (flow === 'payee' ? ' cd-on' : '')}
+            onClick={() => (flow === 'payee' ? reset() : (reset(), setFlow('payee')))}>
+            {flow === 'payee' ? 'Close' : 'Change'}
+          </button>
+        </div>
+        {flow === 'payee' && panels}
+
+        <div className="cd-row">
+          <div className="cd-t">
+            <b>Backup</b>
+            <span>Not set up yet. Gets your site back if the signing-in wallet is ever lost</span>
+          </div>
+          <span className="cd-soon">Soon</span>
+        </div>
+      </div>
+
+      <Pending site={site} token={token} onSaved={onSaved} />
 
       {site.paymentsPaused ? (
         <div className="cd-warn">

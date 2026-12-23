@@ -159,8 +159,11 @@ export default function SiteApp() {
           onProfile={() => switchTab('account')}
           onLogout={disconnect}
         />
-        <SponsorSlot onBook={() => switchTab('book')} />
-        <Profile collapsed={active !== 'links'} creator={creator} />
+        {/* Not on the dashboard. A creator looking at their own takings should
+            not be sold our advertising space above them -- and the profile
+            header below it belongs to the site, not to the person editing it. */}
+        {active !== 'dashboard' && <SponsorSlot onBook={() => switchTab('book')} />}
+        {active !== 'dashboard' && <Profile collapsed={active !== 'links'} creator={creator} />}
         <div className="divider"></div>
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (

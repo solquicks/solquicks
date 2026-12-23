@@ -62,11 +62,14 @@ function merchLine(list: Product[] | null): string {
   return live.length + (live.length === 1 ? ' product' : ' products') + (gone ? ' · ' + gone + ' marked gone' : '');
 }
 
-function Row({ title, note, onEdit }: { title: string; note: string; onEdit: () => void }) {
+function Row({ title, note, open, onEdit }:
+  { title: string; note: string; open: boolean; onEdit: () => void }) {
   return (
     <div className="cd-row">
       <div className="cd-t"><b>{title}</b><span>{note}</span></div>
-      <button type="button" className="cd-small" onClick={onEdit}>Edit</button>
+      <button type="button" className={'cd-small' + (open ? ' cd-on' : '')} onClick={onEdit}>
+        {open ? 'Close' : 'Edit'}
+      </button>
     </div>
   );
 }
@@ -153,6 +156,20 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
         const Editor = panel ? EDITORS[panel] : null;
         const show = (p: Panel) => setOpen({ ...open, [site.slug]: p });
         const close = () => setOpen({ ...open, [site.slug]: null });
+        const rows: { key: Panel; title: string; note: string }[] = [
+          { key: 'identity', title: 'Name and links', note: identityLine(site) },
+          { key: 'services', title: 'Services and prices', note: servicesLine(services[site.slug] ?? null) },
+          { key: 'merch', title: 'Merch', note: merchLine(products[site.slug] ?? null) },
+          { key: 'hours', title: 'Opening hours', note: hoursLine(site.hours) },
+          {
+            key: 'brand',
+            title: 'Colours and typeface',
+            note: site.brand
+              ? 'Your own kit · ' + font + (site.brand.pixel ? ' · pixel edges' : '')
+              : 'House colours — your own kit comes from your picture',
+          },
+          { key: 'pages', title: 'Pages in the menu', note: tabs.length ? tabs.join(', ') : 'None chosen' },
+        ];
         return (
           <section key={site.slug} className="cd-site">
             <div className="sw-card cd-card">
@@ -164,28 +181,25 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
                 <span className="cd-mini">{site.domain || site.slug + '.solquicks.com'}</span>
               </div>
 
+              {/* Each form opens directly under the row whose button opened it.
+                  Collected at the foot of the card instead, a tap near the
+                  bottom of a phone screen puts the form off-screen and looks
+                  like nothing happened. */}
               <div className="cd-rows">
-                <Row title="Name and links" note={identityLine(site)} onEdit={() => show('identity')} />
-                <Row title="Services and prices" note={servicesLine(services[site.slug] ?? null)} onEdit={() => show('services')} />
-                <Row title="Merch" note={merchLine(products[site.slug] ?? null)} onEdit={() => show('merch')} />
-                <Row title="Opening hours" note={hoursLine(site.hours)} onEdit={() => show('hours')} />
-                <Row
-                  title="Colours and typeface"
-                  note={site.brand
-                    ? 'Your own kit · ' + font + (site.brand.pixel ? ' · pixel edges' : '')
-                    : 'House colours — your own kit comes from your picture'}
-                  onEdit={() => show('brand')}
-                />
-                <Row
-                  title="Pages in the menu"
-                  note={tabs.length ? tabs.join(', ') : 'None chosen'}
-                  onEdit={() => show('pages')}
-                />
+                {rows.map(({ key, title, note }) => (
+                  <div key={key}>
+                    <Row
+                      title={title}
+                      note={note}
+                      open={panel === key}
+                      onEdit={() => (panel === key ? close() : show(key))}
+                    />
+                    {panel === key && Editor && (
+                      <Editor token={token} site={site} onSaved={load} onClose={close} />
+                    )}
+                  </div>
+                ))}
               </div>
-
-              {Editor && (
-                <Editor token={token} site={site} onSaved={load} onClose={close} />
-              )}
             </div>
 
             <DashboardWallets token={token} site={site} onSaved={load} onConnect={onConnect} />
