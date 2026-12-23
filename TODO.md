@@ -54,6 +54,7 @@ are the only items Claude cannot do.
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
+| **0.12** | **Should being paid and signing in stay the same wallet?** — *building on joined for now, so this is a change of mind, not a blocker* | Moving a creator's payout address also moves who can open their dashboard — one column does both jobs. Decides whether a creator can be paid into a cold wallet, and what a backup wallet is backing up. See §5c.5. | A yes leaves it as built. A no splits owner from payee, which is cheap now and expensive once creators have sites. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
 ---
@@ -569,8 +570,8 @@ Their services, prices, merch, colours, pages, and payout wallet.
 
 **Shipped so far:** site details (PR 126), services and prices per site
 (PR 128), merch as links per site (PR 128), their own opening hours and
-timezone (PR 129). Still to build: the payout wallet change, and the screens
-themselves.
+timezone (PR 129), and where they are paid (PR 131, §5c.5). Still to build:
+the screens themselves.
 
 ### 5c.4 Creator merch checkout — decided 2026-12-23, built last
 
@@ -596,6 +597,79 @@ site — we never learn that it happened.
 straight to the creator's wallet with the 1% taken in the same transaction;
 stock holds so two people cannot buy the last one; delivery addresses visible
 only to that creator and deleted after a set time; order status; and refunds.
+
+### 5c.5 Being paid, and getting back in — **decided 2026-12-23**
+
+Where a creator is paid is the one setting that, if it moved without them, would
+quietly send their whole income somewhere else. So it does not move on a login.
+
+**Changing it normally.** Two signatures: the wallet being paid today, and the
+one taking over. Both sign the same words, which name the site and say what is
+about to happen. The second signature is not ceremony — it is what proves the
+new address can actually be opened by somebody, which is how a typo gets caught
+before a month of earnings goes to an address with no key behind it.
+
+**Built, with tests — [#131](https://github.com/solquicks/solquicks/pull/131).**
+That PR also fixes something the feature exposed: a payment used to be checked
+against wherever the site was paid *at the moment the money landed*, not the
+address the customer was actually shown. Harmless while a wallet could never
+move; a lost payment the day it could. The payee is now written when the price
+is locked.
+
+**If the wallet is gone.** Two ways back, approved 2026-12-23:
+
+1. **A backup wallet**, added at setup or later. Adding, changing or removing it
+   is itself signed by the main wallet, and the backup signs when it is added.
+   If the main wallet is lost, the backup and the new wallet together move the
+   payout address.
+2. **No backup: a request, then a wait of seven days.** The current wallet can
+   cancel it at any point in that week, and nothing moves unless the user
+   approves it themselves at the end. An unapproved request lapses. Identity is
+   checked by the creator getting in touch through the account already listed on
+   their own site — we ask for no identity documents and keep none.
+
+**Being paid and signing in are the same wallet — joined for now.**
+`sites.wallet` is both who owns a site and who gets paid, so moving the payout
+address also moves who can open the dashboard: the old wallet stops seeing the
+site, and its existing session can no longer add a service, change the hours,
+or move the money again. That is tested, not assumed.
+
+Kept joined deliberately. It is what the approved community takeover already
+does — everything moves to the proposer's account in one step — and it means
+recovering the payout wallet recovers the account too, so the backup route
+hands somebody their dashboard back with nothing extra built. The cost is that
+a creator cannot be paid into a cold wallet without handing it their dashboard.
+
+**So the screen must say this before either wallet signs:** *"This wallet also
+signs you in. After the change, only the new wallet can open this dashboard."*
+The recovery and backup screens need the same line.
+
+**Possible later addition, if a creator asks for it:** a separate payout
+address, with an owner wallet that signs in and a payout wallet that only
+receives. Not built, and not scheduled — it adds a second thing to lose and a
+second recovery path. §0.12 is the user's chance to ask for it instead.
+
+**Still to settle before this is built:**
+
+- A creator who has lost their wallet cannot sign in at all, so the request has
+  to be fileable from outside the dashboard. That needs the email sender (§0.1)
+  before it can be finished.
+- **A backup wallet changing the payout address waits 24 hours**, cancellable by
+  the main wallet — decided 2026-12-23. A backup is set up once and then never
+  used, so it will be stored worse than the main wallet; if signing with it
+  moved income instantly it would become the easiest way in. A day costs an
+  honest creator rotating wallets almost nothing. But it only protects somebody
+  who is told the request exists, so it is not real protection until creator
+  notifications work (§0.1).
+- **Creators need a contact email** for those notifications, and it must never
+  appear on their public site.
+- While a request is open the site must be able to stop taking payments, so
+  money does not keep arriving somewhere nobody can reach — and a stranger
+  filing a request must not be able to shut a working shop. Pausing is the
+  user's own call, after they have checked who they are talking to.
+- Creators still get no notification of anything, bookings included (§5c.2).
+  Until they do, there is nobody to notice a change they did not ask for, which
+  is what the cancel window depends on.
 
 ### What the code actually does today — checked on `main`, 2026-12-23
 

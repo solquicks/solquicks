@@ -7,7 +7,8 @@
 // invite, because a code that can be spent twice is two creators fighting over
 // one site.
 
-import { generateKeyPairSync as createKeyPair } from 'node:crypto';
+import { generateKeyPairSync as createKeyPair, sign as nodeSign } from 'node:crypto';
+import { _internals } from '../src/index.js';
 import { chain, freshEnv as blankEnv, call as rawCall, signIn, wallet, ok, eq, section, finish, TREASURY, pay, advance, runScheduled } from './harness.mjs';
 
 // Holding anything now needs a signed-in wallet (security fix 2026-10-29).
@@ -54,6 +55,29 @@ const setHours = (env, w, body) =>
 
 const addProduct = (env, w, body) =>
   call(env, 'POST', '/api/site/products', { token: signIn(env, w), body });
+
+// A wallet that can really sign, for the places where a signature is the whole
+// point. wallet(n) is a made-up address with no key behind it, so a test using
+// one would be asserting against a refusal it was always going to get.
+function signer() {
+  const { publicKey, privateKey } = createKeyPair('ed25519');
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  const raw = Uint8Array.from(der.subarray(der.length - 32));
+  return {
+    address: _internals.bytesToB58(raw),
+    sign: (msg) => nodeSign(null, Buffer.from(msg, 'utf8'), privateKey).toString('base64')
+  };
+}
+
+// An address with no private key behind it: exactly what a mistyped or
+// program-derived address looks like, and where somebody's income would vanish.
+function offCurveAddress() {
+  for (let i = 0; i < 500; i++) {
+    const b = crypto.getRandomValues(new Uint8Array(32));
+    if (!_internals.isOnCurve(b)) return _internals.bytesToB58(b);
+  }
+  throw new Error('no off-curve address found');
+}
 
 const slug = (env, s) => call(env, 'GET', '/api/launch/slug?s=' + encodeURIComponent(s));
 const domain = (env, n) => call(env, 'GET', '/api/launch/domain?name=' + encodeURIComponent(n));
@@ -1267,6 +1291,329 @@ section('a refund alert on a creator site names nobody');
   ok('without their customer\'s name', all.indexOf('Jane Private') < 0, all);
   ok('or their contact', all.indexOf('jane@private.test') < 0, all);
   ok('and says whose site it was', all.indexOf('ripple') >= 0, all);
+}
+
+section('where a creator is paid moves only when both wallets say so');
+{
+  const held = signer();          // paid today
+  const moving = signer();        // paid from now on
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('the creator may ask', started.status, 200);
+  ok('and is told exactly what to sign', typeof started.body.message === 'string', JSON.stringify(started.body));
+  const msg = started.body.message;
+  ok('the words name the site', msg.indexOf('ripple') >= 0, msg);
+  ok('and the wallet being left behind', msg.indexOf(held.address) >= 0, msg);
+  ok('and the one taking over', msg.indexOf(moving.address) >= 0, msg);
+  ok('and say what it does', msg.toLowerCase().indexOf('change where') >= 0, msg);
+
+  // One signature is not enough, in either direction.
+  const onlyOld = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign('something else') }
+  });
+  eq('the new wallet has to sign the same words', onlyOld.status, 401);
+  const onlyNew = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: moving.sign(msg), newSignature: moving.sign(msg) }
+  });
+  eq('and so does the old one', onlyNew.status, 401);
+
+  chain.alerts.length = 0;
+  const done = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+  eq('both together move it', done.status, 200);
+  const row = env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('and the site is paid somewhere new', row.wallet, moving.address);
+  ok('and I am told', chain.alerts.join('\n').indexOf('Payout wallet changed') >= 0, chain.alerts.join('\n'));
+
+  // The same signatures again must not work, or a captured request would be a
+  // second change nobody asked for.
+  const again = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+  ok('the same request cannot be sent twice', again.status >= 400, String(again.status));
+}
+
+section('moving the payout wallet moves the dashboard login with it');
+{
+  // Not an endorsement -- a record of what one column doing two jobs actually
+  // does, so a change to it has to argue with a failing test rather than
+  // discover this on a creator. sites.wallet is both who owns the site and who
+  // is paid, so moving the payee moves who can sign in.
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  const msg = started.body.message;
+  await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+
+  const oldSees = await call(env, 'GET', '/api/site/mine', { token: signIn(env, held.address) });
+  eq('the wallet that used to be paid now sees no site', (oldSees.body.sites || []).length, 0);
+  const newSees = await call(env, 'GET', '/api/site/mine', { token: signIn(env, moving.address) });
+  eq('and the new one has the dashboard', (newSees.body.sites || []).length, 1);
+}
+
+section('two payout changes arriving at the same instant');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  const body = { nonce: started.body.nonce, oldSignature: held.sign(started.body.message),
+    newSignature: moving.sign(started.body.message) };
+
+  // Hold the first one at the moment it goes to spend the nonce, and let an
+  // identical second one run the whole way through behind it. Reading the row
+  // and marking it used are not one step, so without a conditional update both
+  // would pass the "already used?" check and both would move the wallet.
+  const door = env.DB.pauseBefore(/^UPDATE payout_nonces SET used_at/);
+  const first = call(env, 'POST', '/api/site/payout', { token, body });
+  await door.reached;
+  const second = await call(env, 'POST', '/api/site/payout', { token, body });
+  door.release();
+  const a = await first;
+
+  const wins = [a.status, second.status].filter((x) => x === 200).length;
+  eq('exactly one of them lands', wins, 1);
+  const row = env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('and the wallet moved once', row.wallet, moving.address);
+  const spent = env._db.prepare('SELECT COUNT(*) AS n FROM payout_nonces WHERE used_at IS NOT NULL').get();
+  eq('on one spent request', spent.n, 1);
+}
+
+section('two different payout changes, both properly signed');
+{
+  const held = signer();
+  const one = signer();
+  const two = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const a = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: one.address } });
+  const b = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: two.address } });
+  const bodyA = { nonce: a.body.nonce, oldSignature: held.sign(a.body.message), newSignature: one.sign(a.body.message) };
+  const bodyB = { nonce: b.body.nonce, oldSignature: held.sign(b.body.message), newSignature: two.sign(b.body.message) };
+
+  // Different nonces, so the single-use check cannot separate these two: both
+  // spend their own row and both reach the statement that moves the site.
+  chain.alerts.length = 0;
+  const door = env.DB.pauseBefore(/^UPDATE sites SET wallet/);
+  const first = call(env, 'POST', '/api/site/payout', { token, body: bodyA });
+  await door.reached;
+  const second = await call(env, 'POST', '/api/site/payout', { token, body: bodyB });
+  door.release();
+  const firstDone = await first;
+
+  const winners = [firstDone, second].filter((r) => r.status === 200);
+  eq('only one of them wins', winners.length, 1);
+  const row = env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('and the winner is the wallet the site is really paid at', row.wallet, winners[0].body.wallet);
+  const loser = [firstDone, second].find((r) => r.status !== 200);
+  eq('the other is told, not congratulated', loser.status, 409);
+
+  // The alert is the only way I learn about this, so it must not name a wallet
+  // the site is not actually paid at.
+  const said = chain.alerts.join('\n');
+  eq('I am told once', said.split('Payout wallet changed').length - 1, 1);
+  ok('and it names the wallet that really won', said.indexOf(row.wallet) >= 0, said);
+  const lost = row.wallet === one.address ? two.address : one.address;
+  ok('and never the one that did not', said.indexOf(lost) < 0, said);
+}
+
+section('a payout change clears the other requests behind it');
+{
+  const held = signer();
+  const one = signer();
+  const two = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const a = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: one.address } });
+  const b = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: two.address } });
+
+  await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: a.body.nonce, oldSignature: held.sign(a.body.message), newSignature: one.sign(a.body.message) }
+  });
+  const left = env._db.prepare('SELECT COUNT(*) AS n FROM payout_nonces WHERE site_slug = ? AND used_at IS NULL').get('ripple');
+  eq('nothing signable is left lying around', left.n, 0);
+
+  const stale = await call(env, 'POST', '/api/site/payout', {
+    token: signIn(env, one.address),
+    body: { nonce: b.body.nonce, oldSignature: held.sign(b.body.message), newSignature: two.sign(b.body.message) }
+  });
+  ok('and the older signature is dead', stale.status >= 400, String(stale.status));
+}
+
+section('a creator is only asked to wait for something that ends');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  await setHours(env, held.address, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, held.address, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const booking = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[slots.length - 1].starts, name: 'Gone', contact: '@gone' } });
+  const token = signIn(env, held.address);
+
+  // A row from before the column, left behind in a state nothing ever clears.
+  env._db.prepare("UPDATE bookings SET pay_to = NULL, status = 'expired' WHERE ref = ?").run(booking.body.ref);
+  const notBlocked = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('a lapsed order does not wall them in for ever', notBlocked.status, 200);
+
+  // One somebody is actually on a payment screen for still does.
+  env._db.prepare("UPDATE bookings SET status = 'held' WHERE ref = ?").run(booking.body.ref);
+  const blocked = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('but a live one does', blocked.status, 409);
+  ok('and says how long that lasts', /20 minutes/.test(blocked.body.error || ''), blocked.body.error);
+}
+
+section('the old wallet can do nothing for the site afterwards');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const oldToken = signIn(env, held.address);
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token: oldToken, body: { site: 'ripple', newWallet: moving.address } });
+  const msg = started.body.message;
+  await call(env, 'POST', '/api/site/payout', {
+    token: oldToken, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+
+  // The same token, never signed out. It has to stop working for this site on
+  // its own, because nobody revokes it.
+  const svc = await call(env, 'POST', '/api/site/services',
+    { token: oldToken, body: { site: 'ripple', ref: 'sneak', name: 'Sneak', mode: 'async', price: 1 } });
+  ok('it cannot add a service', svc.status >= 400, String(svc.status));
+  const hrs = await call(env, 'POST', '/api/site/hours',
+    { token: oldToken, body: { site: 'ripple', open: 1, close: 2, tz: 'America/New_York', days: [1] } });
+  ok('or change the opening hours', hrs.status >= 400, String(hrs.status));
+  const again = await call(env, 'POST', '/api/site/payout/start',
+    { token: oldToken, body: { site: 'ripple', newWallet: signer().address } });
+  ok('or move the money again', again.status >= 400, String(again.status));
+}
+
+section('a payout change nobody should be able to start');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+
+  const stranger = await call(env, 'POST', '/api/site/payout/start',
+    { token: signIn(env, wallet(9001)), body: { site: 'ripple', newWallet: moving.address } });
+  ok('somebody else cannot', stranger.status >= 400, String(stranger.status));
+
+  const signedOut = await call(env, 'POST', '/api/site/payout/start',
+    { token: null, body: { site: 'ripple', newWallet: moving.address } });
+  eq('and nor can a stranger with no session', signedOut.status, 401);
+
+  const token = signIn(env, held.address);
+  const same = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: held.address } });
+  eq('moving it to where it already is is refused', same.status, 400);
+
+  const nowhere = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: offCurveAddress() } });
+  eq('an address with no key behind it is refused', nowhere.status, 400);
+  ok('and says why', /sign for itself/.test(nowhere.body.error || ''), nowhere.body.error);
+
+  const nonsense = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: 'not-a-wallet' } });
+  eq('and so is nonsense', nonsense.status, 400);
+}
+
+section('a payout request does not wait around');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  const token = signIn(env, held.address);
+
+  const started = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  const msg = started.body.message;
+  advance(11 * 60000);
+  const late = await call(env, 'POST', '/api/site/payout', {
+    token, body: { nonce: started.body.nonce, oldSignature: held.sign(msg), newSignature: moving.sign(msg) }
+  });
+  eq('an hour later is too late', late.status, 401);
+  const row = env._db.prepare('SELECT wallet FROM sites WHERE slug = ?').get('ripple');
+  eq('and nothing moved', row.wallet, held.address);
+}
+
+section('a customer part-way through paying holds the payout wallet still');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  await setHours(env, held.address, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, held.address, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const booking = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[0].starts, name: 'Mid', contact: '@mid' } });
+  eq('somebody is holding a time', booking.status, 200);
+
+  // Force the row back to how it looked before pay_to existed: those are the
+  // only rows that settle against whatever the wallet is at the time.
+  env._db.prepare('UPDATE bookings SET pay_to = NULL WHERE ref = ?').run(booking.body.ref);
+
+  const token = signIn(env, held.address);
+  const blocked = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('the change waits for them', blocked.status, 409);
+  ok('and says how many', blocked.body.outstanding >= 1, JSON.stringify(blocked.body));
+
+  // Once that row knows its own payee, there is nothing left to protect.
+  env._db.prepare('UPDATE bookings SET pay_to = ? WHERE ref = ?').run(held.address, booking.body.ref);
+  const allowed = await call(env, 'POST', '/api/site/payout/start',
+    { token, body: { site: 'ripple', newWallet: moving.address } });
+  eq('then it may go ahead', allowed.status, 200);
+}
+
+section('a customer pays the address they were shown, not the one in force later');
+{
+  const held = signer();
+  const moving = signer();
+  const env = freshEnv();
+  await create(env, { wallet: held.address });
+  await setHours(env, held.address, { site: 'ripple', open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] });
+  await addService(env, held.address, { site: 'ripple', ref: 'hour', name: 'An hour', mode: 'slot', minutes: 60, price: 100 });
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=hour&site=ripple')).body.slots;
+  const booking = await call(env, 'POST', '/api/booking/hold',
+    { body: { type: 'hour', site: 'ripple', startsAt: slots[0].starts, name: 'Quoted', contact: '@quoted' } });
+
+  // The wallet moves while they are still at the payment screen.
+  env._db.prepare('UPDATE sites SET wallet = ? WHERE slug = ?').run(moving.address, 'ripple');
+
+  pay({ from: wallet(702), usdc: booking.body.usdc, reference: booking.body.reference, to: held.address });
+  const watched = await call(env, 'GET', '/api/booking/watch?ref=' + booking.body.ref);
+  eq('paying the quoted address still books it', watched.body.status, 'paid');
 }
 
 finish();
