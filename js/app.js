@@ -8127,7 +8127,8 @@ function renderStaking() {
   if (!Wallet.pubkey) {
     card.hidden = true;
     if (connectBtn) connectBtn.hidden = false;
-    if (sub) sub.innerHTML = 'Connect your wallet and stake your Moon Rangers — <strong>100 Fox Points a day, for every Ranger you stake</strong>.';
+    if (sub) sub.innerHTML = 'Connect your wallet and stake your Moon Rangers — <strong>' +
+      STAKE_RATE_PER_DAY.toLocaleString() + ' Fox Points a day, for every Ranger you stake</strong>.';
     return;
   }
 

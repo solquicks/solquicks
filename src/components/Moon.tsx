@@ -851,13 +851,13 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
     // The page's own wording, until a wallet has been and gone.
     sub = (
       <>
-        Connect your wallet, stake your Moon Ranger, and earn <strong>100 Fox Points every day</strong> it stays staked.
+        Connect your wallet, stake your Moon Ranger, and earn <strong>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points every day</strong> it stays staked.
       </>
     );
   } else if (!pubkey) {
     sub = (
       <>
-        Connect your wallet and stake your Moon Rangers — <strong>100 Fox Points a day, for every Ranger you stake</strong>.
+        Connect your wallet and stake your Moon Rangers — <strong>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points a day, for every Ranger you stake</strong>.
       </>
     );
   } else if (rangerCount === -2) {
@@ -1138,7 +1138,7 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
         <div className="moon-perk">
           <span className="moon-perk-mark">◆</span>
           <span>
-            <b>100 Fox Points a day</b>, for every Ranger you stake.
+            <b>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points a day</b>, for every Ranger you stake.
           </span>
         </div>
         <div className="moon-perk">

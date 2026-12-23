@@ -1260,18 +1260,39 @@ try {
 } catch (e) { sectionError(e); }
 try {
   section('the Moon Rangers page: your own Rangers');
-  var mine = await page.evaluate(() => {
-    rangerList = [
-      { mint: 'a1', name: 'Ranger #7', image: 'https://cdn.test/7' },
-      { mint: 'a2', name: 'Ranger #8', image: 'https://cdn.test/8' }
-    ];
-    stakedMints = ['a1'];
-    stakedAt = { a1: Date.now() - 3 * 86400000 };
-    renderPicker();
-    return [...document.querySelectorAll('.rg-card')].map((c) => c.textContent.replace(/\s+/g, ' ').trim());
-  });
-  ok('a staked Ranger shows its days and points', /3 days · 300 pts/.test(mine[0]), JSON.stringify(mine));
+  // The clock is pinned for these. It used to read Date.now(), which was fine
+  // while one rate applied to all of history and broke the moment a second one
+  // started: "3 days ago" began to straddle the cutover, so the figure grew
+  // with every run and the suite failed on a date rather than on a change.
+  // Pinning also lets the second case assert the split exactly.
+  const CUT = Date.UTC(2026, 11, 23, 0, 0, 0);
+  const render = (now, stakedAtMs) => page.evaluate((args) => {
+    const real = Date.now;
+    Date.now = () => args.now;
+    try {
+      rangerList = [
+        { mint: 'a1', name: 'Ranger #7', image: 'https://cdn.test/7' },
+        { mint: 'a2', name: 'Ranger #8', image: 'https://cdn.test/8' }
+      ];
+      stakedMints = ['a1'];
+      stakedAt = { a1: args.stakedAt };
+      renderPicker();
+      return [...document.querySelectorAll('.rg-card')].map((c) => c.textContent.replace(/\s+/g, ' ').trim());
+    } finally {
+      Date.now = real;
+    }
+  }, { now: now, stakedAt: stakedAtMs });
+
+  // Three days wholly after the rate rose: 3 x 1,000.
+  var mine = await render(CUT + 10 * 86400000, CUT + 7 * 86400000);
+  ok('a staked Ranger shows its days and points', /3 days · 3,000 pts/.test(mine[0]), JSON.stringify(mine));
   ok('an unstaked one shows no earnings', !/pts/.test(mine[1]), JSON.stringify(mine));
+
+  // Three days straddling it: two at the old rate, one at the new. If the page
+  // ever reprices the past, this reads 3,000 instead of 1,200 and says so.
+  var across = await render(CUT + 86400000, CUT - 2 * 86400000);
+  ok('days before the rate rose are still shown at the old rate',
+    /3 days · 1,200 pts/.test(across[0]), JSON.stringify(across));
 
 } catch (e) { sectionError(e); }
 try {

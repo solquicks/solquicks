@@ -16,8 +16,11 @@ are the only items Claude cannot do.
 
 | | What | Why it blocks | How |
 |---|---|---|---|
-| **0.1** | **Resend API key** | No mail sends **at all**. Blocks sign-up codes, "someone bought your item", and the wishlist delivery-address request — the entire community side. | Free account at resend.com, paste the key. Claude sets `RESEND_API_KEY` as a Worker secret and verifies end to end. |
-| **0.2** | **Titan API keys** | User said they were getting these. | Paste them. |
+| **0.1** | **Resend API key** | No mail sends **at all**. Blocks sign-up codes, "someone bought your item", and the wishlist delivery-address request — the entire community side. | Free account at resend.com. The user sets it themselves with `cd worker && npx wrangler secret put RESEND_API_KEY` — **never paste a key into chat**. Claude and verifies end to end. Safe to set now: nothing is gated on it, so it switches nothing on for members. See 0.9. |
+| **0.9** | **Domain verification in Resend — DEFERRED, not refused (2026-12-23)** | Asked and answered "Not now". Until the GoDaddy DNS records are added, `EMAIL_FROM_VERIFIED` stays `"false"` and mail goes from `onboarding@resend.dev`, which only delivers to the Resend account owner. So the owner's own mail works — enough for a booking's calendar invite — and **no customer can be emailed at all**. Nothing may be built that depends on reaching a customer by mail; a paid booking has to confirm on its own page, with a reference. Do not report customer notifications as done while this is open. | The user's call, whenever they want it. Nothing is blocked on it except customer mail. |
+| **0.2** | **Titan API keys** | User said they were getting these. | Set each with `cd worker && npx wrangler secret put <NAME>` — **never paste a key into chat**. |
+| **0.10** | **`CALENDLY_TOKEN`** | The booking work needs it. Scopes, all three ticked at creation: `event_types:read` (open times, and looking the event up so the name and slug are never hard-coded), `scheduled_events:write` (the booking itself), `users:read` (our own account URI). Calendly shows the token once only. | `cd worker && npx wrangler secret put CALENDLY_TOKEN` — **never paste it into chat**. Safe to set at any time: nothing reads it yet, so it cannot affect CI or anything live. |
+| **0.11** | **Does the MC price include travel?** | The card promises flights and stay are on us. Customers will now pay up front, before a venue is agreed, so this has to be settled before the price goes live. | A yes or no. |
 | **0.3** | **Homepage direction** | See §3. Needs the user's eye before building. | Pick a direction, or react to the FTO iterations. |
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
@@ -26,7 +29,7 @@ are the only items Claude cannot do.
 
 ---
 
-## 1 — Creator swap revenue  ← **building now**
+## 1 — Creator swap revenue
 
 **Decided:** creator-favoured **75/25**, split inside the swap, atomically.
 
@@ -146,11 +149,70 @@ the Profile panel (where a member edits their own listings).
 
 ---
 
-## 6 — Open PRs
+## 5b — Bookings: Calendly, conflicts, and MC  ← **next**
+
+**The rule that shapes all of it, in the user's words:** a calendar clash must
+*never* stop someone booking or paying. "worst case is i reimburse them but 90%
+of the time i will move things around for the paid service."
+
+That rules Calendly out as the thing that puts bookings on the calendar:
+`POST /invitees` books against an event type's availability, so the clashing
+times and the multi-day MC — exactly what the user cares about — are what it
+will refuse. A 60-minute event type cannot express three days.
+
+- [ ] **Open times as a hint, never a gate.** `GET /event_type_available_times`
+      drives our own picker, replacing the 7am–11pm rule in `openSlots()`. Any
+      time stays choosable, including ones Calendly shows as busy.
+- [ ] **A clash says so before payment** — "solquicks will confirm the time with
+      you" — then takes payment as normal. **Never show what the clash is:** that
+      leaks the user's private calendar to a stranger.
+- [ ] **Flag, don't refuse.** The overlap check marks a booking "time to be
+      confirmed". The protection against charging one booking twice stays a
+      hard refusal — these two must not share a code path.
+- [ ] **Calendly first, invite second.** Try `POST /invitees`; on success email a
+      plain "booked and paid". On refusal or non-applicable, send an `.ics`.
+      Avoids the booking landing twice. A refusal is a normal outcome.
+- [ ] **Prove the invite lands** before relying on it — Gmail may not add an
+      invite from an unknown sender without the user accepting it. Keep
+      `calendarSync()` and `docs/google-calendar.md` until it is proven.
+- [ ] **`consult` gets a time before payment.** It is mode `'async'` today.
+- [ ] **MC pays up front:** 2 or 3 days and a start date, **$1,500 for up to 2,
+      $2,000 for 3**, worked out server-side from the day count — never trust the
+      browser. `MC_MAX_DAYS` becomes 3. Calendar entry spans the days bought.
+      Report which bundles include MC before touching their prices. Travel
+      wording waits on §0.11.
+- [ ] **Remove `CONSULT_CALENDLY` and the link in `Book.tsx`**, and the
+      `calendly.com/solquicks` URLs in `test/browser/site.test.mjs:1725` and
+      `worker/test/booking-api.test.mjs` (~956, 969, 973). The repo is public
+      and the link is private.
+- Free plan: `POST /invitees` works on it (release note 2026-11-03) at **5 calls
+  per user per day**, so retries must not burn through that. One event type
+  serves every timed service — put the service name and our reference on the
+  booking. Location is Google Meet. Calendly offers 4h notice / 60 days; our
+  24h / 30 days stays on top.
+- One test booking is approved by the user, to be cancelled right after. It
+  waits only on §0.10.
+
+---
+
+## 6 — Shipped since this list was written
+
+| What | PR |
+|---|---|
+| Staking 100 → **1,000** a day, split at `2026-12-23T00:00:00Z` so the past is not repriced; Season 1 on 1 April 2027 | [#121](https://github.com/solquicks/solquicks/pull/121) |
+| Security fixes — rate limits, database use, wishlist payment checks | [#117](https://github.com/solquicks/solquicks/pull/117) |
+| Swap page no longer looks like a phone on a desktop — **still needs the user's look** (§2) | [#120](https://github.com/solquicks/solquicks/pull/120) |
+| Wallet Manager and Wishlist back in the menu | [#115](https://github.com/solquicks/solquicks/pull/115) |
+
+---
+
+## 7 — Open PRs
 
 | PR | State |
 |---|---|
-| [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's, waiting its turn |
+| [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's. Now **conflicting** as well as its Secret-scan failure. |
+| [#118](https://github.com/solquicks/solquicks/pull/118) | Dependabot: axios |
+| [#119](https://github.com/solquicks/solquicks/pull/119) | Dependabot: axios |
 | [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect — draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
 
 ---
