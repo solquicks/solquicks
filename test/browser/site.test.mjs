@@ -1743,10 +1743,10 @@ try {
 
     // And if a link is ever configured, it takes over.
     await page.evaluate(() => showBookingDone(
-      { ref: 'FOX-CN0001', type: 'consult', calendly: 'https://calendly.com/solquicks/secret-hour' }, false, null));
+      { ref: 'FOX-CN0001', type: 'consult', calendly: 'https://calendly.com/not-a-real-account/not-a-real-slug' }, false, null));
     const pick = page.locator('a.bk-go', { hasText: 'Pick your hour' });
     eq('a configured link is handed over instead', await pick.count(), 1);
-    eq('pointing at the event', await pick.getAttribute('href'), 'https://calendly.com/solquicks/secret-hour');
+    eq('pointing at the event', await pick.getAttribute('href'), 'https://calendly.com/not-a-real-account/not-a-real-slug');
     ok('and it still asks what the call is about', await page.locator('#bk-brief-after').count() > 0);
 
     // Coming back later with only a reference

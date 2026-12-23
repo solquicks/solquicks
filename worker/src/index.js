@@ -4184,11 +4184,13 @@ async function openSlots(env, type) {
 // at Calendly must not be able to stop a sale; the most it can cost is a slot
 // shown without a note on it.
 //
-// Nothing about the account is written down here either. The event type is
-// looked up every time, because the live one is named "60 Minute Session" and
-// carries the slug `30min` -- a slug from when it was half as long. Code built
-// on either string would be code built on something untrue, and the scheduling
-// link is private while this repository is public.
+// Nothing about the account is written down here either -- not its name, not
+// its slug, not its URI. The event type is looked up every time, because on
+// the live account the name and the slug disagree: the slug is left over from
+// when the session was a different length, so code recognising the event by
+// either string would be code built on something untrue. The two together are
+// the scheduling link, which is private while this repository is public, so
+// neither appears here, in the tests, or in the list.
 const CALENDLY_API = 'https://api.calendly.com';
 const CALENDLY_TYPE_TTL_MS = 60 * 60000;
 const CALENDLY_TIMES_TTL_MS = 5 * 60000;

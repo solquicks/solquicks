@@ -18,19 +18,22 @@ async function call(env, method, path, opts = {}) {
   return rawCall(env, method, path, opts);
 }
 
-const HOST = 'https://api.calendly.com/users/eeef592f-c631-48dd-9768-f19c726e8ecb';
-const TYPE = 'https://api.calendly.com/event_types/ab77e537-92bc-40b3-995b-80ee5a40b0b1';
+const HOST = 'https://api.calendly.com/users/00000000-0000-4000-8000-00000000host';
+const TYPE = 'https://api.calendly.com/event_types/00000000-0000-4000-8000-00000000type';
 
-// Shaped on the live account, read from Calendly on 2026-12-23. The name and
-// the slug disagree on purpose: the real event type is called "60 Minute
-// Session" and its slug is `30min`, left over from when it was half as long.
-// Any code that recognised this event by either string would be wrong, so the
-// fixture keeps the disagreement.
+// Shaped on the live account, but every value here is invented: the real name,
+// slug and URIs are deliberately absent, because the account's page name and
+// the event's slug together are the private scheduling link.
+//
+// What the fixture does keep is the shape that matters -- a name and a slug
+// that disagree, as they do on the live account, where the slug is left from
+// when the session was a different length. Code recognising the event by
+// either string would be wrong, so the disagreement has to be testable.
 const liveType = {
-  uri: TYPE, name: '60 Minute Session', slug: '30min', active: true,
+  uri: TYPE, name: 'Ninety Minute Session', slug: 'half-hour', active: true,
   admin_managed: false, type: 'StandardEventType', duration: 60,
   start_time_increment: 30, position: 0,
-  scheduling_url: 'https://calendly.com/private-link-that-must-not-leak/30min'
+  scheduling_url: 'https://calendly.com/not-a-real-account/not-a-real-slug'
 };
 
 function stub({ times = [], types = [liveType], me = { resource: { uri: HOST, timezone: 'America/New_York' } } }) {
@@ -43,7 +46,7 @@ function stub({ times = [], types = [liveType], me = { resource: { uri: HOST, ti
           status: 'available', invitees_remaining: 1,
           start_time: new Date(t).toISOString(),
           // Carried in the fixture precisely because the worker must drop it.
-          scheduling_url: 'https://calendly.com/private-link-that-must-not-leak/30min/x',
+          scheduling_url: 'https://calendly.com/not-a-real-account/not-a-real-slug/x',
           unavailability_reasons: null
         }))
       };

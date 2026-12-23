@@ -299,9 +299,12 @@ will refuse. A 60-minute event type cannot express three days.
 - [ ] **Remove `CONSULT_CALENDLY` and the link in `Book.tsx`**, and the
       `calendly.com/solquicks` URLs in the tests. One correction: those test
       URLs are **made up**, not the private link — they read
-      `calendly.com/solquicks/secret-hour`, and the real event's slug is
-      something else entirely. So this is tidying a misleading fixture, not
-      closing a leak. Still worth doing.
+      an invented path, not the private one. So this is tidying a misleading
+      fixture rather than closing a leak — though the account's own page name
+      was in them, which is half of the link, so they are being changed anyway.
+      **Never write the event's slug down**: with the page name it forms the
+      private link, and the user's rule is that it is not to be accessible
+      anywhere on the site.
 - Free plan: `POST /invitees` works on it (release note 2026-11-03) at **5 calls
   per user per day**, so retries must not burn through that. One event type
   serves every timed service — put the service name and our reference on the
@@ -311,9 +314,11 @@ will refuse. A 60-minute event type cannot express three days.
   waits only on §0.10.
 
 **Read half shipped 2026-12-23.** `calendlyEventType()` looks the event up every
-time rather than naming it: the live one is called "60 Minute Session" and its
-slug is `30min`, left from when it was half as long, so anything built on either
-string would have been built on something untrue. `calendlyOpenTimes()` returns
+time rather than naming it: on the live account the name and the slug
+disagree, the slug being left from when the session was a different length, so
+anything built on either string would have been built on something untrue.
+Neither string is recorded here — together with the account's page name they
+are the private scheduling link. `calendlyOpenTimes()` returns
 a Set of instants, or `null` when the question could not be asked at all —
 those two must never be confused, because treating `null` as an empty set would
 tell every visitor the calendar is full whenever it is merely unreachable. The
