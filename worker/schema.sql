@@ -574,3 +574,60 @@ CREATE TABLE IF NOT EXISTS game_ranked_results (
   rating_after INTEGER NOT NULL,
   at INTEGER NOT NULL,
   PRIMARY KEY (match_id, wallet));
+
+-- A creator's own rate card.
+--
+-- Until a site has rows here it sells no services at all: /api/booking/types
+-- answers with an empty card rather than falling back to solquicks's own. A
+-- creator who has not set their prices must never be quietly selling mine at
+-- my prices into their wallet.
+--
+-- `ref` is what the page and a hold use to name a service, and it is unique
+-- per site rather than globally, so two creators may both have a "space".
+CREATE TABLE IF NOT EXISTS site_services (
+  id TEXT PRIMARY KEY,
+  site_slug TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  name TEXT NOT NULL,
+  -- 'slot' picks a time, 'async' is agreed afterwards, 'enquiry' takes no money
+  mode TEXT NOT NULL,
+  minutes INTEGER NOT NULL DEFAULT 60,
+  price_usd REAL NOT NULL,
+  blurb TEXT,
+  includes TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_services_ref ON site_services(site_slug, ref);
+CREATE INDEX IF NOT EXISTS idx_site_services_site ON site_services(site_slug, active, sort);
+
+-- A creator's own merch.
+--
+-- This site's shop is one product read from store.fun's public feed, and the
+-- buying happens over there. A creator's is the same idea: they list what they
+-- sell and where it is bought. We do not take the payment, for them or for
+-- ourselves, so this is a catalogue rather than a checkout.
+--
+-- The point of the table is that /api/store?site=... must never answer with
+-- solquicks's plushie. A creator who has listed nothing has an empty shop.
+CREATE TABLE IF NOT EXISTS site_products (
+  id TEXT PRIMARY KEY,
+  site_slug TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  name TEXT NOT NULL,
+  price_usdc REAL NOT NULL,
+  -- where it is actually bought; null means "ask me"
+  url TEXT,
+  image TEXT,
+  -- null means they do not count stock
+  quantity INTEGER,
+  sold INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_products_ref ON site_products(site_slug, ref);
+CREATE INDEX IF NOT EXISTS idx_site_products_site ON site_products(site_slug, active, sort);

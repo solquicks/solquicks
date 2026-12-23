@@ -974,6 +974,7 @@ const RATE_RULES = [
   // visit to the dashboard; changing is a deliberate act and far rarer.
   { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
+  { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1271,7 +1272,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-creator-can-change-their-own-site-2026-12-23';
+const BUILD = 'a-creator-sells-their-own-merch-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1591,6 +1592,59 @@ async function storeProduct() {
     return out;
   }
 }
+/// A creator's own shop.
+///
+/// This site's shop is one product from store.fun's feed; a creator's is the
+/// rows they have listed. There is no fallback to mine, deliberately: a
+/// creator who has listed nothing has an empty shop, rather than a shop full
+/// of my plushies pointing at my checkout.
+async function siteProducts(env, site) {
+  if (!site) return [];
+  const got = await env.DB.prepare(
+    'SELECT ref, name, price_usdc, url, image, quantity, sold FROM site_products ' +
+    'WHERE site_slug = ? AND active = 1 ORDER BY sort, created_at'
+  ).bind(site).all();
+  return (got.results || []).map(function (r) {
+    const q = r.quantity === null || r.quantity === undefined ? null : Number(r.quantity);
+    const sold = Number(r.sold) || 0;
+    return {
+      ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+      url: r.url || null, image: r.image || null,
+      quantity: q, sold: sold,
+      // Null quantity means they do not count stock, which is not the same as
+      // none left -- so neither available nor soldOut pretends to know.
+      available: q === null ? null : Math.max(0, q - sold),
+      soldOut: q === null ? false : sold >= q
+    };
+  });
+}
+
+/// What a creator may call a product. Same rule as a service's short name, so
+/// a link made from one reads like a link made from the other.
+function productProblem(body) {
+  const ref = String((body && body.ref) || '').trim().toLowerCase();
+  const bad = serviceRefProblem(ref);
+  if (bad) return bad;
+  if (!String((body && body.name) || '').trim()) return 'give it a name people will read';
+  const price = Number(body && body.price);
+  if (!isFinite(price) || price <= 0) return 'give it a price';
+  if (price > 100000) return 'that price is too high to list here';
+  if (body.url !== undefined && body.url !== null && body.url !== '' &&
+      !/^https:\/\/[^\s]+$/i.test(String(body.url))) {
+    return 'the link where it is bought must be https';
+  }
+  // Same rule as an avatar: an https picture or one sent directly, never SVG.
+  const badImage = avatarProblem(String((body && body.image) || '').trim());
+  if (badImage) return badImage;
+  if (body.quantity !== undefined && body.quantity !== null && body.quantity !== '') {
+    const q = Number(body.quantity);
+    if (!isFinite(q) || q < 0 || q > 1000000) return 'that is not a number of items';
+  }
+  return null;
+}
+
+const PRODUCT_MAX_PER_SITE = 60;
+
 // Bucket edges for a 436-piece collection. Whale is deliberately reachable —
 // the point is to show the shape of the holder base, not to flatter anyone.
 const WHALE_MIN = 10;
@@ -2869,6 +2923,13 @@ const LAUNCH_FEATURES = [
   { id: 'games',     name: 'Games',     earns: true,  live: false, blurb: 'Games worth playing, with something real to win.' },
   { id: 'referrals', name: 'Referrals', earns: true,  live: false, blurb: 'Platforms you use, and what your audience gets for joining.' }
 ];
+/// The features a site may actually carry. The ones marked `live: false` are
+/// published to the setup page so it can show what is coming, but a site that
+/// listed one would render a tab leading nowhere -- so they are not accepted.
+function liveFeatureIds() {
+  return LAUNCH_FEATURES.filter(function (f) { return f.live; }).map(function (f) { return f.id; });
+}
+
 // IANA's RDAP bootstrap: every TLD mapped to its registry, republished daily.
 // rdap.org was used for this and only ever answered with a 302 to the real
 // registry, which the lookup read as "the registry did not answer" — so every
@@ -3794,6 +3855,16 @@ function siteOrigin(siteSlug) {
   return siteSlug ? 'https://' + siteSlug + '.solquicks.com' : 'https://solquicks.com';
 }
 
+/// Whether this wallet owns this site. One place, so an endpoint added later
+/// cannot get the check subtly wrong.
+async function ownsSite(env, siteSlug, wallet) {
+  if (!siteSlug || !wallet) return false;
+  const row = await env.DB.prepare(
+    'SELECT 1 AS yes FROM sites WHERE slug = ? AND wallet = ?'
+  ).bind(siteSlug, wallet).first();
+  return !!row;
+}
+
 async function treasuryFor(env, siteSlug) {
   if (!siteSlug) return env.TREASURY_WALLET || null;
   const row = await env.DB.prepare("SELECT wallet FROM sites WHERE slug = ? AND status = 'live'")
@@ -4110,8 +4181,75 @@ const BOOKING_POLICY = {
     HOLD_MINUTES + ' minutes while you pay.'
 };
 
-function bookingType(id) {
-  return BOOKING_TYPES.find(function (t) { return t.id === id; }) || null;
+/// A creator's stored service, in the shape the rest of the booking code
+/// already expects from BOOKING_TYPES. Built field by field so a column added
+/// later cannot ride along into a page.
+function serviceShape(r) {
+  let includes = [];
+  try { const j = JSON.parse(r.includes || '[]'); if (Array.isArray(j)) includes = j; } catch (e) { includes = []; }
+  return {
+    id: r.ref, name: r.name, mode: r.mode,
+    minutes: r.minutes, price: r.price_usd,
+    blurb: r.blurb || '', includes: includes
+  };
+}
+
+/// The rate card a request is about.
+///
+/// No site means this one, whose card is the constant above. A site means that
+/// creator's own rows and nothing else: a creator who has set nothing up sells
+/// nothing, rather than selling my services at my prices into their wallet.
+/// That fallback is the whole reason this function exists, so it must never be
+/// added back as a convenience.
+async function serviceCard(env, site) {
+  if (!site) return BOOKING_TYPES;
+  const got = await env.DB.prepare(
+    'SELECT ref, name, mode, minutes, price_usd, blurb, includes FROM site_services ' +
+    'WHERE site_slug = ? AND active = 1 ORDER BY sort, created_at'
+  ).bind(site).all();
+  return (got.results || []).map(serviceShape);
+}
+
+/// One service from whichever card applies. Every price the server charges is
+/// read through here, so a price on a page can never become a price we take.
+async function bookingTypeFor(env, site, id) {
+  const card = await serviceCard(env, site);
+  return card.find(function (t) { return t.id === id; }) || null;
+}
+
+/// What a creator may call a service. Short, typeable, and its own namespace
+/// per site, so two creators may both have a "space".
+function serviceRefProblem(ref) {
+  if (!ref) return 'give it a short name for the link';
+  if (ref.length > 32) return 'that short name is too long — 32 characters or fewer';
+  if (!/^[a-z0-9-]+$/.test(ref)) return 'lower case letters, numbers and dashes only';
+  if (/^-|-$/.test(ref)) return 'it cannot start or end with a dash';
+  return null;
+}
+
+const SERVICE_MODES = ['slot', 'async', 'enquiry'];
+const SERVICE_MAX_PER_SITE = 24;
+
+/// What is wrong with a service a creator typed, as a sentence, or null.
+function serviceProblem(body) {
+  const bad = serviceRefProblem(String((body && body.ref) || '').trim().toLowerCase());
+  if (bad) return bad;
+  if (!String((body && body.name) || '').trim()) return 'give it a name people will read';
+  if (SERVICE_MODES.indexOf(body && body.mode) < 0) return 'say whether people pick a time, or you agree one after';
+  const price = Number(body && body.price);
+  // An enquiry takes no money, so zero is the only price it may have.
+  if (body.mode === 'enquiry') {
+    if (price) return 'an enquiry cannot have a price';
+  } else {
+    if (!isFinite(price) || price <= 0) return 'give it a price';
+    if (price > 100000) return 'that price is too high to take here';
+  }
+  const minutes = Number(body && body.minutes);
+  if (body.mode === 'slot' && (!isFinite(minutes) || minutes <= 0 || minutes > 1440)) {
+    return 'say how long it takes, in minutes';
+  }
+  if (body.includes !== undefined && !Array.isArray(body.includes)) return 'what it includes is a list';
+  return null;
 }
 
 /// SOL/USD, cached for five minutes. Bookings are quoted, not streamed, so a
@@ -4897,10 +5035,12 @@ async function refundUnhonourableLines(env, column, ref, signature) {
   if (bookings.meta.changes) {
     stuck.push(bookings.meta.changes + ' booking(s)');
     const rows = await env.DB.prepare(
-      'SELECT ref, type_id, starts_at FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
+      'SELECT ref, type_id, starts_at, site_slug FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
     ).bind(ref, now).all();
     for (const r of (rows && rows.results) || []) {
-      const t = bookingType(r.type_id);
+      // Named from the card it was sold off, so a creator's refund says the
+      // creator's service rather than whatever ours happens to call that id.
+      const t = await bookingTypeFor(env, r.site_slug || null, r.type_id);
       lines.push({ kind: 'booking', ref: r.ref, what: (t && t.name) || r.type_id || 'a booking', startsAt: r.starts_at || null });
     }
   }
@@ -5342,7 +5482,7 @@ async function calendarSync(env, kindName, ref) {
     if (!row || !row.starts_at) return { ok: false, skipped: 'nothing to schedule' };
     if (row.status !== 'paid' && row.status !== 'confirmed') return { ok: false, skipped: row.status };
 
-    const type = bookingType(row.type_id);
+    const type = await bookingTypeFor(env, row.site_slug || null, row.type_id);
     const body = gcalEvent(row, type);
     const token = await gcalToken(env);
     const cal = encodeURIComponent(env.GCAL_CALENDAR_ID);
@@ -6655,6 +6795,18 @@ export default {
       }
 
       if (path === '/api/store' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        if (site) {
+          // Not cached at the edge. The cache key below is built from a fixed
+          // path, so a cached creator shop would be served to every other
+          // site -- and this read is one cheap query, not an outside feed.
+          const products = await siteProducts(env, site);
+          return json(request, env, {
+            // Null, never mine: a creator who has listed nothing has an empty
+            // shop. `products` is the list the page draws.
+            product: null, products: products, empty: products.length === 0
+          });
+        }
         const cache = caches.default;
         const key = new Request(new URL('/api/store', url.origin).toString(), request);
         const hit = await cache.match(key);
@@ -6664,7 +6816,10 @@ export default {
         // Worth a line in the log every time the feed is still refusing us, so
         // "the numbers are hand-kept" does not quietly become permanent.
         if (!product.live) await logError(env, 'store.feed', product.why || 'using fallback');
-        const res = json(request, env, { product: product });
+        // `products` as well as `product`, so a page can read the same shape
+        // whichever shop it is drawing. `product` stays for what already
+        // reads it.
+        const res = json(request, env, { product: product, products: [product], empty: false });
         const cached = new Response(res.body, res);
         cached.headers.set('Cache-Control', 'public, max-age=600');
         ctx.waitUntil(cache.put(key, cached.clone()));
@@ -8230,7 +8385,7 @@ export default {
           return json(request, env, { error: 'the same page twice is still one page' }, 400);
         }
 
-        const offered = LAUNCH_FEATURES.map(function (f) { return f.id; });
+        const offered = liveFeatureIds();
         const unknown = top.concat(more).filter(function (t) { return offered.indexOf(t) < 0; });
         if (unknown.length) return json(request, env, { error: 'not something you can put on a site' }, 400);
         if (more.some(function (t) { return top.indexOf(t) >= 0; })) {
@@ -8440,7 +8595,7 @@ export default {
           }
           if (top.length !== 3) return json(request, env, { error: 'pick exactly three for the top bar' }, 400);
           if (more.length > 12) return json(request, env, { error: 'that is more pages than a site can hold' }, 400);
-          const offered = LAUNCH_FEATURES.map(function (f) { return f.id; });
+          const offered = liveFeatureIds();
           if (top.concat(more).some(function (t) { return offered.indexOf(t) < 0; })) {
             return json(request, env, { error: 'not something you can put on a site' }, 400);
           }
@@ -8467,6 +8622,206 @@ export default {
         if (done.meta.changes !== 1) {
           return json(request, env, { error: 'no site of yours by that name' }, 404);
         }
+        return json(request, env, { ok: true });
+      }
+
+      // A creator's rate card, as the creator sees it. The public read at
+      // /api/booking/types shows only what is switched on; this shows
+      // everything they have, so the dashboard can switch one back on.
+      if (path === '/api/site/services' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const got = await env.DB.prepare(
+          'SELECT ref, name, mode, minutes, price_usd, blurb, includes, active, sort ' +
+          'FROM site_services WHERE site_slug = ? ORDER BY sort, created_at'
+        ).bind(site).all();
+        return json(request, env, {
+          services: (got.results || []).map(function (r) {
+            return Object.assign(serviceShape(r), { active: !!r.active, sort: r.sort });
+          })
+        });
+      }
+
+      // Add a service or change one, by its short name. One endpoint rather
+      // than two: to the creator it is the same form either way, and a
+      // separate "add" would be a second place for the same rules to drift.
+      if (path === '/api/site/services' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const bad = serviceProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+
+        const ref = String(body.ref).trim().toLowerCase();
+        const existing = await env.DB.prepare(
+          'SELECT id FROM site_services WHERE site_slug = ? AND ref = ?'
+        ).bind(site, ref).first();
+        if (!existing) {
+          const count = await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM site_services WHERE site_slug = ?'
+          ).bind(site).first();
+          if (count && count.n >= SERVICE_MAX_PER_SITE) {
+            return json(request, env, { error: 'that is as many services as one site can list' }, 400);
+          }
+        }
+
+        const now = Date.now();
+        const price = body.mode === 'enquiry' ? 0 : Number(body.price);
+        const minutes = body.mode === 'slot' ? Math.round(Number(body.minutes)) : 60;
+        const includes = JSON.stringify(
+          (Array.isArray(body.includes) ? body.includes : [])
+            .slice(0, 20)
+            .map(function (x) { return String(x).trim().slice(0, 120); })
+            .filter(Boolean)
+        );
+        const row = [
+          site, ref,
+          String(body.name).trim().slice(0, 80),
+          body.mode, minutes, price,
+          String(body.blurb || '').trim().slice(0, 600) || null,
+          includes,
+          body.active === false ? 0 : 1,
+          Math.max(0, Math.min(999, Math.round(Number(body.sort) || 0)))
+        ];
+
+        if (existing) {
+          await env.DB.prepare(
+            'UPDATE site_services SET name = ?, mode = ?, minutes = ?, price_usd = ?, blurb = ?, ' +
+            'includes = ?, active = ?, sort = ?, updated_at = ? WHERE site_slug = ? AND ref = ?'
+          ).bind(row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], now, site, ref).run();
+        } else {
+          await env.DB.prepare(
+            'INSERT INTO site_services (id, site_slug, ref, name, mode, minutes, price_usd, blurb, ' +
+            'includes, active, sort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          ).bind(newId('svc'), row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], now, now).run();
+        }
+        return json(request, env, { ok: true, ref: ref, added: !existing });
+      }
+
+      // Taking a service off the card does not delete it: bookings already
+      // sold refer to it by name, and a refund or a calendar entry still has
+      // to be able to say what was bought.
+      if (path === '/api/site/services/remove' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const ref = String(body.ref || '').trim().toLowerCase();
+        if (!site || !ref) return json(request, env, { error: 'which service?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const done = await env.DB.prepare(
+          'UPDATE site_services SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
+        ).bind(Date.now(), site, ref).run();
+        if (done.meta.changes !== 1) return json(request, env, { error: 'no service of yours by that name' }, 404);
+        return json(request, env, { ok: true });
+      }
+
+      // A creator's shop, as the creator sees it: everything, including what
+      // they have taken down.
+      if (path === '/api/site/products' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const got = await env.DB.prepare(
+          'SELECT ref, name, price_usdc, url, image, quantity, sold, active, sort ' +
+          'FROM site_products WHERE site_slug = ? ORDER BY sort, created_at'
+        ).bind(site).all();
+        return json(request, env, {
+          products: (got.results || []).map(function (r) {
+            return {
+              ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+              url: r.url || null, image: r.image || null,
+              quantity: r.quantity === null || r.quantity === undefined ? null : Number(r.quantity),
+              sold: Number(r.sold) || 0,
+              active: !!r.active, sort: r.sort
+            };
+          })
+        });
+      }
+
+      if (path === '/api/site/products' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const bad = productProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+
+        const ref = String(body.ref).trim().toLowerCase();
+        const existing = await env.DB.prepare(
+          'SELECT id FROM site_products WHERE site_slug = ? AND ref = ?'
+        ).bind(site, ref).first();
+        if (!existing) {
+          const count = await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM site_products WHERE site_slug = ?'
+          ).bind(site).first();
+          if (count && count.n >= PRODUCT_MAX_PER_SITE) {
+            return json(request, env, { error: 'that is as many things as one shop can list' }, 400);
+          }
+        }
+
+        const now = Date.now();
+        const name = String(body.name).trim().slice(0, 80);
+        const price = Math.round(Number(body.price) * 100) / 100;
+        const link = body.url ? String(body.url).trim().slice(0, 400) : null;
+        const image = String(body.image || '').trim() || null;
+        const qty = (body.quantity === undefined || body.quantity === null || body.quantity === '')
+          ? null : Math.round(Number(body.quantity));
+        const active = body.active === false ? 0 : 1;
+        const sort = Math.max(0, Math.min(999, Math.round(Number(body.sort) || 0)));
+
+        if (existing) {
+          // `sold` is deliberately not settable: it is a count of what has
+          // happened, not a field.
+          await env.DB.prepare(
+            'UPDATE site_products SET name = ?, price_usdc = ?, url = ?, image = ?, quantity = ?, ' +
+            'active = ?, sort = ?, updated_at = ? WHERE site_slug = ? AND ref = ?'
+          ).bind(name, price, link, image, qty, active, sort, now, site, ref).run();
+        } else {
+          await env.DB.prepare(
+            'INSERT INTO site_products (id, site_slug, ref, name, price_usdc, url, image, quantity, ' +
+            'sold, active, sort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+          ).bind(newId('prd'), site, ref, name, price, link, image, qty, active, sort, now, now).run();
+        }
+        return json(request, env, { ok: true, ref: ref, added: !existing });
+      }
+
+      if (path === '/api/site/products/remove' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const ref = String(body.ref || '').trim().toLowerCase();
+        if (!site || !ref) return json(request, env, { error: 'which thing?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const done = await env.DB.prepare(
+          'UPDATE site_products SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
+        ).bind(Date.now(), site, ref).run();
+        if (done.meta.changes !== 1) return json(request, env, { error: 'nothing of yours by that name' }, 404);
         return json(request, env, { ok: true });
       }
 
@@ -9055,32 +9410,41 @@ export default {
 
       // ── public: the rate card ──
       if (path === '/api/booking/types' && request.method === 'GET') {
+        const site = siteOf(url, null);
         const wallet = await getSession(request, env).catch(function () { return null; });
-        const holder = wallet ? await perkTier(env, wallet) : null;
+        // A Moon Rangers perk is mine to give. Letting it come off a creator's
+        // price would be spending their money on my marketing, so on their
+        // site nobody is a holder.
+        const holder = (!site && wallet) ? await perkTier(env, wallet) : null;
+        const card = await serviceCard(env, site);
         return json(request, env, {
-          types: BOOKING_TYPES.map(function (t) {
+          // Empty on a creator's site until they add their own. Never mine.
+          types: card.map(function (t) {
             // The hour is arranged by hand. If a scheduling link is ever
             // configured it is carried on the type and the page offers it the
             // moment the hour is paid for, instead of asking for availability.
-            return t.id === 'consult' && env.CONSULT_CALENDLY
+            return !site && t.id === 'consult' && env.CONSULT_CALENDLY
               ? Object.assign({}, t, { calendly: env.CONSULT_CALENDLY }) : t;
           }),
+          // True only where the creator has not set anything up yet, so the
+          // page can say so instead of drawing an empty rate card.
+          empty: card.length === 0,
           policy: BOOKING_POLICY,
           rushHours: RUSH_HOURS,
           rushPct: RUSH_PCT,
-          holderDiscountPct: HOLDER_DISCOUNT_PCT,
+          holderDiscountPct: site ? 0 : HOLDER_DISCOUNT_PCT,
           holder: !!holder,
           tier: holder,
           // What comes off for this wallet in particular, so the page does not
           // have to know which perk beats which.
           discountPct: discountPctFor(holder),
           // A creator's own site quotes their wallet, not mine.
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await treasuryFor(env, site)
         });
       }
 
       if (path === '/api/booking/slots' && request.method === 'GET') {
-        const type = bookingType(url.searchParams.get('type'));
+        const type = await bookingTypeFor(env, siteOf(url, null), url.searchParams.get('type'));
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
         const slots = await openSlots(env, type);
         // The site's own hours still decide which slots exist at all; Calendly
@@ -9106,7 +9470,27 @@ export default {
       // exists so the price cannot move between choosing and paying.
       if (path === '/api/booking/hold' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
-        const type = bookingType(body.type);
+        // Read before the type, because which card the price comes off is part
+        // of what makes it the right price.
+        const site = siteOf(url, body);
+        // Written now and never changed: it decides the wallet this is settled
+        // against, and a booking whose treasury could move after the fact is a
+        // booking that could be paid to the wrong person.
+        //
+        // Checked before the service, because "this site cannot be paid" is
+        // both truer and more useful than "no such service" -- it is the same
+        // answer whatever was asked for.
+        //
+        // A named site with no wallet is a site that cannot be paid, and
+        // holding a slot on it would waste somebody's time. This site with no
+        // treasury configured is a different thing: the hold still works and
+        // it is the confirm that refuses, which is how it behaved before any
+        // of this and what an enquiry -- which needs no payment at all --
+        // relies on.
+        const payTo = await treasuryFor(env, site);
+        if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+
+        const type = await bookingTypeFor(env, site, body.type);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         const name = String(body.name || '').trim().slice(0, 120);
@@ -9136,7 +9520,8 @@ export default {
             return json(request, env, { error: 'you are holding as many times as anyone can at once — pay for those or let them lapse first' }, 409);
           }
         }
-        const holder = wallet ? await perkTier(env, wallet) : null;
+        // As above: my perk never comes off a creator's price.
+        const holder = (!site && wallet) ? await perkTier(env, wallet) : null;
         const q = quoteFor(type, startsAt, holder);
         // Paid in USDC, so no exchange rate is needed — and a SOL price feed
         // being down can no longer refuse someone paying in dollars.
@@ -9149,19 +9534,6 @@ export default {
         // same hour arriving together would both pass the read. So the insert
         // re-checks inside a single statement, which the database runs
         // atomically, and only one of them can land.
-        // Written now and never changed: it decides the wallet this is settled
-        // against, and a booking whose treasury could move after the fact is a
-        // booking that could be paid to the wrong person.
-        const site = siteOf(url, body);
-        const payTo = await treasuryFor(env, site);
-        // A named site with no wallet is a site that cannot be paid, and
-        // holding a slot on it would waste somebody's time. This site with no
-        // treasury configured is a different thing: the hold still works and
-        // it is the confirm that refuses, which is how it behaved before any
-        // of this and what an enquiry — which needs no payment at all — relies
-        // on.
-        if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
-
         const guard = type.mode === 'slot' ? ' WHERE NOT EXISTS (' + OVERLAPS_LIVE_BOOKING + ')' : '';
         const inserted = await env.DB.prepare(
           'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
@@ -9183,7 +9555,7 @@ export default {
           reference: reference,
           type: type.id,
           mode: type.mode,
-          calendly: type.id === 'consult' ? (env.CONSULT_CALENDLY || null) : null,
+          calendly: (!site && type.id === 'consult') ? (env.CONSULT_CALENDLY || null) : null,
           startsAt: startsAt,
           minutes: type.minutes,
           quote: q,
@@ -9502,7 +9874,10 @@ export default {
         const body = await request.json().catch(function () { return {}; });
         const bundle = bundleById(String(body.bundle || '').trim());
         if (!bundle) return json(request, env, { error: 'unknown bundle' }, 400);
-        const type = bookingType(bundle.typeId);
+        // Bundles are this site's own product. Going through the card rather
+        // than the constant means a creator's site asking for one finds no
+        // such service and is refused, instead of selling mine.
+        const type = await bookingTypeFor(env, siteOf(url, body), bundle.typeId);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         const name = String(body.name || '').trim().slice(0, 120);
@@ -9645,7 +10020,7 @@ export default {
         }
         if (credits.left < 1) return json(request, env, { error: 'every session in that bundle is booked' }, 409);
 
-        const type = bookingType(b.type_id);
+        const type = await bookingTypeFor(env, b.site_slug || null, b.type_id);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         if (type.mode === 'slot') {
@@ -9686,7 +10061,7 @@ export default {
         const b = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (!b) return json(request, env, { error: 'no bundle with that reference' }, 404);
         const credits = await bundleCredits(env, b);
-        const type = bookingType(b.type_id);
+        const type = await bookingTypeFor(env, b.site_slug || null, b.type_id);
         const mine = b.wallet ? await ownsRow(request, env, b) : false;
         const sess = await bundleSessions(env, ref);
         return json(request, env, {
@@ -9728,7 +10103,7 @@ export default {
         // so the one box on the page finds either.
         const p = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (p) {
-          const type = bookingType(p.type_id);
+          const type = await bookingTypeFor(env, p.site_slug || null, p.type_id);
           const mineP = p.wallet ? await ownsRow(request, env, p) : false;
           const sessP = await bundleSessions(env, p.ref);
           return json(request, env, {
