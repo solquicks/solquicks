@@ -48,6 +48,9 @@ chain.rdap = registries;
 const addService = (env, w, body) =>
   call(env, 'POST', '/api/site/services', { token: signIn(env, w), body });
 
+const addProduct = (env, w, body) =>
+  call(env, 'POST', '/api/site/products', { token: signIn(env, w), body });
+
 const slug = (env, s) => call(env, 'GET', '/api/launch/slug?s=' + encodeURIComponent(s));
 const domain = (env, n) => call(env, 'GET', '/api/launch/domain?name=' + encodeURIComponent(n));
 
@@ -823,6 +826,133 @@ section('a page that is not built cannot be put on a site');
   ok('the setup page is still told about them, with the flag',
     offered.some((f) => f.live === false) && offered.some((f) => f.live === true),
     JSON.stringify(offered.map((f) => [f.id, f.live])));
+}
+
+section('a creator sells their own merch, never mine');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const theirs = () => call(env, 'GET', '/api/store?site=ripple');
+
+  const empty = await theirs();
+  eq('a new site has an empty shop', JSON.stringify(empty.body.products), '[]');
+  eq('and says so', empty.body.empty, true);
+  // The failure this exists to stop: my plushie, at my price, pointing at my
+  // checkout, on somebody else's page.
+  eq('and my product is not sitting in it', empty.body.product, null);
+
+  const mine = await call(env, 'GET', '/api/store');
+  ok('my own shop still has my product', !!mine.body.product, JSON.stringify(mine.body));
+  ok('and offers it as a list too, so a page can read one shape',
+    Array.isArray(mine.body.products) && mine.body.products.length === 1);
+  eq('my shop is not empty', mine.body.empty, false);
+
+  await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, url: 'https://shop.test/hoodie', quantity: 10 });
+  const one = await theirs();
+  eq('what they listed is what their shop shows', one.body.products.length, 1);
+  eq('under their name', one.body.products[0].name, 'Their Hoodie');
+  eq('at their price', one.body.products[0].priceUsdc, 65);
+  eq('pointing where they sell it', one.body.products[0].url, 'https://shop.test/hoodie');
+  eq('with their stock', one.body.products[0].available, 10);
+  eq('their shop is no longer empty', one.body.empty, false);
+  eq('and my product is still not in it', one.body.product, null);
+}
+
+section('a creator shop is not served to the wrong site');
+{
+  // /api/store caches at the edge on a key built from a fixed path. A cached
+  // creator shop would have been handed to every other site, so creator
+  // shops are not cached there at all.
+  const env = freshEnv();
+  env._db.prepare('INSERT INTO launch_invites (code, note, created_at) VALUES (?, ?, ?)').run('FOX-TWO', 'demo', 1);
+  await create(env, {});
+  await create(env, { code: 'FOX-TWO', slug: 'eddy', name: 'Eddy', domain: 'eddy.io', wallet: wallet(502) });
+  await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65 });
+
+  const a = await call(env, 'GET', '/api/store?site=ripple');
+  const b = await call(env, 'GET', '/api/store?site=eddy');
+  eq('the first site sees its own', a.body.products.length, 1);
+  eq('the second sees none of it', b.body.products.length, 0);
+  eq('and is told its shop is empty', b.body.empty, true);
+
+  const c = await call(env, 'GET', '/api/store');
+  ok('and my own shop is unaffected by either', !!c.body.product, JSON.stringify(c.body));
+}
+
+section('only the creator stocks their own shop');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const item = { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65 };
+
+  eq('a stranger cannot list something in their shop', (await addProduct(env, wallet(501), item)).status, 404);
+  eq('nor can somebody signed out',
+    (await call(env, 'POST', '/api/site/products', { token: null, body: item })).status, 401);
+  eq('nothing was listed', (await call(env, 'GET', '/api/store?site=ripple')).body.products.length, 0);
+
+  eq('the owner can', (await addProduct(env, CREATOR, item)).status, 200);
+  eq('a stranger cannot change the price',
+    (await addProduct(env, wallet(501), Object.assign({}, item, { price: 1 }))).status, 404);
+  eq('it is as the creator left it',
+    (await call(env, 'GET', '/api/store?site=ripple')).body.products[0].priceUsdc, 65);
+
+  eq('nor take it down', (await call(env, 'POST', '/api/site/products/remove',
+    { token: signIn(env, wallet(501)), body: { site: 'ripple', ref: 'hoodie' } })).status, 404);
+  eq('it is still listed', (await call(env, 'GET', '/api/store?site=ripple')).body.products.length, 1);
+}
+
+section('what a product may be');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const bad = (b) => addProduct(env, CREATOR, Object.assign({ site: 'ripple', ref: 'x', name: 'A thing', price: 10 }, b));
+
+  eq('it needs a name', (await bad({ name: ' ' })).status, 400);
+  eq('and a short name for the link', (await bad({ ref: '' })).status, 400);
+  eq('which cannot be dressed-up text', (await bad({ ref: '../../etc' })).status, 400);
+  eq('it needs a price', (await bad({ price: 0 })).status, 400);
+  eq('which cannot be negative', (await bad({ price: -5 })).status, 400);
+  eq('a link must be https', (await bad({ url: 'http://shop.test/x' })).status, 400);
+  eq('and cannot be script', (await bad({ url: 'javascript:alert(1)' })).status, 400);
+  eq('a picture must be a picture', (await bad({ image: 'javascript:alert(1)' })).status, 400);
+  eq('and never an SVG, which can carry script',
+    (await bad({ image: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' })).status, 400);
+  eq('stock must be a number', (await bad({ quantity: 'lots' })).status, 400);
+  eq('nothing got listed', (await call(env, 'GET', '/api/store?site=ripple')).body.products.length, 0);
+
+  eq('no stock count at all is fine', (await bad({ ref: 'poster', quantity: '' })).status, 200);
+  const p = (await call(env, 'GET', '/api/store?site=ripple')).body.products[0];
+  eq('and it does not pretend to know what is left', p.available, null);
+  eq('nor that it is sold out', p.soldOut, false);
+}
+
+section('how many are left, and taking a thing down');
+{
+  const env = freshEnv();
+  await create(env, {});
+  await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, quantity: 3 });
+  const shop = async () => (await call(env, 'GET', '/api/store?site=ripple')).body.products;
+
+  eq('three listed, three left', (await shop())[0].available, 3);
+  eq('and not sold out', (await shop())[0].soldOut, false);
+
+  // sold is a count of what happened, not a field a creator can type.
+  await addProduct(env, CREATOR, { site: 'ripple', ref: 'hoodie', name: 'Their Hoodie', price: 65, quantity: 3, sold: 99 });
+  eq('a creator cannot type over what has sold', (await shop())[0].sold, 0);
+
+  env._db.prepare('UPDATE site_products SET sold = 3 WHERE site_slug = ? AND ref = ?').run('ripple', 'hoodie');
+  eq('once they are gone it says none left', (await shop())[0].available, 0);
+  eq('and sold out', (await shop())[0].soldOut, true);
+
+  const off = () => call(env, 'POST', '/api/site/products/remove', { token: signIn(env, CREATOR), body: { site: 'ripple', ref: 'hoodie' } });
+  eq('taking it down works', (await off()).status, 200);
+  eq('the shop no longer shows it', (await shop()).length, 0);
+  eq('twice says so rather than pretending', (await off()).status, 404);
+
+  const still = await call(env, 'GET', '/api/site/products?site=ripple', { token: signIn(env, CREATOR) });
+  eq('the creator can still see it', still.body.products.length, 1);
+  eq('marked as down', still.body.products[0].active, false);
+  eq('with what it sold still counted', still.body.products[0].sold, 3);
 }
 
 finish();

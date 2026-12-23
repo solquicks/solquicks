@@ -974,7 +974,7 @@ const RATE_RULES = [
   // visit to the dashboard; changing is a deliberate act and far rarer.
   { match: ['/api/site/mine'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
-  { match: ['/api/site/services', '/api/site/services/remove'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
+  { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1272,7 +1272,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-creator-sells-their-own-services-2026-12-23';
+const BUILD = 'a-creator-sells-their-own-merch-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1592,6 +1592,59 @@ async function storeProduct() {
     return out;
   }
 }
+/// A creator's own shop.
+///
+/// This site's shop is one product from store.fun's feed; a creator's is the
+/// rows they have listed. There is no fallback to mine, deliberately: a
+/// creator who has listed nothing has an empty shop, rather than a shop full
+/// of my plushies pointing at my checkout.
+async function siteProducts(env, site) {
+  if (!site) return [];
+  const got = await env.DB.prepare(
+    'SELECT ref, name, price_usdc, url, image, quantity, sold FROM site_products ' +
+    'WHERE site_slug = ? AND active = 1 ORDER BY sort, created_at'
+  ).bind(site).all();
+  return (got.results || []).map(function (r) {
+    const q = r.quantity === null || r.quantity === undefined ? null : Number(r.quantity);
+    const sold = Number(r.sold) || 0;
+    return {
+      ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+      url: r.url || null, image: r.image || null,
+      quantity: q, sold: sold,
+      // Null quantity means they do not count stock, which is not the same as
+      // none left -- so neither available nor soldOut pretends to know.
+      available: q === null ? null : Math.max(0, q - sold),
+      soldOut: q === null ? false : sold >= q
+    };
+  });
+}
+
+/// What a creator may call a product. Same rule as a service's short name, so
+/// a link made from one reads like a link made from the other.
+function productProblem(body) {
+  const ref = String((body && body.ref) || '').trim().toLowerCase();
+  const bad = serviceRefProblem(ref);
+  if (bad) return bad;
+  if (!String((body && body.name) || '').trim()) return 'give it a name people will read';
+  const price = Number(body && body.price);
+  if (!isFinite(price) || price <= 0) return 'give it a price';
+  if (price > 100000) return 'that price is too high to list here';
+  if (body.url !== undefined && body.url !== null && body.url !== '' &&
+      !/^https:\/\/[^\s]+$/i.test(String(body.url))) {
+    return 'the link where it is bought must be https';
+  }
+  // Same rule as an avatar: an https picture or one sent directly, never SVG.
+  const badImage = avatarProblem(String((body && body.image) || '').trim());
+  if (badImage) return badImage;
+  if (body.quantity !== undefined && body.quantity !== null && body.quantity !== '') {
+    const q = Number(body.quantity);
+    if (!isFinite(q) || q < 0 || q > 1000000) return 'that is not a number of items';
+  }
+  return null;
+}
+
+const PRODUCT_MAX_PER_SITE = 60;
+
 // Bucket edges for a 436-piece collection. Whale is deliberately reachable —
 // the point is to show the shape of the holder base, not to flatter anyone.
 const WHALE_MIN = 10;
@@ -6742,6 +6795,18 @@ export default {
       }
 
       if (path === '/api/store' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        if (site) {
+          // Not cached at the edge. The cache key below is built from a fixed
+          // path, so a cached creator shop would be served to every other
+          // site -- and this read is one cheap query, not an outside feed.
+          const products = await siteProducts(env, site);
+          return json(request, env, {
+            // Null, never mine: a creator who has listed nothing has an empty
+            // shop. `products` is the list the page draws.
+            product: null, products: products, empty: products.length === 0
+          });
+        }
         const cache = caches.default;
         const key = new Request(new URL('/api/store', url.origin).toString(), request);
         const hit = await cache.match(key);
@@ -6751,7 +6816,10 @@ export default {
         // Worth a line in the log every time the feed is still refusing us, so
         // "the numbers are hand-kept" does not quietly become permanent.
         if (!product.live) await logError(env, 'store.feed', product.why || 'using fallback');
-        const res = json(request, env, { product: product });
+        // `products` as well as `product`, so a page can read the same shape
+        // whichever shop it is drawing. `product` stays for what already
+        // reads it.
+        const res = json(request, env, { product: product, products: [product], empty: false });
         const cached = new Response(res.body, res);
         cached.headers.set('Cache-Control', 'public, max-age=600');
         ctx.waitUntil(cache.put(key, cached.clone()));
@@ -8658,6 +8726,102 @@ export default {
           'UPDATE site_services SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
         ).bind(Date.now(), site, ref).run();
         if (done.meta.changes !== 1) return json(request, env, { error: 'no service of yours by that name' }, 404);
+        return json(request, env, { ok: true });
+      }
+
+      // A creator's shop, as the creator sees it: everything, including what
+      // they have taken down.
+      if (path === '/api/site/products' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const got = await env.DB.prepare(
+          'SELECT ref, name, price_usdc, url, image, quantity, sold, active, sort ' +
+          'FROM site_products WHERE site_slug = ? ORDER BY sort, created_at'
+        ).bind(site).all();
+        return json(request, env, {
+          products: (got.results || []).map(function (r) {
+            return {
+              ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+              url: r.url || null, image: r.image || null,
+              quantity: r.quantity === null || r.quantity === undefined ? null : Number(r.quantity),
+              sold: Number(r.sold) || 0,
+              active: !!r.active, sort: r.sort
+            };
+          })
+        });
+      }
+
+      if (path === '/api/site/products' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const bad = productProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+
+        const ref = String(body.ref).trim().toLowerCase();
+        const existing = await env.DB.prepare(
+          'SELECT id FROM site_products WHERE site_slug = ? AND ref = ?'
+        ).bind(site, ref).first();
+        if (!existing) {
+          const count = await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM site_products WHERE site_slug = ?'
+          ).bind(site).first();
+          if (count && count.n >= PRODUCT_MAX_PER_SITE) {
+            return json(request, env, { error: 'that is as many things as one shop can list' }, 400);
+          }
+        }
+
+        const now = Date.now();
+        const name = String(body.name).trim().slice(0, 80);
+        const price = Math.round(Number(body.price) * 100) / 100;
+        const link = body.url ? String(body.url).trim().slice(0, 400) : null;
+        const image = String(body.image || '').trim() || null;
+        const qty = (body.quantity === undefined || body.quantity === null || body.quantity === '')
+          ? null : Math.round(Number(body.quantity));
+        const active = body.active === false ? 0 : 1;
+        const sort = Math.max(0, Math.min(999, Math.round(Number(body.sort) || 0)));
+
+        if (existing) {
+          // `sold` is deliberately not settable: it is a count of what has
+          // happened, not a field.
+          await env.DB.prepare(
+            'UPDATE site_products SET name = ?, price_usdc = ?, url = ?, image = ?, quantity = ?, ' +
+            'active = ?, sort = ?, updated_at = ? WHERE site_slug = ? AND ref = ?'
+          ).bind(name, price, link, image, qty, active, sort, now, site, ref).run();
+        } else {
+          await env.DB.prepare(
+            'INSERT INTO site_products (id, site_slug, ref, name, price_usdc, url, image, quantity, ' +
+            'sold, active, sort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+          ).bind(newId('prd'), site, ref, name, price, link, image, qty, active, sort, now, now).run();
+        }
+        return json(request, env, { ok: true, ref: ref, added: !existing });
+      }
+
+      if (path === '/api/site/products/remove' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const ref = String(body.ref || '').trim().toLowerCase();
+        if (!site || !ref) return json(request, env, { error: 'which thing?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const done = await env.DB.prepare(
+          'UPDATE site_products SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
+        ).bind(Date.now(), site, ref).run();
+        if (done.meta.changes !== 1) return json(request, env, { error: 'nothing of yours by that name' }, 404);
         return json(request, env, { ok: true });
       }
 
