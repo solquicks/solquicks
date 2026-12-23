@@ -500,4 +500,137 @@ section('their colours and typeface');
   ok('the setup page is told the typefaces', fonts.length === 7 && fonts.every((f) => /^[A-Za-z0-9 ]+$/.test(f.name)), JSON.stringify(fonts));
 }
 
+section('a creator reads back their own sites, and nobody else\'s');
+{
+  const env = freshEnv();
+  env._db.prepare('INSERT INTO launch_invites (code, note, created_at) VALUES (?, ?, ?)')
+    .run('FOX-TWO', 'demo', 1);
+  await create(env, {});                                            // ripple, CREATOR
+  // Its own domain: two sites may not share one (idx_sites_domain).
+  await create(env, { code: 'FOX-TWO', slug: 'eddy', name: 'Eddy', domain: 'eddy.io' });
+
+  const mine = async (w) => call(env, 'GET', '/api/site/mine', { token: signIn(env, w) });
+
+  const r = await mine(CREATOR);
+  eq('both of their sites come back', r.status, 200);
+  eq('and only theirs', r.body.sites.map((x) => x.slug).sort().join(','), 'eddy,ripple');
+
+  const other = await mine(wallet(501));
+  eq('a creator with no site gets a list, not an error', other.status, 200);
+  eq('and it is empty', JSON.stringify(other.body.sites), '[]');
+
+  const out = await call(env, 'GET', '/api/site/mine', { token: null });
+  eq('signed out, nothing comes back', out.status, 401);
+  ok('and it says to sign in rather than why', out.body.signIn === true && !out.body.sites, JSON.stringify(out.body));
+
+  const one = r.body.sites.find((x) => x.slug === 'ripple');
+  ok('a site carries what the dashboard needs to show it',
+    one.name === 'Ripple' && one.handle === '@ripple' && one.tagline === 'Making waves' &&
+    one.avatar === 'https://img.test/r.png' && one.topTabs.length === 3,
+    JSON.stringify(one));
+  ok('including the three things it may not change, so it can say them',
+    one.domain === 'ripple.io' && one.status === 'live' && one.split.platform >= 0,
+    JSON.stringify({ domain: one.domain, status: one.status, split: one.split }));
+  ok('and never the wallet or the invite code that made it',
+    one.wallet === undefined && one.inviteCode === undefined && one.invite_code === undefined,
+    JSON.stringify(Object.keys(one)));
+}
+
+section('only the creator can change their site');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const edit = (w, body) => call(env, 'POST', '/api/site/edit', { token: w === null ? null : signIn(env, w), body });
+  const name = async () => (await call(env, 'GET', '/api/site?slug=ripple')).body.site.name;
+
+  eq('a stranger signed in with their own wallet cannot', (await edit(wallet(501), { slug: 'ripple', name: 'Stolen' })).status, 404);
+  eq('and the site is untouched', await name(), 'Ripple');
+  eq('nor can somebody signed out', (await edit(null, { slug: 'ripple', name: 'Stolen' })).status, 401);
+  eq('still untouched', await name(), 'Ripple');
+
+  // The same answer either way, so this cannot be used to find out which
+  // names are taken.
+  const missing = await edit(wallet(501), { slug: 'nosuchsite', name: 'x' });
+  const theirs = await edit(wallet(501), { slug: 'ripple', name: 'x' });
+  eq('a site that is not yours and a site that does not exist read the same',
+    JSON.stringify([missing.status, missing.body.error]), JSON.stringify([theirs.status, theirs.body.error]));
+
+  eq('the owner can', (await edit(CREATOR, { slug: 'ripple', name: 'Ripple Two' })).status, 200);
+  eq('and the change is really there', await name(), 'Ripple Two');
+}
+
+section('an edit changes what it names and leaves the rest alone');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const edit = (body) => call(env, 'POST', '/api/site/edit', { token: signIn(env, CREATOR), body });
+  const site = async () => (await call(env, 'GET', '/api/site?slug=ripple')).body.site;
+
+  await edit({ slug: 'ripple', tagline: 'Still making waves' });
+  const after = await site();
+  eq('the field it named changed', after.tagline, 'Still making waves');
+  ok('and the ones it did not are as they were',
+    after.name === 'Ripple' && after.handle === '@ripple' && after.avatar === 'https://img.test/r.png',
+    JSON.stringify(after));
+
+  await edit({ slug: 'ripple', handle: '' });
+  eq('an empty value clears a field rather than storing empty text', (await site()).handle, null);
+
+  eq('an edit that names nothing is refused', (await edit({ slug: 'ripple' })).status, 400);
+  eq('and so is one that names no site', (await edit({ name: 'x' })).status, 400);
+}
+
+section('an edit cannot put the site somewhere it could not have launched');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const edit = (body) => call(env, 'POST', '/api/site/edit', { token: signIn(env, CREATOR), body: Object.assign({ slug: 'ripple' }, body) });
+  const tabs = async () => {
+    const s = (await call(env, 'GET', '/api/site?slug=ripple')).body.site;
+    return s.topTabs.join(',') + ' / ' + s.moreTabs.join(',');
+  };
+  const before = await tabs();
+
+  eq('an empty name is refused', (await edit({ name: '   ' })).status, 400);
+  eq('a picture that is not one is refused', (await edit({ avatar: 'javascript:alert(1)' })).status, 400);
+  eq('an unreadable brand is refused', (await edit({ brand: { bg: '#ffffff', card: '#ffffff', ink: '#fefefe', accent: '#000000' } })).status, 400);
+  eq('a brand with a field we do not know is refused', (await edit({ brand: { bg: '#ffffff', card: '#ffffff', ink: '#000000', accent: '#000000', logo: 'https://evil.test' } })).status, 400);
+  eq('two pages on the top bar is refused', (await edit({ topTabs: ['swap', 'store'] })).status, 400);
+  eq('a page that is not on offer is refused', (await edit({ topTabs: ['swap', 'store', 'evil'] })).status, 400);
+  eq('the same page three times is refused', (await edit({ topTabs: ['swap', 'swap', 'swap'] })).status, 400);
+  eq('text where a list belongs is refused', (await edit({ topTabs: 'swap' })).status, 400);
+  eq('nothing got through', await tabs(), before);
+
+  // The pair is one decision: sending only the second list is still checked
+  // against the first, which is the case a per-field check would miss.
+  eq('a page already on the top bar cannot also be put in the menu',
+    (await edit({ moreTabs: ['swap'] })).status, 400);
+  // And the other way round, which is the direction a per-field check misses:
+  // only the top bar is sent, and it collides with the menu already stored.
+  eq('nor can a page already in the menu be moved onto the top bar alone',
+    (await edit({ topTabs: ['swap', 'store', 'cleanup'] })).status, 400);
+  eq('still nothing got through', await tabs(), before);
+
+  eq('but a real pair is taken', (await edit({ topTabs: ['swap', 'defi', 'wishlist'], moreTabs: ['store', 'book'] })).status, 200);
+  eq('and the site really moved', await tabs(), 'swap,defi,wishlist / store,book');
+}
+
+section('what an edit may never touch');
+{
+  const env = freshEnv();
+  await create(env, {});
+  const edit = (body) => call(env, 'POST', '/api/site/edit', { token: signIn(env, CREATOR), body: Object.assign({ slug: 'ripple' }, body) });
+  const row = () => env._db.prepare('SELECT slug, wallet, domain, platform_pct, status, invite_code FROM sites WHERE slug = ?').get('ripple');
+  const before = JSON.stringify(row());
+
+  // Each of these is sent as if it were an ordinary field. None is: the
+  // address people saved, the wallet that gets paid, the share we take, and
+  // whether the site is switched on are not things a creator types over.
+  await edit({ name: 'Ripple', wallet: wallet(999) });
+  await edit({ name: 'Ripple', slug: 'ripple', domain: 'stolen.com' });
+  await edit({ name: 'Ripple', platform_pct: 0, platformPct: 0 });
+  await edit({ name: 'Ripple', status: 'paused', invite_code: 'FOX-FREE' });
+  eq('none of them moved', JSON.stringify(row()), before);
+}
+
 finish();
