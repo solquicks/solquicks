@@ -6497,10 +6497,14 @@ function renderSlots(slots) {
       '<div class="bk-slots">' + d.items.map(function (s) {
         return '<button class="bk-slot" data-t="' + s.starts + '" onclick="pickSlot(' + s.starts + ',this)">' +
           new Date(s.starts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) +
-          (s.rush ? '<em>rush +50%</em>' : '') + '</button>';
+          (s.rush ? '<em>rush +50%</em>' : '') +
+          (s.confirm ? '<em class="bk-tbc">to be confirmed</em>' : '') + '</button>';
       }).join('') + '</div>';
   }).join('') +
-  '<p class="bk-hint" style="margin-top:10px">Times shown in your own timezone.</p>' +
+  '<p class="bk-hint" style="margin-top:10px">Times shown in your own timezone.' +
+  (days.some(function (d) { return d.items.some(function (s) { return s.confirm; }); })
+    ? ' A time marked <em>to be confirmed</em> can still be booked and paid for — solquicks will confirm it with you.'
+    : '') + '</p>' +
   '<div class="bk-back-foot"><button class="bk-back" onclick="backToRateCard()">← All services</button></div>';
 }
 

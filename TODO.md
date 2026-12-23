@@ -7,6 +7,20 @@ land, and do not re-derive it from memory.
 The September list is archived at [docs/todo-archive-2026-09-09.md](docs/todo-archive-2026-09-09.md)
 — almost all of it shipped.
 
+## Build order
+
+Set by the user on 2026-12-23. This is the order the sections get built in,
+whatever order they are numbered in below.
+
+1. **Bookings** — §5b
+2. **Wishlist redesign** — §5
+3. **Creator dashboard** — §5c
+4. **Homepage** — §3
+
+The three design jobs — wishlist, dashboard, homepage — each get a mockup the
+user approves **before** anything merges. §1 and §2 run alongside; they are
+already in flight.
+
 ---
 
 ## 0 — Needed from the user
@@ -91,6 +105,28 @@ this brief — treat them as scrap, not a starting point.
 Build it out properly **and use it ourselves.** The flow and its design need
 tightening; this is what the business sells.
 
+### 4.0 What we charge — decided 2026-12-23
+
+- **Setup fee, one off, no monthly:** **$299** for the first 100 customers,
+  then **$499**. "First 100" counts **completed setup payments**, and has to be
+  counted server-side — a client-side count is a client-side discount.
+- **Yearly domain renewal fee:** a flat fee, with a higher one for premium
+  names (four letters or fewer). **The figures are not settled** and wait on
+  Doma's real pricing for the new extensions, so nothing is built or published
+  with a number in it yet.
+- **1% of every revenue transaction** on a creator's site, **except token
+  swaps**.
+- **Token swaps keep their own split:** 25% of the swap fee to us, 75% to the
+  creator (§1). The 1% does not apply on top.
+
+Still being settled with the user, so do not assume an answer: refunds, who
+owns the domain, what happens on non-renewal or when a creator leaves, and
+whether the 9 unused invite codes carry a discount.
+
+**Nothing may charge a creator until §5c is live in full**, and
+`public/launch.html` has to disclose the setup fee, the 1% and the swap share
+**before** anyone is charged. It currently says the opposite — see §5c.
+
 The order the user wants:
 
 ### 4.1 Brand kit from their own picture
@@ -160,15 +196,24 @@ That rules Calendly out as the thing that puts bookings on the calendar:
 times and the multi-day MC — exactly what the user cares about — are what it
 will refuse. A 60-minute event type cannot express three days.
 
-- [ ] **Open times as a hint, never a gate.** `GET /event_type_available_times`
-      drives our own picker, replacing the 7am–11pm rule in `openSlots()`. Any
-      time stays choosable, including ones Calendly shows as busy.
-- [ ] **A clash says so before payment** — "solquicks will confirm the time with
-      you" — then takes payment as normal. **Never show what the clash is:** that
-      leaks the user's private calendar to a stranger.
+- [x] **Open times as a hint, never a gate.** Shipped in the read half. One
+      correction to what this line used to say: it does **not** replace the
+      7am–11pm rule, because the later instruction was to leave those hours
+      alone. The site's own hours still decide which slots exist; Calendly only
+      says which of them the user is free for. Worth knowing before the picker
+      is looked at: the live Calendly availability is **3pm–1am New York**, so
+      against a 7am–11pm grid most mornings now come back marked. If that looks
+      wrong on the page it is the two schedules disagreeing, not a bug — the
+      user's call which one wins.
+- [x] **A clash says so before payment.** A marked slot reads "to be confirmed",
+      in grey rather than the crimson a surcharge gets, with a line under the
+      picker saying it can still be booked and paid for. `unavailability_reasons`
+      is never read and never passed on, and the response carries no scheduling
+      link, account URI or event URI — asserted in `worker/test/calendly.test.mjs`.
 - [ ] **Flag, don't refuse.** The overlap check marks a booking "time to be
       confirmed". The protection against charging one booking twice stays a
-      hard refusal — these two must not share a code path.
+      hard refusal — these two must not share a code path. *Still to do: the
+      flag is on the picker, not yet stored on the booking row.*
 - [ ] **Calendly first, invite second.** Try `POST /invitees`; on success email a
       plain "booked and paid". On refusal or non-applicable, send an `.ics`.
       Avoids the booking landing twice. A refusal is a normal outcome.
@@ -182,9 +227,11 @@ will refuse. A 60-minute event type cannot express three days.
       Report which bundles include MC before touching their prices. Travel
       wording waits on §0.11.
 - [ ] **Remove `CONSULT_CALENDLY` and the link in `Book.tsx`**, and the
-      `calendly.com/solquicks` URLs in `test/browser/site.test.mjs:1725` and
-      `worker/test/booking-api.test.mjs` (~956, 969, 973). The repo is public
-      and the link is private.
+      `calendly.com/solquicks` URLs in the tests. One correction: those test
+      URLs are **made up**, not the private link — they read
+      `calendly.com/solquicks/secret-hour`, and the real event's slug is
+      something else entirely. So this is tidying a misleading fixture, not
+      closing a leak. Still worth doing.
 - Free plan: `POST /invitees` works on it (release note 2026-11-03) at **5 calls
   per user per day**, so retries must not burn through that. One event type
   serves every timed service — put the service name and our reference on the
@@ -192,6 +239,58 @@ will refuse. A 60-minute event type cannot express three days.
   24h / 30 days stays on top.
 - One test booking is approved by the user, to be cancelled right after. It
   waits only on §0.10.
+
+**Read half shipped 2026-12-23.** `calendlyEventType()` looks the event up every
+time rather than naming it: the live one is called "60 Minute Session" and its
+slug is `30min`, left from when it was half as long, so anything built on either
+string would have been built on something untrue. `calendlyOpenTimes()` returns
+a Set of instants, or `null` when the question could not be asked at all —
+those two must never be confused, because treating `null` as an empty set would
+tell every visitor the calendar is full whenever it is merely unreachable. The
+endpoint answers `calendar: 'live' | 'unchecked'` so the page can tell which it
+is. Nothing in the hold or confirm path calls any of it, so no Calendly failure
+can stop a sale.
+
+---
+
+## 5c — Creator dashboard
+
+The user wants **all three parts in the first release**. A creator who is paying
+a setup fee and giving up 1% needs somewhere to see both.
+
+### 5c.1 Earnings
+Totals, broken down by feature, and the 1% we took shown plainly next to it.
+
+### 5c.2 Needs attention
+New bookings, orders waiting to ship, and the domain renewal date.
+
+### 5c.3 Edit my site
+Their services, prices, merch, colours, pages, and payout wallet.
+
+### What the code actually does today — checked on `main`, 2026-12-23
+
+- **A creator's site shows our services and our merch.** `/api/booking/types`
+  returns the global `BOOKING_TYPES` and `/api/store` returns solquicks's own
+  product. Payment is already routed per site — `treasuryFor()` quotes the
+  creator's own wallet — so the money goes to the right place while the rate
+  card and the shelf are still ours. Both need scoping per site.
+- **The 1% moves no money.** `LAUNCH_PLATFORM_PCT = 1` is written into
+  `sites.platform_pct` at launch and echoed back, and nothing ever reads it
+  again. Payments go whole to the creator's wallet. The creator swap's
+  one-signature two-transfer split is the pattern to copy, with payment
+  verification checking **both** transfers, not just the creator's.
+- **There is no way to change anything about a site after launch.** There is no
+  `UPDATE sites` anywhere in the worker — not the name, not the colours, not the
+  payout wallet. So 5c.3 is all new build, not an edit of something existing.
+- **`public/launch.html` promises the opposite of the business model.** Line 366
+  says "You keep the money it makes" and line 469 says "Nothing passes through
+  us on the way". Both have to go before anyone is charged.
+
+### Rules
+- **Changing the payout wallet redirects a creator's income**, so it takes a
+  fresh wallet signature of its own — not just a live session.
+- **Design first.** A mockup the user approves before any of it merges, same as
+  the wishlist and the homepage.
 
 ---
 

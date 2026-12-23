@@ -282,6 +282,13 @@ jobs:
         working-directory: worker
         run: node test/booking-api.test.mjs
 
+      # Calendly's open times, which are a hint to the picker and never a gate.
+      # The assertions that matter are the negative ones: a clash cannot refuse
+      # a booking, and an outage at Calendly must not read as a full calendar.
+      - name: Calendly open times stay a hint
+        working-directory: worker
+        run: node test/calendly.test.mjs
+
       # Which swaps earn the fee and in which token, the Jupiter address in use,
       # wallet holdings across both token programs, and swap history.
       - name: Swap API

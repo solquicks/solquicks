@@ -2426,6 +2426,9 @@
     .bk-slot:hover { border-color: var(--orange); }
     .bk-slot.on { background: var(--orange-soft); border-color: var(--orange); }
     .bk-slot em { display: block; font-style: normal; font-size: 0.66rem; color: var(--crimson); font-weight: 800; }
+    /* A time to be confirmed is a normal outcome, not a surcharge, so it does
+       not get the crimson that "rush +50%" earns. */
+    .bk-slot em.bk-tbc { color: var(--muted); font-weight: 700; }
     .bk-day { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 12px 0 6px; }
 
     .bk-field { margin-bottom: 12px; }
