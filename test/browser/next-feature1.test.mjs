@@ -130,6 +130,14 @@ try {
     eq('at the address it always had', await page.evaluate(() => location.hash), '#book');
     await page.click('.panel.active .bk-switch button:has-text("Contact")');
     await page.waitForSelector('#panel-links.active');
+    // The panel going active and the card turning are two steps. Reading both
+    // the moment the first finishes asks whether the card has turned before it
+    // has been told to, which is a race this lost about nine times in ten.
+    //
+    // The same fix is in the branch that changes this page; it is here too so
+    // that a CI run on this branch means something rather than being a coin
+    // toss, and the two copies are identical.
+    await page.waitForFunction(() => !document.querySelector('.hm-back')?.inert);
     ok('Contact opens the card on its contact side', await page.locator('#site-contact').isVisible() && (await back()));
     eq('and Contact at the bare address', await page.evaluate(() => location.hash), '');
     await page.waitForTimeout(600); // the switch's own address change settles first

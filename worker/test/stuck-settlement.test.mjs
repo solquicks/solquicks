@@ -389,8 +389,12 @@ section('a claim under some other name is not this order\'s to resume');
   eq('the sweep will not take it either', row(env, 'bookings', d.ref).status, 'held');
 }
 
-section('a points retry says the same thing a booking retry says');
+section('a points retry is refused in a way the buyer can act on');
 {
+  // Not the 'still going' answer the other kinds give: the payment page does
+  // not poll for points, so a disabled "finishing up" button would never
+  // re-enable itself and the buyer would sit on a dead screen. "Try again" at
+  // least works, a minute later.
   const env = freshEnv();
   const token = signIn(env, BUYER);
   const buy = (await call(env, 'POST', '/api/points/buy', { token, body: { usd: 5 } })).body;
@@ -398,22 +402,16 @@ section('a points retry says the same thing a booking retry says');
   env.DB.failBefore(/^UPDATE point_purchases SET status = 'paid'/);
   await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
 
-  // Within the minute. A flat 402 "already used" reads to the person who has
-  // just paid as a refusal, where every other kind says "still going".
   const soon = await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
-  eq('it waits rather than refusing', soon.status, 202);
-  ok('and says it is still going', soon.body.pending === true, JSON.stringify(soon.body));
+  eq('within the minute it is refused, not left hanging', soon.status, 402);
+  ok('with something the page can show', typeof soon.body.error === 'string', JSON.stringify(soon.body));
 
-  // A payment claimed by something else is still a flat refusal.
-  const other = freshEnv();
-  const t2 = signIn(other, BUYER);
-  const b2 = (await call(other, 'POST', '/api/points/buy', { token: t2, body: { usd: 5 } })).body;
-  const s2 = pay({ from: BUYER, usdc: b2.usdc, to: TREASURY, reference: b2.reference });
-  other._db.prepare(
-    'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, 0, ?, ?)'
-  ).run(s2, BUYER, 'something:else:usdc', Date.now());
-  const no = await call(other, 'POST', '/api/points/confirm', { token: t2, body: { ref: b2.ref, signature: s2 } });
-  eq("someone else's payment is still refused", no.status, 402);
+  // And trying again after the minute is what actually fixes it.
+  advance(2 * MIN);
+  const later = await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+  ok('trying again later works', later.body.ok === true, JSON.stringify(later.body));
+  eq('and the points are there',
+    env._db.prepare('SELECT points FROM players WHERE wallet = ?').get(BUYER).points, buy.points);
 }
 
 section('a resume does not mind which phone paid');

@@ -1398,15 +1398,20 @@ function customerLine(row) {
 
 /// Optional: set TELEGRAM_ALERT_TOKEN and TELEGRAM_ALERT_CHAT and failures get
 /// pushed to Telegram. Without them everything still records, just silently.
+/// Returns whether the message actually went out. Nothing is thrown either
+/// way -- an alert failing must not take a payment down with it -- but
+/// alertOnce needs to tell "said already" from "never said at all".
 async function alert(env, text) {
-  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return;
+  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return false;
   try {
-    await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
+    const res = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: env.TELEGRAM_ALERT_CHAT, text: text.slice(0, 3500) })
     });
+    return !!(res && res.ok);
   } catch (e) { /* an alert failing must not cascade */ }
+  return false;
 }
 
 /// The same alert, said once per subject however many times it happens.
@@ -1419,16 +1424,27 @@ async function alert(env, text) {
 /// and the insert is the lock -- only the request that writes the row sends
 /// anything. It does not expire: the point is to say it once.
 async function alertOnce(env, key, text) {
+  let claimed = false;
   try {
     const first = await env.DB.prepare(
       "INSERT INTO kv_cache (k, n, ts) VALUES ('alert:' || ?, 1, ?) ON CONFLICT(k) DO NOTHING"
     ).bind(key, Date.now()).run();
     if (first && first.meta && first.meta.changes === 0) return;
+    claimed = true;
   } catch (e) {
     // If the marker cannot be written, say it anyway. A repeated alert is a
     // nuisance; a silent one is the thing this is for.
   }
-  await alert(env, text);
+  const sent = await alert(env, text);
+  // The marker is written FIRST, so that two requests arriving together do not
+  // both send -- which means a send that then fails would have been marked as
+  // said and never tried again. Taking the marker back makes the next attempt
+  // say it. Worst case it is said twice; the alternative is never.
+  if (claimed && !sent) {
+    try {
+      await env.DB.prepare("DELETE FROM kv_cache WHERE k = 'alert:' || ?").bind(key).run();
+    } catch (e) { /* nothing more to do: the next attempt simply stays quiet */ }
+  }
 }
 
 const REQUIRED_SETTINGS = ['HELIUS_API_KEY', 'JUPITER_API_KEY', 'ADMIN_TOKEN', 'TREASURY_WALLET', 'ALLOWED_ORIGINS'];
@@ -1486,7 +1502,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-payment-taken-is-a-payment-finished-2-2026-12-23';
+const BUILD = 'a-payment-taken-is-a-payment-finished-3-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -11125,18 +11141,14 @@ export default {
               'cannot be finished: ' + v.error + '\nsignature ' + signature);
           }
         }
-        // A purchase whose payment this very purchase has claimed, and which is
-        // still being applied, answers like every other kind: still going,
-        // come back. It used to be a flat 402 "already used", which reads to
-        // the buyer who just paid as a refusal.
-        if (!v.ok && v.error === 'this payment was already used') {
-          const claim = await env.DB.prepare(
-            'SELECT purpose FROM payments WHERE signature = ?'
-          ).bind(signature).first();
-          if (claim && claim.purpose === 'points:' + row.ref + ':usdc') {
-            return json(request, env, { pending: true }, 202);
-          }
-        }
+        // Deliberately NOT the 'still going' answer the other kinds give. The
+        // payment page polls for a booking, an ad, a basket and a bundle, but
+        // not for a points purchase -- so "finishing up" would disable the
+        // button with nothing on its way to re-enable it, and the buyer would
+        // sit on a dead screen until they reloaded. The refusal at least
+        // offers "Try again", which works a minute later once the resume runs.
+        // Giving points a poll of its own is worth doing; it is not worth
+        // holding up a fix for money going missing.
         if (!v.ok) return json(request, env, { error: v.error }, 402);
 
         // The update is the lock: only the request that flips it off 'held'
