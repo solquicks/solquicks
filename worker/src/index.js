@@ -1464,7 +1464,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'every-sale-counted-once-and-only-what-is-yours-2026-12-23';
+const BUILD = 'a-payment-taken-is-a-payment-finished-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4230,7 +4230,11 @@ const INVOICE_CLOCK_SKEW_MS = 5 * 60000;
 /// The amount must be exact: the treasury's USDC must rise by precisely what
 /// was invoiced. An overpayment is flagged for a refund rather than silently
 /// accepted, so a transfer for something else can never be reused here.
-async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice) {
+/// `resuming` is for a payment this order has ALREADY claimed: every check
+/// below still runs, but the claim at the end is skipped, because the row in
+/// `payments` is this order's own and claiming it again would read as "already
+/// used" and refuse forever. See resumeStuckSettlement.
+async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice, resuming) {
   // Defaulted rather than assumed: a caller that forgets to say whose booking
   // this is gets this site's treasury, which is the old behaviour.
   const payTo = treasury || env.TREASURY_WALLET;
@@ -4238,8 +4242,14 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   if (!signature) return { ok: false, error: 'payment required' };
   const inv = invoice || {};
 
-  const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
-  if (seen) return { ok: false, error: 'this payment was already used' };
+  // Skipped when resuming, because the row this finds is this order's OWN
+  // claim. Refusing on it is precisely what left a paid order stuck: the
+  // caller has already checked that the claim belongs to this order and that
+  // nothing is coming back to finish it.
+  if (!resuming) {
+    const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
+    if (seen) return { ok: false, error: 'this payment was already used' };
+  }
 
   const p = await inspectPayment(env, signature, payTo);
   if (!p.found || p.error) return { ok: false, error: p.error || 'payment not found yet' };
@@ -4271,11 +4281,13 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   // The check above and this insert are separate calls, so two requests racing
   // with one signature can both get here. The primary key lets only one win;
   // the loser is told plainly instead of hitting a constraint error.
-  const rec = await env.DB.prepare(
-    'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?) ' +
-    'ON CONFLICT(signature) DO NOTHING'
-  ).bind(signature, wallet || p.payer, 0, purpose + ':usdc', Date.now()).run();
-  if (rec && rec.meta && rec.meta.changes === 0) return { ok: false, error: 'this payment was already used' };
+  if (!resuming) {
+    const rec = await env.DB.prepare(
+      'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(signature) DO NOTHING'
+    ).bind(signature, wallet || p.payer, 0, purpose + ':usdc', Date.now()).run();
+    if (rec && rec.meta && rec.meta.changes === 0) return { ok: false, error: 'this payment was already used' };
+  }
   return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer };
 }
 
@@ -5195,6 +5207,27 @@ const OVERLAPS_LIVE_BANNER =
 // How far back the scheduled sweep looks for payments nobody was watching for.
 const RECONCILE_HOURS = 48;
 
+/// How long a half-finished settlement is left alone before another attempt
+/// finishes it. Long enough that a request genuinely in flight is not raced,
+/// short enough that a customer is not left paid-with-nothing for long.
+const SETTLE_RESUME_MS = 60 * 1000;
+
+/// Did THIS order already claim this payment, long enough ago that nothing is
+/// coming back to finish the job?
+///
+/// The claim and the order's own update are two writes. If the second one
+/// never happens -- a request that dies, a database hiccup -- the money is
+/// recorded and the order still says held, so every later attempt is told the
+/// payment was already used and the customer has paid for nothing. After a
+/// minute, whoever asks next finishes it.
+async function claimedByUsAndStuck(env, signature, purpose) {
+  const rec = await env.DB.prepare(
+    'SELECT purpose, ts FROM payments WHERE signature = ?'
+  ).bind(signature).first();
+  if (!rec || rec.purpose !== purpose + ':usdc') return false;
+  return !(rec.ts > Date.now() - SETTLE_RESUME_MS);
+}
+
 // Bookings and ad campaigns are paid for and settled identically. They differ
 // only in where they are stored, what time they occupy, and what you are told.
 const CHECKOUTS = {
@@ -5277,7 +5310,7 @@ async function settlePayment(env, kind, b, signature, wallet) {
   // exactly those rows because their site's wallet has never changed; a payout
   // change is refused while any of them is unpaid.
   const treasury = b.pay_to || await payeeFor(env, b.site_slug);
-  const v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
+  let v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
     { reference: b.reference, createdAt: b.created_at });
   if (!v.ok) {
     // a concurrent request may have settled this exact payment a moment ago
@@ -5287,9 +5320,36 @@ async function settlePayment(env, kind, b, signature, wallet) {
     }
     // ...or be part-way through doing so: the payment is recorded against this
     // booking but the booking is not updated yet. That is not a failure.
-    const rec = await env.DB.prepare('SELECT purpose FROM payments WHERE signature = ?').bind(signature).first();
-    if (rec && rec.purpose === purpose + ':usdc') return { status: 'settling' };
-    return { status: 'unpaid', error: v.error };
+    const rec = await env.DB.prepare(
+      'SELECT purpose FROM payments WHERE signature = ?'
+    ).bind(signature).first();
+    if (rec && rec.purpose === purpose + ':usdc') {
+      // Claimed by this order, and the order still has not moved. Either
+      // another request is in the middle of it right now, or one died between
+      // the two writes and nothing was ever going to finish the job: the
+      // customer has paid and has nothing, and every later attempt is told
+      // "settling" for ever.
+      //
+      // After a minute, assume nobody is coming and finish it here.
+      if (await claimedByUsAndStuck(env, signature, purpose)) {
+        v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
+          { reference: b.reference, createdAt: b.created_at }, true);
+        if (!v.ok) {
+          // The money is recorded against this order but the order cannot be
+          // honoured on the terms it was quoted. Nothing automatic can fix
+          // that, so it is said out loud rather than left reading 'settling'.
+          await alert(env, '⚠️ Stuck payment — ' + b.ref + ' — recorded against this order ' +
+            'but it cannot be finished: ' + v.error + '\nsignature ' + signature);
+          return { status: 'settling' };
+        }
+        // and fall through to the same updates a first settlement does: each
+        // is conditional on the status, so finishing twice is impossible.
+      } else {
+        return { status: 'settling' };
+      }
+    } else {
+      return { status: 'unpaid', error: v.error };
+    }
   }
 
   const now = Date.now();
@@ -5658,8 +5718,15 @@ async function reconcilePointPurchases(env) {
       // Checked against the chain exactly as the page's confirm checks it: the
       // right payer, the exact amount, tagged with this purchase. Nothing here
       // trusts the fact that a payment merely mentions the reference.
-      const v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+      let v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
         'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+      // A purchase this sweep itself claimed on an earlier run, and never
+      // finished crediting, would otherwise be refused here for ever.
+      if (!v.ok && await claimedByUsAndStuck(env, sig, 'points:' + row.ref)) {
+        v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+          'points:' + row.ref, env.TREASURY_WALLET,
+          { reference: row.reference, createdAt: row.created_at }, true);
+      }
       if (v.ok) { await creditPointPurchase(env, row, sig); break; }
     }
   }
@@ -10948,8 +11015,21 @@ export default {
 
         // The money is checked against the chain, for the exact amount, tagged
         // with this purchase. Nothing here trusts the page.
-        const v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+        let v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
           'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+        // Same shape as a booking, same way of going wrong: the payment is
+        // claimed first and the points are credited second, so a failure in
+        // between left the purchase held with the money taken, and every retry
+        // after that was told the payment had already been used.
+        if (!v.ok && await claimedByUsAndStuck(env, signature, 'points:' + row.ref)) {
+          v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+            'points:' + row.ref, env.TREASURY_WALLET,
+            { reference: row.reference, createdAt: row.created_at }, true);
+          if (!v.ok) {
+            await alert(env, '⚠️ Stuck points purchase — ' + row.ref + ' — paid for but it ' +
+              'cannot be finished: ' + v.error + '\nsignature ' + signature);
+          }
+        }
         if (!v.ok) return json(request, env, { error: v.error }, 402);
 
         // The update is the lock: only the request that flips it off 'held'

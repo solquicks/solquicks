@@ -29,6 +29,16 @@ function d1(db) {
     const p = pauses.find((x) => !x.hit && x.re.test(sql));
     if (p) { p.hit = true; p.arrived(); await p.gate; }
   };
+  // Statements set to blow up, for testing what happens when a write fails
+  // half way through something. Each fires once and then stands aside, so the
+  // retry under test reaches a working database.
+  const breaks = [];
+  const maybeBreak = (sql) => {
+    const i = breaks.findIndex((b) => !b.used && b.re.test(sql));
+    if (i < 0) return;
+    breaks[i].used = true;
+    throw new Error('database write failed on purpose: ' + sql.slice(0, 60));
+  };
   const norm = (v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v);
   const statement = (sql, args = []) => ({
     _sql: sql,
@@ -41,10 +51,11 @@ function d1(db) {
       }
       return statement(this._sql, a.map(norm));
     },
-    async first() { await tick(sql); return db.prepare(sql).get(...args) ?? null; },
-    async all() { await tick(sql); return { results: db.prepare(sql).all(...args), success: true }; },
-    async run() { await tick(sql); const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: r.changes } }; },
-    _exec() { return db.prepare(sql).run(...args); }
+    async first() { await tick(sql); maybeBreak(sql); return db.prepare(sql).get(...args) ?? null; },
+    async all() { await tick(sql); maybeBreak(sql); return { results: db.prepare(sql).all(...args), success: true }; },
+    async run() { await tick(sql); maybeBreak(sql); const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: r.changes } }; },
+    _exec() {
+      maybeBreak(sql); return db.prepare(sql).run(...args); }
   });
   return {
     pauseBefore(re) {
@@ -54,6 +65,9 @@ function d1(db) {
       pauses.push(p);
       return p;
     },
+    /// Make the next statement matching `re` throw, once. For proving what
+    /// happens when a write fails half way through a settlement.
+    failBefore(re) { breaks.push({ re, used: false }); },
     prepare: (sql) => statement(sql),
     async batch(list) {
       await tick('');
