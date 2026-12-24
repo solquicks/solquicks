@@ -35,6 +35,11 @@ export const SUMMARY: Record<SafetyAnswer['summary'], { title: string; cls: stri
 const STABLECOIN_TEXT =
   'A regulated dollar. The issuer can freeze and mint these tokens to follow the rules it operates under — the same power that lets them return stolen funds. That is normal for a stablecoin, and it means you rely on the issuer.';
 
+const SHORT = {
+  stablecoin: 'Run by a regulated company that can freeze tokens. Normal for a digital dollar.',
+  stock: 'Its issuer can freeze or take back these tokens. Normal for a tokenized stock.',
+};
+
 export const ICON: Record<string, string> = { ok: '✓', low: '•', medium: '!', high: '✕' };
 
 export function order(level: string): number {
@@ -74,22 +79,39 @@ export default function TokenSafety({ mint, symbol }: { mint?: string | null; sy
   // of the full tab, not of a line you read on the way to a swap.
   const risky = [...result.checks].filter((c) => c.level !== 'ok').sort((a, b) => order(b.level) - order(a.level));
 
+  // A regulated issuer or a clean token is said in a line, with the rest one tap
+  // away. Anything that calls for care is never folded.
+  const calm = result.summary === 'issuer' || result.summary === 'standard';
+  const list = risky.length ? (
+    <ul className="fi-checks">
+      {risky.map((c, i) => (
+        <li key={i} className={'fi-check ' + c.level}>
+          <span aria-hidden="true">{ICON[c.level]}</span> {c.text}
+        </li>
+      ))}
+    </ul>
+  ) : null;
+
   return (
     <div className={'sw-safety fi-verdict ' + s.cls} id="sw-safety" role="status">
-      <b>
-        {symbol ? symbol + ' — ' : ''}
-        {symbol ? s.title.charAt(0).toLowerCase() + s.title.slice(1) : s.title}
-      </b>
-      <span>{s.text}</span>
-      {risky.length ? (
-        <ul className="fi-checks">
-          {risky.map((c, i) => (
-            <li key={i} className={'fi-check ' + c.level}>
-              <span aria-hidden="true">{ICON[c.level]}</span> {c.text}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <b>{'Safety check' + (symbol ? ': ' + symbol : '')}</b>
+      {calm ? (
+        <details key={mint}>
+          <summary>
+            {result.summary === 'standard' ? 'Looks standard. That says nothing about the price.' : SHORT[result.issuerKind === 'stablecoin' ? 'stablecoin' : 'stock']}{' '}
+            <u>Details</u>
+          </summary>
+          <p>{s.text}</p>
+          {list}
+        </details>
+      ) : (
+        <>
+          <span>
+            <strong>{s.title}.</strong> {s.text}
+          </span>
+          {list}
+        </>
+      )}
     </div>
   );
 }

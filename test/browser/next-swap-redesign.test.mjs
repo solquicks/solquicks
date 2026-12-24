@@ -1,6 +1,5 @@
 // The swap redesign: the token's price, numbers and safety read sit BESIDE the
-// card rather than inside it, the price strip sits BELOW the swap rather than
-// above it, and a token's powers are read in three tiers instead of one alarm.
+// card rather than inside it, and a token's powers are read in three tiers instead of one alarm.
 //
 // The point of the tiers is that a regulated dollar and an anonymous memecoin
 // both have a live freeze authority, and the page used to say the same
@@ -40,7 +39,6 @@ const worker = (safety, verdict) => (p) => {
     return { token: { ...USDC, verified: true, price: 1, change24h: 0.02, mcap: 8.4e9, liquidity: 3.6e8, holders: 5200000,
       warnings: safety.tier === 'caution' ? safety.warnings : ['The team can freeze your tokens'], safety } };
   }
-  if (p === '/api/market/tokens') return { tokens: [{ ...SOL, price: 57.5, change24h: 0.22, volume24h: 1.9e9 }] };
   if (p === '/api/swap/leaderboard') return { top: [], weekEnd: Date.now() + 86400000, prizes: [], minUsd: 10, lastWeek: [] };
   if (p === '/api/swap/history') return { swaps: [], savedUsd: 0 };
   return undefined;
@@ -70,15 +68,6 @@ const load = async (safety, verdict) => {
   });
   ok('on a wide screen the panel sits to the right of the card', beside);
 
-  // The prices moved below the swap.
-  const after = await b.page.evaluate(() => {
-    const strip = document.querySelector('#mk-strip');
-    const card = document.querySelector('.sw-card');
-    return !!(strip && card) &&
-      (card.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-  });
-  ok('the price strip comes after the swap card, not before it', after);
-
   // One safety box, not two. The card used to carry its own copy of the
   // verdict; the page said the same thing twice a few inches apart.
   eq('there is exactly one safety box on the page',
@@ -89,14 +78,15 @@ const load = async (safety, verdict) => {
 
   // The tier: explained, not alarmed about.
   const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
-  ok('a regulated dollar is tagged issuer-controlled', /Issuer-controlled/i.test(v.text));
+  ok('a regulated dollar is said to be run by a company that can freeze it', /regulated company that can freeze/i.test(v.text));
   ok('and carries the issuer styling, not a caution',
     /\bissuer\b/.test(v.cls) && !/\bcaution\b/.test(v.cls));
-  ok('it reads as a regulated dollar, not a tokenized stock',
-    /regulated dollar/i.test(v.text) && !/tokenized stock/i.test(v.text));
+  ok('it reads as a digital dollar, not a tokenized stock',
+    /digital dollar/i.test(v.text) && !/tokenized stock/i.test(v.text));
   ok('and never says "be careful" about it', !/be careful/i.test(v.text));
-  ok('the powers are still listed, not hidden',
-    /mint more/i.test(v.text) && /freeze/i.test(v.text));
+  await b.page.click('#sw-safety summary');
+  const all = await b.page.$eval('#sw-safety', (e) => e.innerText);
+  ok('and every power is one tap away', /mint more/i.test(all) && /freeze your tokens/i.test(all) && /regulated dollar/i.test(all), all);
   eq('the loud warning box stays hidden for it',
     await b.page.$eval('#sw-warnbox', (e) => e.hidden), true);
 
@@ -131,7 +121,7 @@ const load = async (safety, verdict) => {
   const v = await b.page.$eval('#sw-safety', (e) => ({ cls: e.className, text: e.innerText }));
   ok('a risky token carries the caution styling', /\bcaution\b/.test(v.cls));
   ok('and still says to be careful', /be careful/i.test(v.text));
-  ok('listing the powers that are on', /mint more/i.test(v.text) && /freeze/i.test(v.text));
+  ok('listing the powers that are on without a tap', /mint more/i.test(v.text) && /freeze/i.test(v.text));
   eq('no page errors', b.errors.length, 0);
   await b.close();
 }

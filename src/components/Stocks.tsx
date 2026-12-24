@@ -108,6 +108,7 @@ export default function Stocks({ active, onBuy }: { active: boolean; onBuy: (min
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const [onlyUnusual, setOnlyUnusual] = useState(false);
+  const [unfolded, setUnfolded] = useState(false);
 
   const load = useCallback(() => {
     getJson<StocksAnswer>('/api/finance/stocks')
@@ -119,20 +120,23 @@ export default function Stocks({ active, onBuy }: { active: boolean; onBuy: (min
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || !unfolded) return;
     load();
     const id = setInterval(load, 60000);
     return () => clearInterval(id);
-  }, [active, load]);
+  }, [active, unfolded, load]);
 
   const rows = (data?.stocks || []).filter((s) => !onlyUnusual || s.unusual);
   const shown = all ? rows : rows.slice(0, SHOW_FIRST);
   const unusualCount = (data?.stocks || []).filter((s) => s.unusual).length;
 
   return (
-    <section className="sw-card fi-card" aria-labelledby="fi-stocks-title" data-added="stocks">
+    <details className="sw-history gr-fold" id="fi-stocks" data-added="stocks" onToggle={(e) => setUnfolded(e.currentTarget.open)}>
+      <summary>
+        <span className="gr-title">Stocks</span>
+        <span className="gr-hint">Tokens that track US stocks</span>
+      </summary>
       <div className="fi-head">
-        <h3 id="fi-stocks-title">Stocks</h3>
         {data && (
           <span className={'fi-market' + (data.marketOpen ? ' on' : '')}>
             {data.marketOpen ? 'US market open' : 'US market closed'}
@@ -200,7 +204,7 @@ export default function Stocks({ active, onBuy }: { active: boolean; onBuy: (min
           </p>
         </>
       )}
-    </section>
+    </details>
   );
 }
 
