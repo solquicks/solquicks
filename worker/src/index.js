@@ -1522,7 +1522,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'x-space-at-200-2026-12-24';
+const BUILD = 'the-shop-says-plainly-that-the-run-is-closed-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1789,19 +1789,28 @@ const STORE_PRODUCT = 'quicks-plushie';
 // "This API only accepts requests from the website", 403 — and a Worker calls
 // it server to server with no browser headers, so the whole card went to
 // "stock unavailable" while the plushie was plainly in stock. Sending an
-// Origin, a Referer and a browser User-Agent all still get 403, so there is
-// nothing to satisfy from here.
+// Origin, a Referer and a browser User-Agent all still get 403.
 //
-// These numbers are MAINTAINED BY HAND and will drift as the plushie sells.
-// That is tolerable only because the Buy button goes to store.fun, which
-// enforces real stock at the point of sale — the worst this can do is show a
-// count a little behind. Update `sold` when you notice, and delete the whole
-// fallback the moment the feed works again.
+// Checked again on 2026-12-24, and the earlier note was too hopeful about why.
+// The same 403 comes back from a laptop on a home connection sending full
+// browser headers, so it is neither our server headers nor a Worker IP being
+// blocked: they are gating on something the site's own page holds that we
+// cannot send. There is nothing to satisfy from here, and no header worth
+// trying next.
+//
+// The numbers below were read off store.fun's own product page on 2026-12-24
+// and are MAINTAINED BY HAND. `saleEnded` is the one that matters: the run is
+// CLOSED with 92 of 100 unsold, so a page that offers it for sale is wrong
+// about the only fact a shopper acts on. The old note here said the worst this
+// could do was show a count a little behind; that was not the worst, and this
+// is what it looked like. Re-read the page when you touch this, and delete the
+// whole fallback the moment the feed works again.
 const STORE_FALLBACK = {
   name: 'quicks Plushie',
   priceUsdc: 40,
   quantity: 100,
-  sold: 8
+  sold: 8,
+  saleEnded: true
 };
 
 function shapeProduct(name, priceUsdc, quantity, sold, saleEnded) {
@@ -1813,6 +1822,14 @@ function shapeProduct(name, priceUsdc, quantity, sold, saleEnded) {
     quantity: quantity,
     sold: sold,
     available: Math.max(0, quantity - sold),
+    // Two different facts that a page has to word differently. Sold out means
+    // there is nothing left. A closed sale can have most of the run still
+    // sitting there and simply cannot be bought — calling that "Sold out"
+    // tells a shopper the opposite of what is true about the stock, and
+    // calling it available tells them the opposite of what is true about
+    // buying. soldOut keeps its old meaning for callers that only ask "can
+    // this be bought", which is why a closed sale still sets it.
+    saleEnded: !!saleEnded,
     soldOut: !!saleEnded || (quantity > 0 && sold >= quantity)
   };
 }
@@ -1836,7 +1853,7 @@ async function storeProduct() {
     return out;
   } catch (e) {
     const out = shapeProduct(STORE_FALLBACK.name, STORE_FALLBACK.priceUsdc,
-      STORE_FALLBACK.quantity, STORE_FALLBACK.sold, false);
+      STORE_FALLBACK.quantity, STORE_FALLBACK.sold, STORE_FALLBACK.saleEnded);
     out.live = false;
     out.why = (e && e.message) || 'store feed unavailable';
     return out;

@@ -13,6 +13,7 @@ import { POINTS_API } from './config';
 export interface ShopProduct {
   priceUsdc?: number;
   soldOut?: boolean;
+  saleEnded?: boolean;
   available?: number;
   quantity?: number;
   sold?: number;
