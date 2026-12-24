@@ -3169,6 +3169,28 @@ const LAUNCH_DOMAIN_RE = /^[a-z0-9-]{2,63}\.[a-z]{2,24}$/;
 // you control, and keeping the apex for an existing site while pointing
 // shop.example.com here is the ordinary case, not the exception.
 const SITE_HOST_RE = /^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,24}$/;
+
+/// One spelling of a host, so a claim and a lookup can never disagree about
+/// what the same name is. A trailing dot is the root-anchored form of the very
+/// same host, and a port is not part of one at all.
+function siteHost(raw) {
+  return String(raw || '').trim().toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/\.$/, '')
+    .replace(/^www\./, '');
+}
+
+/// Our own hosts are not a creator's to claim. Nobody could prove one, since
+/// proving it means writing to our DNS -- but a claim alone would park the
+/// name on their site and keep anybody else from connecting it, so the right
+/// place to stop it is before it is written.
+function ourOwnHost(name) {
+  const root = 'solquicks.com';
+  return name === root || name.endsWith('.' + root) ||
+    name === 'localhost' || name.endsWith('.localhost');
+}
 const LAUNCH_PLATFORM_PCT = 1;
 // Names that must never become somebody's subdomain: they are either already
 // something here, or they are the kind of thing used to impersonate it.
@@ -3540,6 +3562,45 @@ async function domainTxt(name) {
   } catch (e) {
     return null;
   }
+}
+
+/// How long a proof stands before it is looked at again. A domain that changes
+/// hands, or whose record is taken out, would otherwise keep serving the old
+/// creator's site for good: proved once would mean proved for ever.
+const DOMAIN_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/// Looks again at the proofs that have gone longest unchecked, a few each run.
+///
+/// Only a record that is definitely gone un-proves a domain. A lookup that
+/// failed leaves it exactly as it was, because a resolver having a bad minute
+/// must never take a creator's domain down; the next run tries again.
+async function recheckDomains(env) {
+  const due = Date.now() - DOMAIN_RECHECK_MS;
+  const rows = await env.DB.prepare(
+    'SELECT slug, domain, domain_proof, domain_verified_at FROM sites ' +
+    'WHERE domain IS NOT NULL AND domain_verified_at IS NOT NULL AND domain_verified_at < ? ' +
+    'ORDER BY domain_verified_at ASC LIMIT 5'
+  ).bind(due).all();
+  let dropped = 0;
+  for (const row of (rows.results || [])) {
+    const proved = await domainProved(row.domain, row.domain_proof);
+    if (proved === null) continue;             // could not tell: leave it alone
+    if (proved) {
+      await env.DB.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?')
+        .bind(Date.now(), row.slug).run();
+      continue;
+    }
+    await env.DB.prepare(
+      'UPDATE sites SET domain_verified_at = NULL WHERE slug = ? AND domain = ?'
+    ).bind(row.slug, row.domain).run();
+    dropped += 1;
+    // The creator needs to hear this: their site has stopped answering on
+    // their own address, and the fix is one DNS record.
+    await alert(env, '🔌 A domain stopped proving itself — ' + row.domain +
+      ' no longer carries the record for ' + row.slug + ', so it has stopped serving that site. ' +
+      'The record can be added again from their dashboard.');
+  }
+  return dropped;
 }
 
 /// Does this domain carry the proof we issued? null means we could not tell.
@@ -7443,6 +7504,9 @@ export default {
     ctx.waitUntil(reconcilePayments(env).catch(function (e) {
       return logError(env, 'reconcilePayments', e && e.message);
     }));
+    ctx.waitUntil(recheckDomains(env).catch(function (e) {
+      return logError(env, 'recheckDomains', e && e.message);
+    }));
     // One reading of the savings rate, every half hour. Cheap, and it is the
     // only way this site gets a yield number at all while Reflect publishes
     // none of its own.
@@ -10064,9 +10128,11 @@ export default {
         // A creator's own domain resolves here too. Only a PROVED domain does:
         // an unverified claim must never serve somebody else's site at a name
         // they typed into a form.
-        const host = String(url.searchParams.get('host') || '').trim().toLowerCase()
-          .replace(/^www\./, '');
+        const host = siteHost(url.searchParams.get('host'));
         if (!slug && !host) return json(request, env, { site: null });
+        // Belt and braces: a row written before the claim guard existed must
+        // not be able to serve one of our own hosts either.
+        if (!slug && ourOwnHost(host)) return json(request, env, { site: null });
         const row = slug
           ? await env.DB.prepare(
               "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
@@ -10329,7 +10395,7 @@ export default {
         if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
         const body = await request.json().catch(function () { return {}; });
         const site = String(body.site || '').trim().toLowerCase();
-        const name = String(body.domain || '').trim().toLowerCase().replace(/^www\./, '');
+        const name = siteHost(body.domain);
         if (!(await ownsSite(env, site, wallet))) {
           return json(request, env, { error: 'that is not your site' }, 403);
         }
@@ -10342,6 +10408,9 @@ export default {
           return json(request, env, { ok: true, domain: null });
         }
         if (!SITE_HOST_RE.test(name)) return json(request, env, { error: 'that is not a domain name' }, 400);
+        if (ourOwnHost(name)) {
+          return json(request, env, { error: 'that is one of ours — your solquicks.com address is already yours' }, 400);
+        }
         const held = await env.DB.prepare(
           'SELECT slug FROM sites WHERE domain = ? AND domain_verified_at IS NOT NULL AND slug != ?'
         ).bind(name, site).first();

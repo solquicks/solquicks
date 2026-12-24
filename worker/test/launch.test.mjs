@@ -2740,4 +2740,88 @@ section('a domain is not a way into somebody else\'s site');
   eq('and then it serves nothing', (await call(env, 'GET', '/api/site?host=shared.com')).body.site, null);
 }
 
+section('our own hosts, and odd spellings of a name');
+{
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+  const claim = (d) => call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: d }, token });
+
+  // Nobody could ever prove one of ours, since that means writing to our DNS.
+  // But a claim alone would park the name and keep anyone else off it, so it
+  // is refused before it is written.
+  for (const host of ['solquicks.com', 'www.solquicks.com', 'shop.solquicks.com', 'SOLQUICKS.COM']) {
+    eq('our own host is not theirs to claim: ' + host, (await claim(host)).status, 400);
+  }
+  eq('and nothing was stored',
+    env._db.prepare('SELECT domain FROM sites WHERE slug = ?').get('ripple').domain, null);
+
+  // One spelling of a host. A trailing dot is the same name root-anchored, a
+  // port is not part of a host, and www is the same site.
+  await claim('WWW.Theirs.COM:8443/shop');
+  eq('a host is stored one way however it was typed',
+    env._db.prepare('SELECT domain FROM sites WHERE slug = ?').get('ripple').domain, 'theirs.com');
+
+  env._db.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?').run(Date.now(), 'ripple');
+  for (const asked of ['theirs.com', 'THEIRS.COM', 'www.theirs.com', 'theirs.com.', 'theirs.com:443']) {
+    const r = await call(env, 'GET', '/api/site?host=' + encodeURIComponent(asked));
+    eq('and found again however it is asked for: ' + asked, r.body.site && r.body.site.slug, 'ripple');
+  }
+
+  // A row from before the guard must not serve one of ours either.
+  env._db.prepare('UPDATE sites SET domain = ?, domain_verified_at = ? WHERE slug = ?')
+    .run('shop.solquicks.com', Date.now(), 'ripple');
+  eq('and an old row cannot serve one of ours',
+    (await call(env, 'GET', '/api/site?host=shop.solquicks.com')).body.site, null);
+}
+
+section('a proof is looked at again, and does not stand for ever');
+{
+  // Proved once would otherwise mean proved for ever: a domain that changes
+  // hands would keep serving the previous creator's site.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+  const claim = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'ripple', domain: 'theirs.com' }, token });
+  chain.dns = () => [claim.body.record.value];
+  await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+
+  // Nothing is due yet, so nothing is looked at.
+  chain.dnsCalls.length = 0;
+  await runScheduled(env);
+  eq('a fresh proof is left alone', chain.dnsCalls.length, 0);
+
+  advance(8 * 24 * HOUR);
+
+  // A resolver having a bad minute must not take a creator's domain down.
+  chain.dns = () => null;
+  chain.alerts.length = 0;
+  await runScheduled(env);
+  const stillThere = (await call(env, 'GET', '/api/site?host=theirs.com')).body.site;
+  eq('a lookup that failed changes nothing', stillThere && stillThere.slug, 'ripple');
+  eq('and says nothing to anyone', chain.alerts.length, 0);
+
+  // The record really is gone.
+  chain.dns = () => [];
+  await runScheduled(env);
+  eq('a record that is gone stops the domain serving',
+    (await call(env, 'GET', '/api/site?host=theirs.com')).body.site, null);
+  ok('and the creator is told why', chain.alerts.some((a) => /theirs\.com/.test(a) && /ripple/.test(a)),
+    chain.alerts.join(' | '));
+  const bySlug = (await call(env, 'GET', '/api/site?slug=ripple')).body.site;
+  eq('but the site itself is untouched', bySlug && bySlug.slug, 'ripple');
+
+  // Putting the record back proves it again. A week has gone by in this test,
+  // so the sign-in from the top of it has long since expired.
+  const later = signIn(env, CREATOR);
+  const again = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: later });
+  eq('and it can be proved again once the record is back', again.body.status, 'missing');
+  chain.dns = () => [claim.body.record.value];
+  eq('yes, once it really is back',
+    (await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: later })).body.verified, true);
+}
+
 finish();
