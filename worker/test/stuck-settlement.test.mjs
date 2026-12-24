@@ -166,6 +166,126 @@ section('an ad slot, a basket and a bundle stop the same way and recover');
   }
 }
 
+section('points: every write can fail, and the balance still ends up right');
+{
+  // Crediting is several writes. Marking the purchase paid and then adding the
+  // points separately meant a failure in between left a purchase saying paid
+  // for thousands of points and a balance of nothing -- for ever, because
+  // every repair path skips a row that already says paid.
+  //
+  // So the balance is what is checked here, not the purchase's status.
+  const balance = (env, w) => {
+    const r = env._db.prepare('SELECT points, bought FROM players WHERE wallet = ?').get(w);
+    return r ? r.points + '/' + r.bought : 'no player';
+  };
+
+  for (const breaks of [
+    /^UPDATE point_purchases SET status = 'paid'/,
+    /^UPDATE players SET points = points \+/,
+    /^INSERT INTO events/,
+  ]) {
+    const env = freshEnv();
+    const token = signIn(env, BUYER);
+    const buy = (await call(env, 'POST', '/api/points/buy', { token, body: { usd: 5 } })).body;
+    const sig = pay({ from: BUYER, usdc: buy.usdc, to: TREASURY, reference: buy.reference });
+
+    env.DB.failBefore(breaks);
+    await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+    eq(String(breaks) + ': the money is taken', paidRows(env).length, 1);
+
+    advance(2 * MIN);
+    await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+    eq(String(breaks) + ': the purchase is settled', row(env, 'point_purchases', buy.ref).status, 'paid');
+    eq(String(breaks) + ': and the points are really there',
+      balance(env, BUYER), buy.points + '/' + buy.points);
+
+    // Not twice, either.
+    await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+    await runScheduled(env);
+    eq(String(breaks) + ': and not credited twice',
+      balance(env, BUYER), buy.points + '/' + buy.points);
+    eq(String(breaks) + ': one event for it', env._db.prepare(
+      "SELECT COUNT(*) AS n FROM events WHERE wallet = ? AND type = 'purchase'").get(BUYER).n, 1);
+  }
+}
+
+section('several resumes at once settle it once, and say nothing alarming');
+{
+  // Before resuming existed only one request could get this far: the rest lost
+  // the race to claim the payment and stopped at 'settling'. A resume has no
+  // claim to lose, so several arrive together -- and each told somebody to
+  // consider refunding a perfectly good order.
+  const env = freshEnv();
+  const d = await heldBooking(env);
+  const sig = pay({ from: BUYER, usdc: d.usdc, to: TREASURY, reference: d.reference });
+  env.DB.failBefore(/^UPDATE bookings SET status = 'paid'/);
+  await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+
+  advance(2 * MIN);
+  chain.alerts.length = 0;
+  const all = await Promise.all([
+    call(env, 'POST', '/api/booking/confirm', { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } }),
+    call(env, 'POST', '/api/booking/confirm', { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } }),
+    call(env, 'GET', '/api/booking/watch?ref=' + d.ref),
+  ]);
+  ok('none of them fails', all.every((r) => r.status < 400), all.map((r) => r.status).join(','));
+  eq('the order is paid', row(env, 'bookings', d.ref).status, 'paid');
+  eq('and booked once', chain.alerts.filter((a) => /New booking/.test(a)).length, 1);
+  eq('with nobody told to consider a refund',
+    chain.alerts.filter((a) => /check whether a refund is owed/.test(a)).length, 0);
+}
+
+section('a lookup that fails for a moment says nothing and settles later');
+{
+  // "Cannot read it right now" is not "this will never work". Said out loud it
+  // became an identical alert on every poll, and then a later poll settled it.
+  const env = freshEnv();
+  const d = await heldBooking(env);
+  const sig = pay({ from: BUYER, usdc: d.usdc, to: TREASURY, reference: d.reference });
+  env.DB.failBefore(/^UPDATE bookings SET status = 'paid'/);
+  await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+
+  // The transaction briefly cannot be read.
+  const real = chain.txs.get(sig);
+  chain.txs.delete(sig);
+  advance(2 * MIN);
+  chain.alerts.length = 0;
+  for (let i = 0; i < 5; i++) {
+    const r = await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+    ok('poll ' + i + ' waits rather than failing', r.status < 400, String(r.status));
+  }
+  eq('and nothing is called stuck', chain.alerts.filter((a) => /Stuck payment/.test(a)).length, 0);
+  eq('the order is still held', row(env, 'bookings', d.ref).status, 'held');
+
+  // It comes back, and the next poll finishes it.
+  chain.txs.set(sig, real);
+  const done = await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+  eq('the next poll settles it', done.body.status, 'paid');
+  eq('really paid', row(env, 'bookings', d.ref).status, 'paid');
+}
+
+section('a payment that truly cannot be finished is said once, not every poll');
+{
+  const env = freshEnv();
+  const d = await heldBooking(env);
+  const sig = pay({ from: BUYER, usdc: d.usdc, to: TREASURY, reference: d.reference });
+  env.DB.failBefore(/^UPDATE bookings SET status = 'paid'/);
+  await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+  env._db.prepare('UPDATE bookings SET total_usd = 9999 WHERE ref = ?').run(d.ref);
+
+  advance(2 * MIN);
+  chain.alerts.length = 0;
+  for (let i = 0; i < 5; i++) {
+    await call(env, 'POST', '/api/booking/confirm',
+      { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+  }
+  eq('said exactly once over five attempts',
+    chain.alerts.filter((a) => /Stuck payment/.test(a)).length, 1);
+}
+
 section('a stuck points purchase is credited on the next attempt');
 {
   const env = freshEnv();
@@ -267,6 +387,104 @@ section('a claim under some other name is not this order\'s to resume');
 
   await runScheduled(env);
   eq('the sweep will not take it either', row(env, 'bookings', d.ref).status, 'held');
+}
+
+section('a points retry says the same thing a booking retry says');
+{
+  const env = freshEnv();
+  const token = signIn(env, BUYER);
+  const buy = (await call(env, 'POST', '/api/points/buy', { token, body: { usd: 5 } })).body;
+  const sig = pay({ from: BUYER, usdc: buy.usdc, to: TREASURY, reference: buy.reference });
+  env.DB.failBefore(/^UPDATE point_purchases SET status = 'paid'/);
+  await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+
+  // Within the minute. A flat 402 "already used" reads to the person who has
+  // just paid as a refusal, where every other kind says "still going".
+  const soon = await call(env, 'POST', '/api/points/confirm', { token, body: { ref: buy.ref, signature: sig } });
+  eq('it waits rather than refusing', soon.status, 202);
+  ok('and says it is still going', soon.body.pending === true, JSON.stringify(soon.body));
+
+  // A payment claimed by something else is still a flat refusal.
+  const other = freshEnv();
+  const t2 = signIn(other, BUYER);
+  const b2 = (await call(other, 'POST', '/api/points/buy', { token: t2, body: { usd: 5 } })).body;
+  const s2 = pay({ from: BUYER, usdc: b2.usdc, to: TREASURY, reference: b2.reference });
+  other._db.prepare(
+    'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, 0, ?, ?)'
+  ).run(s2, BUYER, 'something:else:usdc', Date.now());
+  const no = await call(other, 'POST', '/api/points/confirm', { token: t2, body: { ref: b2.ref, signature: s2 } });
+  eq("someone else's payment is still refused", no.status, 402);
+}
+
+section('a resume does not mind which phone paid');
+{
+  // Every priced hold needs a sign-in, so the order names the laptop that made
+  // it -- but a code scanned on a phone is paid by that phone. Checking the
+  // payer on a resume reported the ordinary case as a mismatch, every time the
+  // person who made the order came back to the page.
+  const env = freshEnv();
+  const d = await heldBooking(env);
+  const phone = wallet(88);
+  const sig = pay({ from: phone, usdc: d.usdc, to: TREASURY, reference: d.reference });
+
+  // Paid from the phone, and the write after the claim fails.
+  env.DB.failBefore(/^UPDATE bookings SET status = 'paid'/);
+  // The poll, because that is how a payment from another phone gets claimed at
+  // all: a confirm would refuse it as "not your wallet" before claiming
+  // anything. The failing write comes back out of it as a thrown error rather
+  // than a status, which is itself the shape of the bug.
+  try {
+    await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+  } catch (e) { /* the write failed, as arranged */ }
+  eq('the payment is taken', paidRows(env).length, 1);
+  eq('and the order has not moved', row(env, 'bookings', d.ref).status, 'held');
+
+  // Now the person who made it comes back on their laptop and confirms.
+  advance(2 * MIN);
+  chain.alerts.length = 0;
+  const back = await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+  ok('it is finished, not refused', back.status < 400, String(back.status));
+  eq('the order is paid', row(env, 'bookings', d.ref).status, 'paid');
+  eq('and nothing is called stuck', chain.alerts.filter((a) => /Stuck payment/.test(a)).length, 0);
+}
+
+section('a different payment landing mid-settlement still asks for a refund');
+{
+  // The quiet return is only for THIS payment arriving twice. A DIFFERENT
+  // payment turning up for an order that has meanwhile been settled is money
+  // somebody is owed back, and it must still be said -- or the silence added
+  // to stop false alarms would swallow the real alarm.
+  //
+  // The confirm route answers "already paid" without looking, so the only way
+  // in is the race the quiet return exists for: this settlement reads the
+  // order as expired, and by the time it writes, another has paid it.
+  const env = freshEnv();
+  const d = await heldBooking(env);
+  const mine = pay({ from: BUYER, usdc: d.usdc, to: TREASURY, reference: d.reference });
+  const theirs = pay({ from: BUYER, usdc: d.usdc, to: TREASURY, reference: d.reference });
+
+  // Let the hold lapse and the hour pass, so settling takes the refund path.
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+
+  // Hold this settlement just before it writes, settle the order on the OTHER
+  // payment behind its back, then let it go.
+  const door = env.DB.pauseBefore(/^UPDATE bookings SET status = 'refund'/);
+  const inflight = call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: mine } });
+  await door.reached;
+  env._db.prepare("UPDATE bookings SET status = 'refund', signature = ? WHERE ref = ?")
+    .run(theirs, d.ref);
+  chain.alerts.length = 0;
+  door.release();
+  await inflight;
+
+  eq('somebody is told to check whether a refund is owed',
+    chain.alerts.filter((a) => /check whether a refund is owed/.test(a)).length, 1);
+  eq('and the order still carries the payment that settled it',
+    row(env, 'bookings', d.ref).signature, theirs);
 }
 
 finish();

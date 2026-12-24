@@ -55,7 +55,13 @@ function d1(db) {
     async all() { await tick(sql); maybeBreak(sql); return { results: db.prepare(sql).all(...args), success: true }; },
     async run() { await tick(sql); maybeBreak(sql); const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: r.changes } }; },
     _exec() {
-      maybeBreak(sql); return db.prepare(sql).run(...args); }
+      maybeBreak(sql);
+      // The same shape as run(), because that is what real D1's batch returns.
+      // Handing back SQLite's raw result made `r.meta.changes` throw here and
+      // work in production, which is the worst way for a test to be wrong.
+      const r = db.prepare(sql).run(...args);
+      return { success: true, meta: { changes: r.changes } };
+    }
   });
   return {
     pauseBefore(re) {
