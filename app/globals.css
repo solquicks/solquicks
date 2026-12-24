@@ -594,6 +594,8 @@
     .iv-claim button:disabled { background: var(--cream); color: var(--muted); cursor: default; }
     .iv-note { font-size: 0.8rem; color: var(--muted); margin-top: 8px; line-height: 1.5; }
 
+    .games { max-width: 520px; }
+
     /* The four pages that are not open yet. Deliberately calm: a page that is
        coming should look considered, not like something that failed to load. */
     .soon {

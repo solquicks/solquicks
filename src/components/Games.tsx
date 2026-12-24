@@ -10,7 +10,7 @@ export default function Games() {
   return (
     <>
       <p className="section-label">Games</p>
-      <div style={{ maxWidth: 520 }}>
+      <div className="games">
         <a
           href="/games/moon-rangers/"
           onMouseEnter={() => setHover(true)}
@@ -21,6 +21,7 @@ export default function Games() {
             transition: 'transform .15s,box-shadow .15s', transform: hover ? 'translateY(-3px)' : undefined,
           }}
         >
+          <img src="/img/home/moon.webp" alt="In-game view of Moon Rangers FPS" style={{ display: 'block', width: '100%', aspectRatio: '16 / 9', objectFit: 'cover' }} />
           <div style={{ position: 'relative', padding: '28px 24px 0', display: 'flex', alignItems: 'flex-start', gap: 16 }}>
             <div style={{ fontSize: '3rem', filter: 'drop-shadow(0 0 16px #4af)' }}>🚀</div>
             <div>
