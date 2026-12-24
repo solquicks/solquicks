@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { POINTS_API } from '@/lib/config';
+import { loadShopProduct } from '@/lib/shop';
 import { MINE } from './Contact';
 
 // The front page of solquicks.com, in the fox's own brand: every colour is
@@ -106,9 +107,10 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
 
     void (async () => {
       try {
-        const d: { product?: { priceUsdc?: number; soldOut?: boolean } } =
-          await (await fetch(POINTS_API + '/api/store')).json();
-        const p = d && d.product;
+        // The same read the store tab makes, shared. Every tab's panel mounts
+        // at once, so asking separately meant the shop was asked twice on
+        // every load for one unchanging reply.
+        const p = await loadShopProduct();
         if (!live || !p) return;
         setPlush({
           usdc: typeof p.priceUsdc === 'number' ? p.priceUsdc : PLUSHIE_USDC,
