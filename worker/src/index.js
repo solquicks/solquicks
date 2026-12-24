@@ -1398,15 +1398,53 @@ function customerLine(row) {
 
 /// Optional: set TELEGRAM_ALERT_TOKEN and TELEGRAM_ALERT_CHAT and failures get
 /// pushed to Telegram. Without them everything still records, just silently.
+/// Returns whether the message actually went out. Nothing is thrown either
+/// way -- an alert failing must not take a payment down with it -- but
+/// alertOnce needs to tell "said already" from "never said at all".
 async function alert(env, text) {
-  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return;
+  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return false;
   try {
-    await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
+    const res = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: env.TELEGRAM_ALERT_CHAT, text: text.slice(0, 3500) })
     });
+    return !!(res && res.ok);
   } catch (e) { /* an alert failing must not cascade */ }
+  return false;
+}
+
+/// The same alert, said once per subject however many times it happens.
+///
+/// For things a poll or a half-hourly sweep reaches over and over: without
+/// this, one order that cannot be finished sent an identical message every few
+/// seconds and buried everything worth reading.
+///
+/// The marker lives in the database, so it holds across requests and deploys,
+/// and the insert is the lock -- only the request that writes the row sends
+/// anything. It does not expire: the point is to say it once.
+async function alertOnce(env, key, text) {
+  let claimed = false;
+  try {
+    const first = await env.DB.prepare(
+      "INSERT INTO kv_cache (k, n, ts) VALUES ('alert:' || ?, 1, ?) ON CONFLICT(k) DO NOTHING"
+    ).bind(key, Date.now()).run();
+    if (first && first.meta && first.meta.changes === 0) return;
+    claimed = true;
+  } catch (e) {
+    // If the marker cannot be written, say it anyway. A repeated alert is a
+    // nuisance; a silent one is the thing this is for.
+  }
+  const sent = await alert(env, text);
+  // The marker is written FIRST, so that two requests arriving together do not
+  // both send -- which means a send that then fails would have been marked as
+  // said and never tried again. Taking the marker back makes the next attempt
+  // say it. Worst case it is said twice; the alternative is never.
+  if (claimed && !sent) {
+    try {
+      await env.DB.prepare("DELETE FROM kv_cache WHERE k = 'alert:' || ?").bind(key).run();
+    } catch (e) { /* nothing more to do: the next attempt simply stays quiet */ }
+  }
 }
 
 const REQUIRED_SETTINGS = ['HELIUS_API_KEY', 'JUPITER_API_KEY', 'ADMIN_TOKEN', 'TREASURY_WALLET', 'ALLOWED_ORIGINS'];
@@ -1464,7 +1502,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'every-sale-counted-once-and-only-what-is-yours-2026-12-23';
+const BUILD = 'a-payment-taken-is-a-payment-finished-3-2026-12-23';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4230,7 +4268,11 @@ const INVOICE_CLOCK_SKEW_MS = 5 * 60000;
 /// The amount must be exact: the treasury's USDC must rise by precisely what
 /// was invoiced. An overpayment is flagged for a refund rather than silently
 /// accepted, so a transfer for something else can never be reused here.
-async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice) {
+/// `resuming` is for a payment this order has ALREADY claimed: every check
+/// below still runs, but the claim at the end is skipped, because the row in
+/// `payments` is this order's own and claiming it again would read as "already
+/// used" and refuse forever. See resumeStuckSettlement.
+async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice, resuming) {
   // Defaulted rather than assumed: a caller that forgets to say whose booking
   // this is gets this site's treasury, which is the old behaviour.
   const payTo = treasury || env.TREASURY_WALLET;
@@ -4238,8 +4280,14 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   if (!signature) return { ok: false, error: 'payment required' };
   const inv = invoice || {};
 
-  const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
-  if (seen) return { ok: false, error: 'this payment was already used' };
+  // Skipped when resuming, because the row this finds is this order's OWN
+  // claim. Refusing on it is precisely what left a paid order stuck: the
+  // caller has already checked that the claim belongs to this order and that
+  // nothing is coming back to finish it.
+  if (!resuming) {
+    const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
+    if (seen) return { ok: false, error: 'this payment was already used' };
+  }
 
   const p = await inspectPayment(env, signature, payTo);
   if (!p.found || p.error) return { ok: false, error: p.error || 'payment not found yet' };
@@ -4271,11 +4319,13 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   // The check above and this insert are separate calls, so two requests racing
   // with one signature can both get here. The primary key lets only one win;
   // the loser is told plainly instead of hitting a constraint error.
-  const rec = await env.DB.prepare(
-    'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?) ' +
-    'ON CONFLICT(signature) DO NOTHING'
-  ).bind(signature, wallet || p.payer, 0, purpose + ':usdc', Date.now()).run();
-  if (rec && rec.meta && rec.meta.changes === 0) return { ok: false, error: 'this payment was already used' };
+  if (!resuming) {
+    const rec = await env.DB.prepare(
+      'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?) ' +
+      'ON CONFLICT(signature) DO NOTHING'
+    ).bind(signature, wallet || p.payer, 0, purpose + ':usdc', Date.now()).run();
+    if (rec && rec.meta && rec.meta.changes === 0) return { ok: false, error: 'this payment was already used' };
+  }
   return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer };
 }
 
@@ -5195,6 +5245,37 @@ const OVERLAPS_LIVE_BANNER =
 // How far back the scheduled sweep looks for payments nobody was watching for.
 const RECONCILE_HOURS = 48;
 
+/// How long a half-finished settlement is left alone before another attempt
+/// finishes it. Long enough that a request genuinely in flight is not raced,
+/// short enough that a customer is not left paid-with-nothing for long.
+const SETTLE_RESUME_MS = 60 * 1000;
+
+/// Is this failure one that asking again might fix?
+///
+/// A transaction that cannot be looked up right now -- the node is down, the
+/// payment is not visible yet -- is not a payment that will never work. Said
+/// out loud it became five identical "stuck" alerts over five polls, and then
+/// the sixth poll settled it perfectly.
+function retryableLookup(error) {
+  return !error || /could not check|not found yet/.test(error);
+}
+
+/// Did THIS order already claim this payment, long enough ago that nothing is
+/// coming back to finish the job?
+///
+/// The claim and the order's own update are two writes. If the second one
+/// never happens -- a request that dies, a database hiccup -- the money is
+/// recorded and the order still says held, so every later attempt is told the
+/// payment was already used and the customer has paid for nothing. After a
+/// minute, whoever asks next finishes it.
+async function claimedByUsAndStuck(env, signature, purpose) {
+  const rec = await env.DB.prepare(
+    'SELECT purpose, ts FROM payments WHERE signature = ?'
+  ).bind(signature).first();
+  if (!rec || rec.purpose !== purpose + ':usdc') return false;
+  return !(rec.ts > Date.now() - SETTLE_RESUME_MS);
+}
+
 // Bookings and ad campaigns are paid for and settled identically. They differ
 // only in where they are stored, what time they occupy, and what you are told.
 const CHECKOUTS = {
@@ -5277,19 +5358,60 @@ async function settlePayment(env, kind, b, signature, wallet) {
   // exactly those rows because their site's wallet has never changed; a payout
   // change is refused while any of them is unpaid.
   const treasury = b.pay_to || await payeeFor(env, b.site_slug);
-  const v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
+  let v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
     { reference: b.reference, createdAt: b.created_at });
   if (!v.ok) {
     // a concurrent request may have settled this exact payment a moment ago
     const cur = await env.DB.prepare('SELECT status, signature FROM ' + kind.table + ' WHERE ref = ?').bind(b.ref).first();
-    if (cur && (cur.status === 'paid' || cur.status === 'refund') && cur.signature === signature) {
+    // 'confirmed' as well as 'paid': a booking the creator has since confirmed
+    // is just as settled, and leaving it out sent the request on to the resume
+    // path for an order that was finished long ago.
+    if (cur && (cur.status === 'paid' || cur.status === 'confirmed' || cur.status === 'refund') &&
+        cur.signature === signature) {
       return { status: cur.status };
     }
     // ...or be part-way through doing so: the payment is recorded against this
     // booking but the booking is not updated yet. That is not a failure.
-    const rec = await env.DB.prepare('SELECT purpose FROM payments WHERE signature = ?').bind(signature).first();
-    if (rec && rec.purpose === purpose + ':usdc') return { status: 'settling' };
-    return { status: 'unpaid', error: v.error };
+    const rec = await env.DB.prepare(
+      'SELECT purpose FROM payments WHERE signature = ?'
+    ).bind(signature).first();
+    if (rec && rec.purpose === purpose + ':usdc') {
+      // Claimed by this order, and the order still has not moved. Either
+      // another request is in the middle of it right now, or one died between
+      // the two writes and nothing was ever going to finish the job: the
+      // customer has paid and has nothing, and every later attempt is told
+      // "settling" for ever.
+      //
+      // After a minute, assume nobody is coming and finish it here.
+      if (await claimedByUsAndStuck(env, signature, purpose)) {
+        // `null` for the wallet, not the one that asked. This order has already
+        // claimed this payment, so who sent it is settled -- and an order paid
+        // by scanning the code on another phone is the ordinary case, which
+        // would otherwise be reported as a mismatch every time the person who
+        // made it came back to the page. The poll passes null for this reason.
+        v = await verifyInvoice(env, null, signature, usdcUnits(b.total_usd), purpose, treasury,
+          { reference: b.reference, createdAt: b.created_at }, true);
+        if (!v.ok) {
+          // The money is recorded against this order but the order cannot be
+          // honoured on the terms it was quoted. Nothing automatic can fix
+          // that, so it is said out loud rather than left reading 'settling'.
+          //
+          // Only for a real mismatch, and only once. A transaction that cannot
+          // be read at this moment says nothing: that is a reason to ask
+          // again, and saying it on every poll buried the real ones.
+          if (!retryableLookup(v.error)) await alertOnce(env, 'stuck:' + b.ref,
+            '⚠️ Stuck payment — ' + b.ref + ' — recorded against this order ' +
+            'but it cannot be finished: ' + v.error + '\nsignature ' + signature);
+          return { status: 'settling' };
+        }
+        // and fall through to the same updates a first settlement does: each
+        // is conditional on the status, so finishing twice is impossible.
+      } else {
+        return { status: 'settling' };
+      }
+    } else {
+      return { status: 'unpaid', error: v.error };
+    }
   }
 
   const now = Date.now();
@@ -5316,7 +5438,20 @@ async function settlePayment(env, kind, b, signature, wallet) {
     "WHERE ref = ? AND status = 'expired'"
   ).bind(signature, now, v.payer, b.ref).run();
   if (refunded.meta.changes !== 1) {
-    const cur = await env.DB.prepare('SELECT status FROM ' + kind.table + ' WHERE ref = ?').bind(b.ref).first();
+    const cur = await env.DB.prepare(
+      'SELECT status, signature FROM ' + kind.table + ' WHERE ref = ?'
+    ).bind(b.ref).first();
+    // Settled already, on THIS payment: somebody else got here first and did
+    // the right thing. Said quietly, because telling anyone to consider
+    // refunding a perfectly good order is how a good order gets refunded.
+    //
+    // Before resuming existed only one request could reach this point, since
+    // the rest lost the race to claim the payment and stopped at 'settling'.
+    // A resume has no claim to lose, so several can arrive together.
+    if (cur && cur.signature === signature &&
+        (cur.status === 'paid' || cur.status === 'confirmed' || cur.status === 'refund')) {
+      return { status: cur.status };
+    }
     await alert(env, '⚠️ Payment recorded for ' + b.ref + ' but it was already ' +
       (cur ? cur.status : 'gone') + ' — check whether a refund is owed. signature ' + signature);
     return { status: cur ? cur.status : 'unpaid' };
@@ -5627,14 +5762,42 @@ async function reconcilePayments(env) {
 /// Crediting a paid purchase. The UPDATE is the lock: only the caller that
 /// flips it off 'held' credits anything, so the page's confirm and the sweep
 /// arriving together cannot credit twice.
+/// One batch, or the buyer loses the points.
+///
+/// This used to mark the purchase paid, then credit the points as a separate
+/// write. A failure in between left a purchase saying 'paid' for thousands of
+/// points and a balance of nothing -- permanently, because every repair path
+/// skips a row that already says paid.
+///
+/// So the credit, the event and the status change go together, and each of the
+/// first two is conditional on the purchase being one this call is actually
+/// settling. The player row is made first: it has to exist before anything
+/// adds to it, and creating it twice does nothing.
 async function creditPointPurchase(env, row, signature) {
-  const paid = await env.DB.prepare(
-    "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
-    "WHERE ref = ? AND status IN ('held','expired')"
-  ).bind(signature, Date.now(), row.ref).run();
-  if (paid.meta.changes !== 1) return false;
   await ensurePlayer(env, row.wallet);
-  await addPoints(env, row.wallet, 'purchase', row.points, row.points);
+  const now = Date.now();
+
+  // In one batch, so either all of it lands or none of it does -- and each
+  // write conditional on the purchase still being unsettled, so when two
+  // requests reach here at once only the one that flips the status credits
+  // anything.
+  const unsettled = "(SELECT 1 FROM point_purchases WHERE ref = ? AND status IN ('held','expired'))";
+  const done = await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE players SET points = points + ?, bought = bought + ?, updated_at = ? ' +
+      'WHERE wallet = ? AND EXISTS ' + unsettled
+    ).bind(row.points, row.points, now, row.wallet, row.ref),
+    env.DB.prepare(
+      'INSERT INTO events (wallet, type, points, ts) SELECT ?, ?, ?, ? WHERE EXISTS ' + unsettled
+    ).bind(row.wallet, 'purchase', row.points, now, row.ref),
+    env.DB.prepare(
+      "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
+      "WHERE ref = ? AND status IN ('held','expired')"
+    ).bind(signature, now, row.ref),
+  ]);
+  // The status change is the one that says whether this call is the one that
+  // settled it.
+  if (done[2].meta.changes !== 1) return false;
   await alert(env, '🪙 Points bought — ' + row.ref + ' — $' + row.usd + ' for ' +
     row.points + ' points\n' + row.wallet);
   return true;
@@ -5658,8 +5821,22 @@ async function reconcilePointPurchases(env) {
       // Checked against the chain exactly as the page's confirm checks it: the
       // right payer, the exact amount, tagged with this purchase. Nothing here
       // trusts the fact that a payment merely mentions the reference.
-      const v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+      let v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
         'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+      // A purchase this sweep itself claimed on an earlier run, and never
+      // finished crediting, would otherwise be refused here for ever.
+      if (!v.ok && await claimedByUsAndStuck(env, sig, 'points:' + row.ref)) {
+        v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+          'points:' + row.ref, env.TREASURY_WALLET,
+          { reference: row.reference, createdAt: row.created_at }, true);
+        // Said here too. Nobody is watching a sweep, so a purchase that can
+        // never be finished would otherwise be silent for ever.
+        if (!v.ok && !retryableLookup(v.error)) {
+          await alertOnce(env, 'stuck:' + row.ref,
+            '⚠️ Stuck points purchase — ' + row.ref + ' — paid for but it ' +
+            'cannot be finished: ' + v.error + '\nsignature ' + sig);
+        }
+      }
       if (v.ok) { await creditPointPurchase(env, row, sig); break; }
     }
   }
@@ -10948,8 +11125,30 @@ export default {
 
         // The money is checked against the chain, for the exact amount, tagged
         // with this purchase. Nothing here trusts the page.
-        const v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+        let v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
           'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+        // Same shape as a booking, same way of going wrong: the payment is
+        // claimed first and the points are credited second, so a failure in
+        // between left the purchase held with the money taken, and every retry
+        // after that was told the payment had already been used.
+        if (!v.ok && await claimedByUsAndStuck(env, signature, 'points:' + row.ref)) {
+          v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+            'points:' + row.ref, env.TREASURY_WALLET,
+            { reference: row.reference, createdAt: row.created_at }, true);
+          if (!v.ok && !retryableLookup(v.error)) {
+            await alertOnce(env, 'stuck:' + row.ref,
+              '⚠️ Stuck points purchase — ' + row.ref + ' — paid for but it ' +
+              'cannot be finished: ' + v.error + '\nsignature ' + signature);
+          }
+        }
+        // Deliberately NOT the 'still going' answer the other kinds give. The
+        // payment page polls for a booking, an ad, a basket and a bundle, but
+        // not for a points purchase -- so "finishing up" would disable the
+        // button with nothing on its way to re-enable it, and the buyer would
+        // sit on a dead screen until they reloaded. The refusal at least
+        // offers "Try again", which works a minute later once the resume runs.
+        // Giving points a poll of its own is worth doing; it is not worth
+        // holding up a fix for money going missing.
         if (!v.ok) return json(request, env, { error: v.error }, 402);
 
         // The update is the lock: only the request that flips it off 'held'

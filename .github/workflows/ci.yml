@@ -259,6 +259,13 @@ jobs:
         working-directory: worker
         run: node test/limits.test.mjs
 
+      # A payment taken and an order that never moved: the write after the
+      # claim is made to fail, for every kind of order, and the retry, the
+      # poll and the sweep each have to finish the job exactly once.
+      - name: Half-finished settlements
+        working-directory: worker
+        run: node test/stuck-settlement.test.mjs
+
       # These suites existed but were never run here.
       - name: Wishlist, profiles, sessions, staking and hardening
         working-directory: worker
