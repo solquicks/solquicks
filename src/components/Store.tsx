@@ -71,7 +71,8 @@ function Plushie({ active }: { active: boolean }) {
   return (
     <div className="product-card">
       <div className="product-img-wrap">
-        <div className="product-badge">READY TO SHIP ✓</div>
+        {/* Nothing is ready to ship from a run that cannot be ordered from. */}
+        {!stock.ended && <div className="product-badge">READY TO SHIP ✓</div>}
         {SLIDES.map((s, i) => (
           // eslint-disable-next-line @next/next/no-img-element
           <img key={s.src} className={'carousel-img' + (i === slide ? ' active' : '')} src={s.src} alt={s.alt} loading="lazy" width={675} height={900} />

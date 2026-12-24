@@ -622,7 +622,12 @@ product page on 24 December 2026**, when it read: 40 USDC, 8 sold of 100, and
 the sale **ended**.
 
 The fallback had said the run was open. For about two months the Merch tab read
-"92 available" and the front page showed Buy Now for something nobody could buy.
+"92 available" over a Buy Now button. The front page never had that button — it
+offers "Shop merch", which opens the tab — and because the fallback reported the
+run as open it printed no stock line at all, so it showed the plushie and its
+price with nothing to say the sale had closed. (Corrected 2026-12-24: an earlier
+draft of this entry and of PR 145 said the front page showed Buy Now. It did
+not.)
 A closed sale and a sold-out one are now separate facts, worded separately: a
 closed run can have most of itself unsold, so "Sold out" would misstate the
 stock and a count would misstate whether anyone can have one.
