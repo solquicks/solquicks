@@ -4,9 +4,16 @@
 // NOT add it to CI. Three suites covering money-moving code sat unrun that
 // way until a review caught it. This fails the build instead.
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ci = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
-const suites = fs.readdirSync('worker/test')
+// Anchored to this file, not to the working directory: run from worker/ it
+// used to throw ENOENT and read as a failing guard rather than a misplaced one.
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..', '..');
+
+const ci = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+const suites = fs.readdirSync(path.join(root, 'worker/test'))
   .filter((f) => f.endsWith('.test.mjs'))
   .map((f) => f.replace(/\.test\.mjs$/, ''));
 

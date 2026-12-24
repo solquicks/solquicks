@@ -76,7 +76,10 @@ function d1(db) {
     failBefore(re) { breaks.push({ re, used: false }); },
     prepare: (sql) => statement(sql),
     async batch(list) {
-      await tick('');
+      // Each statement's own SQL, not '': a pause set on a write that has since
+      // moved into a batch has to still find it, or the test quietly stops
+      // covering the race it was written for.
+      for (const s of list) await tick(s._sql);
       db.exec('BEGIN');
       try { const out = list.map((s) => s._exec()); db.exec('COMMIT'); return out; }
       catch (e) { db.exec('ROLLBACK'); throw e; }

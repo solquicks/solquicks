@@ -4439,6 +4439,13 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   // A split order: the creator's share and ours, checked together, before
   // anything is recorded. `minUsdc` stays the FULL total throughout, which is
   // what an older page still pays in one transfer and what a refund returns.
+  // Claims the payment for this order, unless this IS that order coming back
+  // to finish a settlement it already claimed -- then there is nothing to
+  // claim and saying "already used" would refuse it for ever. Every exit that
+  // settles goes through here, so a new one cannot quietly skip the guard: a
+  // split order used to claim inside the branch below and was never resumable.
+  const claim = async () => resuming || await recordPayment(env, signature, wallet || p.payer, purpose);
+
   if (split) {
     const theirs = minUsdc - split.units;
     const got = (p.to && p.to[split.to]) || 0;
@@ -4448,8 +4455,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
     // simply not taken. This is what every page built before the split does,
     // and refusing it would punish a customer for our deployment order.
     if (p.usdc === minUsdc && got === 0) {
-      const rec0 = await recordPayment(env, signature, wallet || p.payer, purpose);
-      if (!rec0) return { ok: false, error: 'this payment was already used' };
+      if (!await claim()) return { ok: false, error: 'this payment was already used' };
       await alert(env, '🔸 Our share not taken — ' + purpose + ' — the creator was paid the full ' +
         minUsdc + ' micro-USDC and our ' + split.units + ' did not arrive. signature ' + signature);
       return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
@@ -4468,8 +4474,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
       return { ok: false, error: p.usdc > 0 || got > 0 ? 'payment was too small' : 'payment did not go to the right wallet' };
     }
 
-    const rec1 = await recordPayment(env, signature, wallet || p.payer, purpose);
-    if (!rec1) return { ok: false, error: 'this payment was already used' };
+    if (!await claim()) return { ok: false, error: 'this payment was already used' };
     return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: split.units };
   }
 
@@ -4487,14 +4492,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
     return { ok: false, error: p.usdc > 0 ? 'payment was too small' : 'payment did not go to the right wallet' };
   }
 
-  // Skipped when resuming: the row in `payments` is this order's own, and
-  // claiming it a second time reads as "already used" and would refuse for
-  // ever. Every check above still ran.
-  if (!resuming) {
-    if (!await recordPayment(env, signature, wallet || p.payer, purpose)) {
-      return { ok: false, error: 'this payment was already used' };
-    }
-  }
+  if (!await claim()) return { ok: false, error: 'this payment was already used' };
   return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
 }
 
