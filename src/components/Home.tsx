@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { POINTS_API } from '@/lib/config';
+import { loadShopProduct } from '@/lib/shop';
 import { MINE } from './Contact';
 
 // The front page of solquicks.com, in the fox's own brand: every colour is
@@ -80,6 +81,9 @@ function Streams() {
 
 export default function Home({ onOpen, contact }: { onOpen: (tab: string) => void; contact: boolean }) {
   const [services, setServices] = useState(SERVICES);
+  const [plush, setPlush] = useState<{ usdc: number; stock: string | null }>(
+    { usdc: PLUSHIE_USDC, stock: null },
+  );
   const [flipped, setFlipped] = useState(false);
 
   // Sent here by a Contact link rather than the bare address: show the contact side.
@@ -100,6 +104,25 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         setServices(SERVICES.map((s) => ({ ...s, price: price.get(s.id) || s.price })));
       } catch { /* the prices above stand */ }
     })();
+
+    void (async () => {
+      try {
+        // The same read the store tab makes, shared. Every tab's panel mounts
+        // at once, so asking separately meant the shop was asked twice on
+        // every load for one unchanging reply.
+        const p = await loadShopProduct();
+        if (!live || !p) return;
+        setPlush({
+          usdc: typeof p.priceUsdc === 'number' ? p.priceUsdc : PLUSHIE_USDC,
+          // Only "Sold out", and only when the store says so outright. A
+          // count of what is left is not on the page the user approved, and
+          // it would be stated with confidence at exactly the moments the
+          // store is not answering properly.
+          stock: p.soldOut === true ? 'Sold out' : null,
+        });
+      } catch { /* the price above stands */ }
+    })();
+
     return () => { live = false; };
   }, []);
 
@@ -165,7 +188,8 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         <div>
           <h2>Take the fox home</h2>
           <p>Handmade quicks plushie. Extremely foxy. Extremely popular.</p>
-          <p className="wide hm-price">{PLUSHIE_USDC} USDC</p>
+          <p className="wide hm-price">{plush.usdc} USDC</p>
+          {plush.stock && <p className="hm-stock">{plush.stock}</p>}
           <button type="button" className="hm-act" onClick={() => onOpen('store')}>Shop merch</button>
         </div>
         <img className="side" src="/img/home/plush-side.webp" alt="" width={381} height={654} loading="lazy" />
