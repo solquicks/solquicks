@@ -8,7 +8,8 @@ export type TabId =
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
   | 'portfolio' | 'check' | 'revenue' | 'account' | 'dashboard';
 
-export interface Partner { name: string; logo?: string; what?: string }
+/** Somebody else's service that a page runs on, or is being built on. `url` is their own site. */
+export interface Partner { name: string; url: string; logo: string; what?: string }
 
 export interface TabDef {
   tab: TabId;
@@ -31,7 +32,9 @@ export interface TabDef {
   /** Reachable by its #hash only, never listed in the menu (the admin pages). */
   hidden?: boolean;
   /** A "coming soon" page generated from lead/what/partners. */
-  soon?: { lead: string; what: string; partners?: Partner[] };
+  soon?: { lead: string; what: string };
+  /** Credited as "Powered By" in the page's header, with a link to them. */
+  partners?: Partner[];
 }
 
 export const TABS: TabDef[] = [
@@ -39,8 +42,10 @@ export const TABS: TabDef[] = [
   // Hidden because the bar lists the pair once, under `book`. A creator's site
   // has no such pair, so it lists Contact in its menu (see SiteApp).
   { tab: 'links', name: 'Contact', note: 'Links, socials, and how to reach me', icon: '⌂', hidden: true },
-  { tab: 'swap', name: 'Token Swap', quick: true, quickLabel: { pre: 'Token ', short: 'Swap' } },
-  { tab: 'store', name: 'Merch', quick: true, quickLabel: { short: 'Merch' } },
+  { tab: 'swap', name: 'Token Swap', quick: true, quickLabel: { pre: 'Token ', short: 'Swap' },
+    partners: [{ name: 'Jupiter', url: 'https://jup.ag', logo: '/img/partners/jupiter.jpg' }] },
+  { tab: 'store', name: 'Merch', quick: true, quickLabel: { short: 'Merch' },
+    partners: [{ name: 'Store.fun', url: 'https://store.fun', logo: '/img/partners/store-fun.jpg' }] },
   { tab: 'book', name: 'Book The Fox', quick: true, quickLabel: { short: 'Book', long: ' The Fox' } },
   // The cleanup half of Wallet Manager. Hidden because the menu lists the pair
   // once, under `portfolio`; #cleanup still opens it, on the cleanup side.
@@ -56,7 +61,8 @@ export const TABS: TabDef[] = [
   { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆', hidden: true },
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
-  { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
+  { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉',
+    partners: [{ name: 'Reflect', url: 'https://reflect.money', logo: '/img/partners/reflect.jpg' }] },
   { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔' },
   // Runs by itself inside the swap now, against the token you are about to
   // receive. Kept at #check for looking up a token you are not buying.
@@ -75,9 +81,9 @@ export const TABS: TabDef[] = [
       lead: 'Mine Bitcoin',
       what: 'Deposit USDC and earn Bitcoin — no rig, no electricity bill and ' +
         'nothing to plug in. The rates and the terms are still being worked out.',
-      partners: [{ name: 'Sat Rush', logo: '/img/partners/sat-rush.jpg',
-        what: 'Bitcoin mining you take part in by depositing, rather than by running hardware.' }],
     },
+    partners: [{ name: 'Sat Rush', url: 'https://satrush.io', logo: '/img/partners/sat-rush.jpg',
+      what: 'Bitcoin mining you take part in by depositing, rather than by running hardware.' }],
   },
   {
     tab: 'gacha', name: 'Gacha', icon: '✹', note: 'Pull the handle, see what comes out',
@@ -86,13 +92,13 @@ export const TABS: TabDef[] = [
       what: 'A pull of the handle for something out of the collection. What goes ' +
         'in the machine, what it costs and what the odds are have still to be ' +
         'settled — and the odds will be written down before anyone spends anything.',
-      partners: [
-        { name: 'Slabz', logo: '/img/partners/slabz.jpg',
-          what: 'Graded cards, sealed and held on chain — some of what the machine pulls from.' },
-        { name: 'Collector Crypt', logo: '/img/partners/collector-crypt.jpg',
-          what: 'Real trading cards, vaulted and tradeable as tokens, so a pull can be a card you could hold.' },
-      ],
     },
+    partners: [
+      { name: 'Slabz', url: 'https://slabz.com', logo: '/img/partners/slabz.jpg',
+        what: 'Graded cards, sealed and held on chain — some of what the machine pulls from.' },
+      { name: 'Collector Crypt', url: 'https://collectorcrypt.com', logo: '/img/partners/collector-crypt.jpg',
+        what: 'Real trading cards, vaulted and tradeable as tokens, so a pull can be a card you could hold.' },
+    ],
   },
   {
     tab: 'travel', name: 'Travel', icon: '✈', note: 'Book trips, powered by Nomadz',
@@ -100,9 +106,9 @@ export const TABS: TabDef[] = [
       lead: 'Travel',
       what: 'Flights and stays booked straight from a wallet. What is bookable, ' +
         'and on what terms, is still being worked out.',
-      partners: [{ name: 'Nomadz', logo: '/img/partners/nomadz.jpg',
-        what: 'Travel booked on chain, for people who already live out of a wallet.' }],
     },
+    partners: [{ name: 'Nomadz', url: 'https://nomadz.xyz', logo: '/img/partners/nomadz.jpg',
+      what: 'Travel booked on chain, for people who already live out of a wallet.' }],
   },
   { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
   {
@@ -115,9 +121,9 @@ export const TABS: TabDef[] = [
       lead: 'Wishlist',
       what: 'My Amazon wishlist, so anything on it can be sent straight from a ' +
         'wallet, without a card or a checkout in between.',
-      partners: [{ name: 'sp3nd', logo: '/img/partners/sp3nd.jpg',
-        what: 'Real-world checkout paid from a wallet, with no card in between.' }],
     },
+    partners: [{ name: 'Sp3nd', url: 'https://www.sp3nd.shop', logo: '/img/partners/sp3nd.jpg',
+      what: 'Real-world checkout paid from a wallet, with no card in between.' }],
   },
 ];
 
