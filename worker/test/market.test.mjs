@@ -170,6 +170,64 @@ section('a token\'s chart: one call, shared, inside a budget');
   eq('and nothing else is asked for', chain.gtCalls.length, 0);
 }
 
+section('an empty answer from the provider does not stick');
+{
+  const candle = () => ({ data: { attributes: { ohlcv_list: [[Math.floor(Date.now() / 1000) - 3600, 1, 1, 1, 60, 1]] } } });
+  const found = (mint) => ({ data: [{ attributes: { address: wallet(801), reserve_in_usd: '5' }, relationships: { base_token: { data: { id: 'solana_' + mint } }, quote_token: { data: { id: 'solana_' + USDC } } } }] });
+  const answers = (search, candles) => (url) => /\/ohlcv\//.test(url.pathname) ? candles() : /\/tokens\//.test(url.pathname) ? search() : trendingBody(standardPools());
+  const none = () => ({ data: [] });
+  const noCandles = () => ({ data: { attributes: { ohlcv_list: [] } } });
+  const points = async (env, mint) => { env._cache = freshEnv()._cache; return (await call(env, 'GET', '/api/market/chart?mint=' + mint)).body.points.length; };
+  const asked = () => chain.gtCalls.filter((u) => /tokens\/|ohlcv/.test(u)).length;
+
+  const env = freshEnv();
+  chain.gt = answers(none, candle);
+  await runScheduled(env);
+  eq('told SOL has no pool, there is no chart', await points(env, SOL), 0);
+  chain.gt = answers(() => found(SOL), candle);
+  advance(61 * MIN);
+  await runScheduled(env);
+  eq('and an hour later it is back', await points(env, SOL), 1);
+
+  await env.DB.prepare("DELETE FROM market_cache WHERE k = ?").bind('pool:' + SOL).run();
+  chain.gt = answers(none, candle);
+  advance(61 * MIN);
+  await runScheduled(env);
+  eq('a chart already drawn survives "no pool"', await points(env, SOL), 1);
+  chain.gtCalls = [];
+  for (let i = 0; i < 5; i++) await points(env, SOL);
+  eq('without asking again for every visitor', asked(), 0);
+  advance(6 * 60 * MIN);
+  await runScheduled(env);
+  eq('but not past six hours', await points(env, SOL), 0);
+
+  const env2 = freshEnv();
+  chain.gt = answers(() => found(SOL), candle);
+  await runScheduled(env2);
+  chain.gt = answers(() => found(SOL), noCandles);
+  advance(61 * MIN);
+  await runScheduled(env2);
+  eq('nor does an answer with no prices wipe it', await points(env2, SOL), 1);
+  chain.gtCalls = [];
+  for (let i = 0; i < 5; i++) await points(env2, SOL);
+  eq('and the next visitors do not each ask again', asked(), 0);
+  chain.gt = answers(() => found(SOL), candle);
+  advance(61 * MIN);
+  await points(env2, SOL);
+  eq('one does an hour later', asked(), 1);
+
+  const env3 = freshEnv(), odd = wallet(4242);
+  chain.gt = answers(none, candle);
+  chain.gtCalls = [];
+  await points(env3, odd);
+  advance(61 * MIN);
+  await points(env3, odd);
+  eq('an unfamiliar token with no pool is not asked again within the hour', asked(), 1);
+  advance(24 * 60 * MIN);
+  await points(env3, odd);
+  eq('only the next day', asked(), 2);
+}
+
 section('the cron writes the snapshot; page views read it');
 {
   const env = freshEnv();

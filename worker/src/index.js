@@ -1522,7 +1522,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'the-shop-says-plainly-that-the-run-is-closed-2026-12-24';
+const BUILD = 'charts-recover-from-an-empty-answer-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -7231,6 +7231,7 @@ async function marketPut(env, key, value) {
 const CHART_FRESH_MS = 60 * 60000;
 const CHART_CRON_MS = 45 * 60000;               // so the cron renews SOL before a visitor has to
 const CHART_STALE_MS = 6 * 3600000;
+const NO_POOL_MS = 86400000;                    // how long "this token has no pool" is believed
 
 /// Hourly closing prices as [seconds, price], oldest first. A candle is stamped
 /// with its opening and priced at its close, so it is moved on to its close.
@@ -7252,6 +7253,9 @@ async function chartRead(env, mint, cron) {
   try { have = await marketGet(env, 'chart:' + mint); } catch (e) { return null; }
   if (have && Date.now() - have.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return have;
   const kept = have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  // An answer with no prices leaves the old chart up; do not ask again for every visitor.
+  const tried = kept && await marketGet(env, 'chart:tried:' + mint);
+  if (tried && Date.now() - tried.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return kept;
   const movers = await marketGet(env, 'movers');
   const row = ((movers && movers.value) || []).find(function (t) { return t.mint === mint; });
   const known = row || SWAP_TOKENS.some(function (t) { return t.mint === mint; });
@@ -7263,7 +7267,9 @@ async function chartRead(env, mint, cron) {
   try {
     let pool = row && row.pool;
     if (!pool) {
-      const saved = await marketGet(env, 'pool:' + mint);
+      let saved = await marketGet(env, 'pool:' + mint);
+      // A token we list has a pool, so an answer that says otherwise is asked again.
+      if (saved && !saved.value && Date.now() - saved.at >= (known ? CHART_CRON_MS : NO_POOL_MS)) saved = null;
       pool = saved && saved.value;
       if (!saved) {
         if (await spent()) return kept;
@@ -7275,11 +7281,16 @@ async function chartRead(env, mint, cron) {
         await marketPut(env, 'pool:' + mint, pool);
       }
     }
-    if (!pool) return marketPut(env, 'chart:' + mint, []);
+    // An empty answer does not wipe a chart that is still recent enough to show.
+    const drawn = kept && kept.value.length ? kept : null;
+    if (!pool) return drawn || await marketPut(env, 'chart:' + mint, []);
     if (await spent()) return kept;
     const body = await gtFetch(env, '/networks/solana/pools/' + pool +
       '/ohlcv/hour?aggregate=1&limit=720&currency=usd&token=' + mint);
-    return await marketPut(env, 'chart:' + mint, chartFrom(body, Date.now()));
+    const points = chartFrom(body, Date.now());
+    if (points.length || !drawn) return await marketPut(env, 'chart:' + mint, points);
+    await marketPut(env, 'chart:tried:' + mint, 1);
+    return drawn;
   } catch (e) {
     await logError(env, 'market', 'chart: ' + (e && e.message));
     return kept;
