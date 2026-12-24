@@ -15,14 +15,17 @@ whatever order they are numbered in below.
 1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
 2. **Wishlist redesign** — §5 — **shipped and live** (PR 125)
 3. **Creator dashboard** — §5c — **building**; Edit my site API shipped (PR 126)
-4. **Homepage** — §3 — **shipped and live 2026-12-23** (PR 138)
+4. **Homepage** — §3 — **shipped and live 2026-12-23** (PR 138), with the
+   orange bar, service arrows, wishlist, referrals and games sections and the
+   X Space at $200 **shipped and live 2026-12-24** (PR 146)
 
 Then, in this order, after all four are done:
 
 5. **Creator merch checkout** — §5c.4 — decided 2026-12-23: *"links first then
    directly into checkout"*
 6. **Brand kit tool** — §4.1b
-7. **Swap and savings graphs, trending filters** — §2b and §5d
+7. **Swap and savings graphs, trending filters** — §2b and §5d —
+   **shipped and live 2026-12-24** (PR 144): charts, What's moving, less text
 
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
@@ -277,9 +280,64 @@ tightening; this is what the business sells.
 - **Token swaps keep their own split:** 25% of the swap fee to us, 75% to the
   creator (§1). The 1% does not apply on top.
 
+**Superseded in part on 2026-12-24 — see §4.0a.** The $299/$499 setup fee and
+the single 1% rate above are replaced by a four-tier model. The swap split and
+the "nothing charges anyone yet" rule below both still stand.
+
 Still being settled with the user, so do not assume an answer: refunds, who
 owns the domain, what happens on non-renewal or when a creator leaves, and
 whether the 9 unused invite codes carry a discount.
+
+### 4.0a Tiers — the user's words, 2026-12-24
+
+Four tiers. **Scout** is free, **Pro**, **Fox** and **Founder** are paid, one
+off, no monthly. The name of each is the user's own choice.
+
+| | Batch 1 (100 each) | Batch 2 (300 each) | Batch 3 (open for good) |
+|---|---|---|---|
+| Pro | $100 | $150 | $200 |
+| Fox | $200 | $400 | $500 |
+| Founder | $500 | $1,000 | $1,200 |
+
+- **Scout** — free. A `<slug>.solquicks.com` subdomain, **all nine features**,
+  and **we take 50% of everything the site earns**. The user confirmed
+  "everything": swaps, bookings, merch and ads alike.
+- **Pro** — own domain, **Swap free of charge** plus **any three** of the other
+  eight features.
+- **Fox** — own domain, all nine features.
+- **Founder** — all nine, plus **three years of domain renewal included in the
+  price**; renewals start being charged again after those three years.
+- **Paid tiers are 1% of revenue**, as §4.0 already said.
+- Batch sizes are **per tier**: 100 of each at batch 1 prices, then 300 of each,
+  then open. Counted server-side, like the "first 100" above, because a
+  client-side count is a client-side discount.
+
+> The user first said "increases by 50%" and then gave figures that do not
+> follow that rule (Fox and Founder double at batch 2). The figures above are
+> what they confirmed explicitly, including Fox at $500 for batch 3, which they
+> corrected from $600. Use the table, not the rule.
+
+**Open, and blocking any code:**
+
+- **Where a site's rate lives, and who may change it.** `sites.platform_pct` is
+  written at launch and **only ever displayed** — the money is moved by the
+  hard-coded `PLATFORM_CUT_PCT = 1`. So a tier that set `platform_pct = 50`
+  would **show 50% and charge 1%**. A creator must never be able to set their
+  own rate.
+- **The rate has to be fixed on each order when it is quoted**, the way
+  `fee_usdc` and `fee_to` already are, so a tier change cannot alter an order
+  that is already open.
+- **Rounding, refunds and refund debts at 50%.** Refund handling matters far
+  more at half than at one per cent.
+- **Downgrade and missed payment:** what happens, and that creators are told
+  before their cut changes.
+- **Does the swap 25/75 split survive the 50% tier**, or does Scout's 50% apply
+  to swaps too? §4.0 gives swaps their own split; the user said 50% covers
+  "everything the site earns". These two have to be reconciled.
+- **§4.0 and `public/launch.html` must both match before anyone is charged.**
+
+`PLATFORM_CUT_SITES` stays empty until all of the above is reviewed and the
+user says yes.
 
 **Nothing may charge a creator until §5c is live in full**, and
 `public/launch.html` has to disclose the setup fee, the 1% and the swap share
@@ -334,6 +392,11 @@ answer to the twelve-menu-rows problem: a photographer taking bookings and a
 token project running a swap want different front doors.
 
 ### 4.4 They choose a domain
+
+**Off hold 2026-12-24.** The user settled the shape: a creator may **bring a
+domain they already own**, or **buy one through us and choose who holds it**.
+Buying is not built — see §4.4a for what is, and what it would take.
+
 Registered **through Doma**, with **our markup on top**.
 
 **Who owns it — changed 2026-12-23. The creator owns the domain, not us.**
@@ -346,6 +409,68 @@ Registered **through Doma**, with **our markup on top**.
 > referrals still come to us when the creator is the owner is now an open
 > question, and one for Doma rather than for us. Do not treat the launchpad
 > ambition as still true without checking it.
+
+### 4.4a Bringing your own domain — shipped 2026-12-24 (PR 148)
+
+The setup flow **offered this and could not do it**. `checkDomain` accepted a
+domain only when the registry said it was free — the one thing a creator's own
+domain never is — so their own name read as "somebody already owns that one"
+and Next stayed disabled. Separately, `sites.domain` was read by nothing: a
+site resolves only by `<slug>.solquicks.com` or `/c/<slug>`, so a domain typed
+at setup was stored and ignored.
+
+Now: the address step offers **the solquicks.com address alone** (where Scout
+ends), **a domain they already own**, or **buy one through us**, which is on
+the page and switched off.
+
+- A domain is **proved by a TXT record** at `_solquicks.<domain>`, with a fresh
+  token per claim so a record left by a previous owner cannot prove it for the
+  next. Until proved it **routes nothing and reserves nothing** — needed,
+  because the old unique index let an unproved claim on `google.com` stop its
+  real owner ever connecting it here. Migration **027** makes that index cover
+  proved domains only.
+- **A failed lookup is never "not yours."** It reads as unknown and changes
+  nothing.
+- **Proofs are re-checked weekly** (five oldest per sweep), so a domain that
+  changes hands stops serving the previous creator's site. Only a definitely
+  absent record un-proves one.
+- **Our own hosts cannot be claimed**, and subdomains can be connected, which
+  apex-only registration does not cover.
+
+**Known and deliberate:** `originAllowed` is an exact allowlist, so a proved
+domain is **not** a trusted origin — a site at a creator's own domain can be
+browsed but **cannot make signed-in calls**. Safe default, real limitation,
+and a product decision nobody has taken yet.
+
+**Still open:** whether a proof should survive a **handover**. It does today;
+the weekly re-check bounds that to a week. Clearing it automatically would
+knock a legitimately sold site offline at the moment of sale, which may be
+worse. The user has to pick which failure they prefer.
+
+**Migration 027 has to run on the live database before the Worker that needs
+it**, and that needs the user's own yes.
+
+### 4.4b Buying a domain through us — not built
+
+What it would take, researched 2026-12-24. Verify against each provider's own
+pages before committing; the figures below come from mixed-date sources.
+
+- **Namecheap** is the lowest bar: API access needs 20 domains **or $50 on the
+  account**, no API fee, plus an allowlisted IP. They say they run **no formal
+  reseller programme** — you build the storefront and use the API.
+- **GoDaddy** is the least certain: reports of 50+ domains, an **API Reseller
+  Plan** (the standard Reseller plan has no API), and a funded Good as Gold
+  account. Confirm directly.
+- **OpenSRS (Tucows)** is XML and tiered pricing — more work, worse for low
+  volume.
+
+Three rules if it is ever built: **take the creator's money before buying**,
+since we pay wholesale the moment we register; **never quote a flat renewal**,
+because a .com and a premium name differ by an order of magnitude; and **say
+the domain is not refundable**, because once registered it cannot be unbought.
+A reseller account also lets the **creator be the registrant while we hold the
+account**, which is how "they own it, we handle renewals" is done — the two are
+not opposites.
 
 **Renewals** — the user's rule, and the reason this belongs in the dashboard's
 "needs attention" (§5c.2):
