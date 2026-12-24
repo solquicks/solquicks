@@ -5,6 +5,7 @@ import { refreshPlayer } from '@/lib/api';
 import { POINTS_API, mintConfigured } from '@/lib/config';
 import { mintCollectible, mintError } from '@/lib/mint';
 import { getState, useSiteState } from '@/lib/store';
+import { loadShopProduct } from '@/lib/shop';
 
 // The Store tab: the plushie (stock from the shop that holds it), the soulbound
 // collectible (count from the Worker, and the mint) and the
@@ -30,20 +31,15 @@ let stockCache: Stock | null = null;
 
 async function loadStock(): Promise<Stock> {
   if (stockCache) return stockCache;
-  try {
-    const res = await fetch(POINTS_API + '/api/store');
-    const d = await res.json();
-    const p = d && d.product;
-    if (!p || !p.quantity) return UNKNOWN;
-    stockCache = {
-      stock: p.soldOut ? 'Sold out' : p.available + ' available',
-      progress: p.sold + ' / ' + p.quantity,
-      fill: Math.min(100, (p.sold / p.quantity) * 100) + '%',
-    };
-    return stockCache;
-  } catch {
-    return UNKNOWN;
-  }
+  // Shared with the front page, which wants the price from the same reply.
+  const p = await loadShopProduct();
+  if (!p || !p.quantity) return UNKNOWN;
+  stockCache = {
+    stock: p.soldOut ? 'Sold out' : p.available + ' available',
+    progress: p.sold + ' / ' + p.quantity,
+    fill: Math.min(100, ((p.sold || 0) / p.quantity) * 100) + '%',
+  };
+  return stockCache;
 }
 
 function Plushie({ active }: { active: boolean }) {

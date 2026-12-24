@@ -15,7 +15,7 @@ whatever order they are numbered in below.
 1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
 2. **Wishlist redesign** — §5 — **shipped and live** (PR 125)
 3. **Creator dashboard** — §5c — **building**; Edit my site API shipped (PR 126)
-4. **Homepage** — §3 — **design approved 2026-12-23**, build after the dashboard
+4. **Homepage** — §3 — **shipped and live 2026-12-23** (PR 138)
 
 Then, in this order, after all four are done:
 
@@ -50,7 +50,6 @@ are the only items Claude cannot do.
 | **0.2** | **Titan API keys** | User said they were getting these. | Set each with `cd worker && npx wrangler secret put <NAME>` — **never paste a key into chat**. |
 | **0.10** | **`CALENDLY_TOKEN`** | The booking work needs it. Scopes, all three ticked at creation: `event_types:read` (open times, and looking the event up so the name and slug are never hard-coded), `scheduled_events:write` (the booking itself), `users:read` (our own account URI). Calendly shows the token once only. | `cd worker && npx wrangler secret put CALENDLY_TOKEN` — **never paste it into chat**. Safe to set at any time: nothing reads it yet, so it cannot affect CI or anything live. |
 | **0.11** | **Does the MC price include travel?** | The card promises flights and stay are on us. Customers will now pay up front, before a venue is agreed, so this has to be settled before the price goes live. | A yes or no. |
-| **0.3** | **Homepage direction** | See §3. Needs the user's eye before building. | Pick a direction, or react to the FTO iterations. |
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
 | **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
@@ -118,7 +117,31 @@ volume and liquidity, so the page has what it needs to sort.
 
 ---
 
-## 3 — Homepage  ← **design approved 2026-12-23**
+## 3 — Homepage  ← **shipped and live 2026-12-23**
+
+**Live.** Built to the approved design in PR 138: `src/components/Home.tsx`,
+`app/home.css`, pictures in `public/img/home/`. The front page is the existing
+`links` tab, so there is no new tab and no second place for the address to
+mean; a creator storefront keeps its own contact page. The business card turns
+over by mouse or keyboard, and the ad space wears a bandana until an ad is
+booked.
+
+**Two fixes on top of it**, because the page is a sales page and must not say
+anything the site cannot do:
+
+- The plushie's price was hard-coded at 40 USDC with no stock shown. It now
+  reads both from `/api/store`, the same place the Merch tab reads, so it
+  cannot quote a price the store has stopped charging or offer one that sold
+  out this morning.
+- The Launch diagram's four earning streams include **Merch**, which still
+  links out to our own store with no per-creator checkout (§5c.4). The user
+  approved the page knowing this, so the tile stays; §5c.4 is what makes it
+  true. Raised 2026-12-23 and decided: leave it.
+
+The homepage's ad band stays on the front page only. Every other tab keeps the
+shared `SponsorSlot` until that tab gets the new look in its own redesign.
+Decided 2026-12-23.
+
 
 Today the homepage is the contact page. It becomes a **scrollable, interactive
 page that connects you to every top feature.**
@@ -558,11 +581,16 @@ can stop a sale.
 The user wants **all three parts in the first release**. A creator who is paying
 a setup fee and giving up 1% needs somewhere to see both.
 
-### 5c.1 Earnings
-Totals, broken down by feature, and the 1% we took shown plainly next to it.
+### 5c.1 Earnings — **shipped** (PR 136)
+Totals by month, broken down by feature, with the handover window honoured so
+a new owner is never shown the last owner's money. It says plainly that we
+take nothing yet; **that wording has to change in the same PR that switches
+the 1% on, and report the amount actually taken.**
 
-### 5c.2 Needs attention
-New bookings, orders waiting to ship, and the domain renewal date.
+### 5c.2 Needs attention — **shipped** (PRs 135, 137)
+Everything waiting on the creator: enquiries, work to do, times to agree, and
+jobs coming up soon, each with a way to reach the customer and a Done that can
+be undone. Merch orders and domain renewals join it when those ship.
 
 ### 5c.3 Edit my site
 Their services, prices, merch, colours, pages, and payout wallet.
@@ -705,6 +733,24 @@ proposer and the payout wallet is cleared, so the new owner is paid.
   again. Payments go whole to the creator's wallet. The creator swap's
   one-signature two-transfer split is the pattern to copy, with payment
   verification checking **both** transfers, not just the creator's.
+
+  **Decided 2026-12-23, and being built now.** The 1% comes out of whatever is
+  on its way to the creator, on every income type **except swaps** (which
+  already have their own 75/25 split), and goes to the existing
+  `TREASURY_WALLET`. "Profit" means the money coming in, with nothing deducted
+  first; for wishlist and cleanup that is 1% of the creator's *fee*, not of the
+  item price or the rent reclaimed. Rounding is down, at micro-USDC, so the two
+  parts always add up.
+
+  **Refunds, decided 2026-12-23:** the buyer gets our 1% back too. The creator
+  returns their 99% and we return what we actually received; if our share was
+  recorded as not taken, we owe nothing. **The Worker never sends it** — a
+  refunded order records what we owe, the buyer's paying wallet and the ref,
+  and shows it to the user as something to send by hand from the treasury,
+  marked returned only after the transfer is checked on chain, and only once.
+  The creator's refund screen asks them for their own share and says ours comes
+  back separately. Earnings must not count a refunded order, and `ourCut` drops
+  by what was returned.
 - **There is no way to change anything about a site after launch.** There is no
   `UPDATE sites` anywhere in the worker — not the name, not the colours, not the
   payout wallet. So 5c.3 is all new build, not an edit of something existing.
