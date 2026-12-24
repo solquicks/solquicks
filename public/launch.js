@@ -73,7 +73,7 @@
 
   async function checkCode() {
     const code = ($('code').value || '').trim();
-    if (!code) { note('code-msg', 'Put your invite code in.', 'bad'); return; }
+    if (!code) { note('code-msg', 'Put your test code in.', 'bad'); return; }
     $('code-go').disabled = true;
     note('code-msg', 'Checking…', '');
     const r = await api('/api/launch/invite', { method: 'POST', body: JSON.stringify({ code: code }) });

@@ -326,7 +326,6 @@
     .pl-hero h1 { font-size: 3.5rem; }
     .pl-hero p { font-size: 1.2rem; font-weight: 700; margin: 14px 0 22px; max-width: 30em; }
     .plans .pl-hero .pl-go { background: var(--ink); color: #fff; }
-    .pl-code { display: inline-block; margin: 12px 0 0 16px; color: inherit; font-weight: 800; }
     .pl-hero img { align-self: end; width: 100%; max-height: 350px; object-fit: contain; object-position: bottom; display: block; }
     .pl-head { margin: 34px 0 20px; }
     .plans h2 { font-size: 2.3rem; }
@@ -370,7 +369,6 @@
       .plans section { padding: 22px 20px; }
       .plans .pl-hero { grid-template-columns: 1fr; padding: 26px 20px 0; }
       .pl-hero h1 { font-size: 2.5rem; }
-      .pl-code { display: block; margin: 12px 0 0; }
       .pl-hero p { font-size: 1.08rem; }
       .pl-hero img { max-height: 220px; margin-top: 10px; }
       .plans h2 { font-size: 1.9rem; }
@@ -400,14 +398,13 @@
         <h1>Launch your own website</h1>
         <p>Swaps, bookings, merch, savings and ad space, with your name and colours on all of it. You earn when your community uses it.</p>
         <a class="pl-go" href="#plans">See the plans</a>
-        <a class="pl-code" href="#s-start">I have an invite code</a>
       </div>
       <img src="/img/home/fox.webp" alt=""/>
     </section>
 
     <div class="pl-head" id="plans">
       <h2>Pick your plan</h2>
-      <p>Pay once to set up. There is no monthly fee. Plans open soon, and until then sites are by invite. Invite sites are not on a plan yet.</p>
+      <p>Pay once to set up. There is no monthly fee. Plans and sign-up open soon.</p>
       <p>Prices and terms can change until plans open. You will see the full agreement before you pay.</p>
     </div>
     <div class="pl-row">
@@ -477,11 +474,12 @@
 
   <div class="lp">
     <div>
-      <!-- ── the invite ── -->
+      <!-- ── the way in, until sign-up opens ── -->
       <div class="card" id="s-start">
-        <div class="step-title" style="margin-bottom:12px">Have an invite code?</div>
+        <div class="step-title">Set up your site</div>
+        <p class="step-sub" style="margin-left:0">This opens with the plans. Until then you need a test code from us.</p>
         <label class="fld">
-          <span>Invite code</span>
+          <span>Test code</span>
           <div class="row">
             <input type="text" id="code" placeholder="FOX-XXXXX" spellcheck="false" autocomplete="off"/>
             <button class="go" id="code-go" style="flex:0 0 auto" data-click="checkCode()">Start</button>
@@ -490,7 +488,7 @@
         <div class="msg" id="code-msg"></div>
 
         <!-- Somebody who closed the tab halfway through has already spent
-             their invite code, and there is only one. Losing the rest of what
+             their code, and there is only one. Losing the rest of what
              they typed would mean starting a site they cannot start. -->
         <div class="resume" id="resume" hidden>
           <div><b id="resume-what"></b> is half set up from last time.</div>

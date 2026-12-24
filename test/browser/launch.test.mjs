@@ -319,6 +319,8 @@ try {
   ok('and nobody is told they keep all of it',
     !/keep the money it makes|Nothing\s+passes through us/.test(await page.content()));
   ok('nobody is invited to burn a Ranger before it counts', /Don't burn anything yet/.test(await page.textContent('.pl-burn')));
+  ok('it says sign-up is not open yet, and offers no invites', /sign-up open soon/.test(terms) &&
+    !/invite/i.test(await page.evaluate(() => document.body.innerText)));
   ok('and terms may still change until plans open', /can change until plans open/.test(terms));
   eq('nothing on the plans can be bought yet', await page.locator('.plans button').count(), 0);
   for (const width of [1280, 390]) {
