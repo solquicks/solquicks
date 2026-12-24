@@ -306,6 +306,22 @@ section('token safety');
   ok('the powers are still listed, not hidden',
     r.body.checks.some((c) => /mint more/.test(c.text)) && r.body.checks.some((c) => /freeze/i.test(c.text)));
 
+  // The page tucks an issuer's expected powers behind one line. Anything else
+  // about the token must not be marked as one of them.
+  const loose = (body) => body.checks.filter((c) => c.level !== 'ok' && !c.issuer).map((c) => c.text).join('|');
+  ok('its usual powers are marked as an issuer\'s', !/mint more|freeze/.test(loose(r.body)), loose(r.body));
+  const token = (extensions) => { chain.rpc.getAccountInfo = () => ({ value: { owner: T22, data: { parsed: { type: 'mint', info: {
+    decimals: 6, supply: '1000', mintAuthority: wallet(1), freezeAuthority: wallet(1), extensions } } } } }); };
+  token([{ extension: 'pausableConfig', state: { paused: true } }, { extension: 'permanentDelegate', state: {} }]);
+  r = await call(env, 'GET', '/api/finance/token?mint=' + XSTOCKS[2][0]);
+  eq('a paused stock is still issuer-controlled', r.body.summary, 'issuer');
+  ok('but the pause is not one of the usual powers', /paused right now/.test(loose(r.body)) && !/permanent delegate/.test(loose(r.body)), loose(r.body));
+  token([{ extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 100 } } }]);
+  r = await call(env, 'GET', '/api/finance/token?mint=2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo');
+  ok('nor is a fee on a dollar', r.body.summary === 'issuer' && /1% fee/.test(loose(r.body)), loose(r.body));
+  chain.rpc.getAccountInfo = () => ({ value: { owner: SPL, data: { parsed: { type: 'mint', info: {
+    decimals: 6, supply: '1000', mintAuthority: wallet(1), freezeAuthority: wallet(1) } } } } });
+
   // The tier keys on the mint, not the symbol: anyone can mint a "USDC".
   r = await call(env, 'GET', '/api/finance/token?mint=' + FAKE_USDC);
   eq('an imposter dollar gets no issuer tier', r.body.summary, 'caution');

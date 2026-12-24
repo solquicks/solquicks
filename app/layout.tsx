@@ -4,6 +4,7 @@ import './globals.css';
 import './brand.css';
 import './frame.css';
 import './home.css';
+import './graphs.css';
 
 // Same head as the old index.html. Differences, all deliberate:
 //  - No Content-Security-Policy meta tag. As on main, the one policy is the header

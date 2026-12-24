@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { getJson, MINT_RE, type SafetyAnswer } from '@/lib/finance';
+import { getJson, MINT_RE, type SafetyAnswer, type SafetyCheck } from '@/lib/finance';
 
 /**
  * What a token's owners can still do to the people holding it: mint more,
@@ -74,22 +74,51 @@ export default function TokenSafety({ mint, symbol }: { mint?: string | null; sy
   // of the full tab, not of a line you read on the way to a swap.
   const risky = [...result.checks].filter((c) => c.level !== 'ok').sort((a, b) => order(b.level) - order(a.level));
 
+  // A clean token, or the powers any regulated issuer holds, is said in a line
+  // with the rest one tap away. Every other warning shows without one.
+  const calm = result.summary === 'issuer' || result.summary === 'standard';
+  const folds = (c: SafetyCheck) => (result.summary === 'issuer' ? !!c.issuer : result.summary === 'standard' && c.level === 'low');
+  const list = (checks: SafetyCheck[]) =>
+    checks.length ? (
+      <ul className="fi-checks">
+        {checks.map((c) => (
+          <li key={c.text} className={'fi-check ' + c.level}>
+            <span aria-hidden="true">{ICON[c.level]}</span> {c.text}
+          </li>
+        ))}
+      </ul>
+    ) : null;
+  const short =
+    result.summary === 'standard'
+      ? 'Looks standard. That says nothing about the price.'
+      : result.issuerKind !== 'stablecoin'
+        ? 'Its issuer can freeze or take back these tokens. Normal for a tokenized stock.'
+        : result.extensions?.includes('permanentDelegate')
+          ? 'Run by a regulated company that can freeze or take back tokens. Normal for a digital dollar.'
+          : 'Run by a regulated company that can freeze tokens. Normal for a digital dollar.';
+
   return (
     <div className={'sw-safety fi-verdict ' + s.cls} id="sw-safety" role="status">
-      <b>
-        {symbol ? symbol + ' — ' : ''}
-        {symbol ? s.title.charAt(0).toLowerCase() + s.title.slice(1) : s.title}
-      </b>
-      <span>{s.text}</span>
-      {risky.length ? (
-        <ul className="fi-checks">
-          {risky.map((c, i) => (
-            <li key={i} className={'fi-check ' + c.level}>
-              <span aria-hidden="true">{ICON[c.level]}</span> {c.text}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <b>{'Safety check' + (symbol ? ': ' + symbol : '')}</b>
+      {calm ? (
+        <>
+        <details key={mint}>
+          <summary>
+            {short} <u>Details</u>
+          </summary>
+          <p>{s.text}</p>
+          {list(risky.filter(folds))}
+        </details>
+        {list(risky.filter((c) => !folds(c)))}
+        </>
+      ) : (
+        <>
+          <span>
+            <strong>{s.title}.</strong> {s.text}
+          </span>
+          {list(risky)}
+        </>
+      )}
     </div>
   );
 }
