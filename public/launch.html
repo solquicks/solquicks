@@ -353,7 +353,8 @@
     .pl-burn img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .pl-burn > div { padding: 30px 32px; }
     .pl-burn h2 { font-size: 2.1rem; }
-    .pl-burn p { margin: 12px 0 20px; font-weight: 700; }
+    .pl-burn p { margin: 12px 0 0; font-weight: 700; }
+    .plans .pl-stop { margin-top: 18px; background: var(--orange); color: var(--ink); border-radius: 12px; padding: 12px 16px; font-weight: 800; }
     .pl-pay { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 44px; }
     .pl-pay h2 { grid-column: 1 / -1; margin-bottom: 12px; }
     .pl-pay div { border-top: 2px solid #E4DFE8; padding: 14px 0; }
@@ -406,7 +407,8 @@
 
     <div class="pl-head" id="plans">
       <h2>Pick your plan</h2>
-      <p>Pay once to set up. There is no monthly fee. Plans open soon, and until then sites are by invite.</p>
+      <p>Pay once to set up. There is no monthly fee. Plans open soon, and until then sites are by invite. Invite sites are not on a plan yet.</p>
+      <p>Prices and terms can change until plans open. You will see the full agreement before you pay.</p>
     </div>
     <div class="pl-row">
       <div class="plan">
@@ -423,7 +425,7 @@
         <div class="pl-price">$200</div>
         <div class="pl-once">one time, for the first 100</div>
         <div class="pl-keep">You keep 99%, and 75% of swap fees</div>
-        <ul><li>Your own domain</li><li>Every feature</li></ul>
+        <ul><li>Your own domain</li><li>Every feature that is live</li></ul>
         <span class="pl-soon">Opens soon</span>
         <p class="pl-then">Then $400 for the next 300, and $500 after</p>
       </div>
@@ -432,14 +434,14 @@
         <div class="pl-price">$500</div>
         <div class="pl-once">one time, for the first 100</div>
         <div class="pl-keep">You keep 99%, and 75% of swap fees</div>
-        <ul><li>Your own domain</li><li>Every feature</li><li>3 years of domain renewal included, for domains up to $30 a year</li></ul>
+        <ul><li>Your own domain</li><li>Every feature that is live</li><li>3 years of domain renewal included, for domains up to $30 a year</li></ul>
         <span class="pl-soon">Opens soon</span>
         <p class="pl-then">Then $1,000 for the next 300, and $1,200 after</p>
       </div>
     </div>
     <section class="pl-scout">
       <div><h2>Scout</h2><div class="pl-price">Free</div></div>
-      <p>Every feature, on a yourname.solquicks.com address. We keep 50% of what your site earns, swaps included. Move to a paid plan and that drops to 1%.</p>
+      <p>Every feature that is live, on a yourname.solquicks.com address. We keep 50% of what your site earns, swaps included. Move to a paid plan and that drops to 1%, and 25% of swap fees.</p>
       <span class="pl-soon">Opens soon</span>
     </section>
 
@@ -447,8 +449,8 @@
       <img src="/img/home/rangers.webp" alt="Moon Rangers" loading="lazy"/>
       <div>
         <h2>Burn 2 Moon Rangers, get Founder free</h2>
-        <p>One time per account. Burning is permanent: the two Rangers are gone for good. You get everything in Founder, including 3 years of your domain.</p>
-        <span class="pl-soon">Opens soon</span>
+        <p>One time per account. Burning is permanent: the two Rangers are gone for good. You get everything in Founder, including 3 years of domain renewal for domains up to $30 a year.</p>
+        <p class="pl-stop">Don't burn anything yet. Only burns made here, after this opens, will count.</p>
       </div>
     </section>
 
@@ -459,10 +461,10 @@
       <div><h3>Swaps</h3><p>On paid plans you keep 75% of the swap fee. On Scout you keep 50%.</p></div>
       <div><h3>Merch</h3><p>Sold through your own store.fun shop. Store.fun takes the payment, ships the order and handles refunds.</p></div>
       <div><h3>Your domain</h3><p>Bring one you own, or buy one through us. It belongs to you, and we look after it. Renewal is what the domain costs us plus $10 a year.</p></div>
-      <div><h3>If a renewal isn't paid</h3><p>We remind you from 90 days before. With 30 days left, all of your site's earnings go towards the renewal until it is paid, and never more than you owe.</p></div>
+      <div><h3>If a renewal isn't paid</h3><p>We remind you from 90 days before. With 30 days left, all of your site's earnings go towards the renewal until it is paid, and never more than you owe. You agree to this when you sign up.</p></div>
     </section>
 
-    <section class="pl-feat">
+    <section class="pl-feat" id="feats-all" hidden>
       <h2>What your site can do</h2>
       <ul id="feats-live"></ul>
       <p id="feats-soon"></p>
@@ -653,14 +655,13 @@
         <div class="step-head"><span class="step-no">5</span><span class="step-title">Launch</span></div>
         <p class="step-sub">This makes your site and it is live the moment you press it.
            Your wallet asks you to sign one sign-in message, to prove the money goes to you —
-           no transaction is sent and nothing is spent. Your domain is reserved to you now and tokenized on
-           Solana with D3 after that.</p>
+           no transaction is sent and nothing is spent. The domain you gave is noted with your
+           site. It is not bought or connected yet.</p>
         <div id="review"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('domain')">Back</button>
           <!-- Not "Launch on Solana". Nothing touches Solana when this is
-               pressed: the site is made and the domain reserved, and the
-               tokenization happens with D3 afterwards. A button that promises
+               pressed: the site is made and the domain is only noted. A button that promises
                a signature and gives none is the one thing on this site that
                would claim something it does not do. -->
           <button class="go" id="launch-go" data-click="launchSite()">Launch my site</button>

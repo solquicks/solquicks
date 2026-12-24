@@ -318,6 +318,8 @@ try {
   ok('our share is said plainly', /1% on paid plans, 50% on Scout/.test(terms));
   ok('and nobody is told they keep all of it',
     !/keep the money it makes|Nothing\s+passes through us/.test(await page.content()));
+  ok('nobody is invited to burn a Ranger before it counts', /Don't burn anything yet/.test(await page.textContent('.pl-burn')));
+  ok('and terms may still change until plans open', /can change until plans open/.test(terms));
   eq('nothing on the plans can be bought yet', await page.locator('.plans button').count(), 0);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -927,7 +929,7 @@ try {
   eq('the button says what it actually does', (await page.textContent('#launch-go')).trim(), 'Launch my site');
   const sub = (await page.textContent('#s-launch .step-sub')).replace(/\s+/g, ' ');
   ok('and says the one signature is a sign-in, not a transaction', /sign one sign-in message/.test(sub) && /no transaction is sent/.test(sub), sub);
-  ok('while naming what does go on Solana, and when', /tokenized on Solana with D3 after/.test(sub), sub);
+  ok('and it does not claim to have bought the domain', /not bought or connected yet/.test(sub), sub);
 
   await page.click('#launch-go');
   await page.waitForSelector('#s-done:not([hidden])', { timeout: 10000 });
@@ -951,7 +953,7 @@ try {
   eq('they are given the address it is live at', (await page.textContent('#done-url')).trim(), 'ripple.solquicks.com');
   eq('as a link they can open', await page.locator('#done-url').getAttribute('href'), 'https://ripple.solquicks.com');
   ok('told what works right now', /pay straight to your wallet/.test(await page.textContent('#done-note')));
-  ok('and what is still to come', /goes live with D3/.test(await page.textContent('#done-note')),
+  ok('and what is still to come', /not bought or connected yet/.test(await page.textContent('#done-note')),
     await page.textContent('#done-note'));
 
   section('the draft is spent with the invite code');

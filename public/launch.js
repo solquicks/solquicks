@@ -66,6 +66,7 @@
   function paintFeatures() {
     const live = FEATURES.filter((f) => f.live).map((f) => f.name);
     const soon = FEATURES.filter((f) => !f.live).map((f) => f.name);
+    $('feats-all').hidden = !live.length;
     $('feats-live').innerHTML = live.map((n) => '<li>' + esc(n) + '</li>').join('');
     $('feats-soon').textContent = soon.length ? 'On the way: ' + soon.join(', ') + '.' : '';
   }
@@ -1287,7 +1288,7 @@
     $('done-url').href = url;
     $('done-note').textContent = draft.domain
       ? 'Bookings and your advertising slot are live now and pay straight to your wallet. ' +
-        draft.domain + ' is reserved to you — tokenizing it on Solana goes live with D3.'
+        draft.domain + ' is noted with your site. It is not bought or connected yet.'
       : 'Bookings and your advertising slot are live now and pay straight to your wallet.';
     toStep('done');
   }
