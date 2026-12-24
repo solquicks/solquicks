@@ -301,15 +301,34 @@ try {
   section('the pitch, and getting in');
   // The clean URL is the one people are given; launch.html is checked below.
   await page.goto(SITE + 'launch', { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.querySelectorAll('#earns .earn').length > 0, null, { timeout: 10000 });
+  await page.waitForFunction(() => document.querySelectorAll('#feats-live li').length > 0, null, { timeout: 10000 });
 
   ok('it says what you get before it asks for anything',
     /Launch your own website/.test(await page.textContent('h1')));
-  // Every earner, not the first six. The cap quietly dropped whichever were
-  // added last, which is always the newest thing worth showing off.
-  const earns = await page.$$eval('#earns .earn b', (e) => e.map((x) => x.textContent.trim()));
-  ok('and lists what actually earns', earns.includes('Token Swap'), earns.join(','));
-  eq('all of them, not the first few', earns.length, FEATURES.filter((f) => f.earns).length);
+  const names = (live) => FEATURES.filter((f) => f.live === live).map((f) => f.name).join(', ');
+  eq('it lists what works today', (await page.$$eval('#feats-live li', (e) => e.map((x) => x.textContent))).join(', '), names(true));
+  eq('and says what is still coming', await page.textContent('#feats-soon'), 'On the way: ' + names(false) + '.');
+
+  // The prices and our share have to be on the page before anybody is charged.
+  const plans = await page.$$eval('.plan', (e) => e.map((x) => x.querySelector('h3').textContent + ' ' +
+    x.querySelector('.pl-price').textContent + ' ' + (x.querySelector('.pl-then').textContent.match(/\$[\d,]+/g) || []).join(' ')));
+  eq('three plans, each with every price it will have', plans.join(' | '),
+    'Pro $100 $150 $200 | Fox $200 $400 $500 | Founder $500 $1,000 $1,200');
+  const terms = await page.textContent('.plans');
+  ok('our share is said plainly', /1% on paid plans, 50% on Scout/.test(terms));
+  ok('and nobody is told they keep all of it',
+    !/keep the money it makes|Nothing\s+passes through us/.test(await page.content()));
+  ok('nobody is invited to burn a Ranger before it counts', /Don't burn anything yet/.test(await page.textContent('.pl-burn')));
+  ok('it says sign-up is not open yet, and offers no invites', /sign-up open soon/.test(terms) &&
+    !/invite/i.test(await page.evaluate(() => document.body.innerText)));
+  ok('and terms may still change until plans open', /can change until plans open/.test(terms));
+  eq('nothing on the plans can be bought yet', await page.locator('.plans button').count(), 0);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    ok('the page fits a ' + width + 'px screen',
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.setViewportSize({ width: 1200, height: 900 });
 
   // The claim on this card is that a creator's domain becomes an asset they
   // own. Who makes that true is the part that turns the claim into a plan.
@@ -350,6 +369,7 @@ try {
   ok('a real one, however it is typed, lets you in', true);
 
   section('the brand, and the preview keeping up');
+  eq('the plans step aside once setup starts', await page.locator('.plans').isVisible(), false);
   await page.fill('#f-name', 'Ripple');
   eq('the name appears in the preview as it is typed', await pv.name(), 'Ripple');
   await page.fill('#f-handle', 'ripple');
@@ -911,7 +931,7 @@ try {
   eq('the button says what it actually does', (await page.textContent('#launch-go')).trim(), 'Launch my site');
   const sub = (await page.textContent('#s-launch .step-sub')).replace(/\s+/g, ' ');
   ok('and says the one signature is a sign-in, not a transaction', /sign one sign-in message/.test(sub) && /no transaction is sent/.test(sub), sub);
-  ok('while naming what does go on Solana, and when', /tokenized on Solana with D3 after/.test(sub), sub);
+  ok('and it does not claim to have bought the domain', /not bought or connected yet/.test(sub), sub);
 
   await page.click('#launch-go');
   await page.waitForSelector('#s-done:not([hidden])', { timeout: 10000 });
@@ -935,7 +955,7 @@ try {
   eq('they are given the address it is live at', (await page.textContent('#done-url')).trim(), 'ripple.solquicks.com');
   eq('as a link they can open', await page.locator('#done-url').getAttribute('href'), 'https://ripple.solquicks.com');
   ok('told what works right now', /pay straight to your wallet/.test(await page.textContent('#done-note')));
-  ok('and what is still to come', /goes live with D3/.test(await page.textContent('#done-note')),
+  ok('and what is still to come', /not bought or connected yet/.test(await page.textContent('#done-note')),
     await page.textContent('#done-note'));
 
   section('the draft is spent with the invite code');
@@ -943,7 +963,7 @@ try {
     // Their code is used and their site exists. Being offered a resume of it
     // would walk them into launching a name that is now taken — by them.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => document.querySelectorAll('#earns .earn').length > 0, null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelectorAll('#feats-live li').length > 0, null, { timeout: 10000 });
     ok('launching clears it, so no half-site is offered back',
       await page.locator('#resume').isHidden());
 
@@ -956,7 +976,7 @@ try {
       }));
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => document.querySelectorAll('#earns .earn').length > 0, null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelectorAll('#feats-live li').length > 0, null, { timeout: 10000 });
     ok('nor is a day-old one', await page.locator('#resume').isHidden());
     eq('and it is thrown away rather than left to rot',
       await page.evaluate(() => localStorage.getItem('launch_draft')), null);

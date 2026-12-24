@@ -309,37 +309,73 @@
     .pv-frame.branded .pv-badge { --ink: #2E2440; --orange: #F0821E; }
     .pv-frame.pixel img.pv-avatar { image-rendering: pixelated; }
 
-    /* ── the landing pitch ── */
-    .pitch { text-align: center; max-width: 620px; margin: 0 auto 26px; }
-    .pitch h1 { font-size: 2.1rem; line-height: 1.15; margin: 10px 0 12px; }
-    .pitch p { color: var(--ink-soft); font-size: 1.02rem; line-height: 1.6; margin: 0 auto 18px; }
-    .earns { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 20px 0; text-align: left; }
-    .earn { background: var(--card); border: var(--line); border-radius: 14px; padding: 12px; }
-    .earn b { display: block; font-family: 'Baloo 2', sans-serif; font-size: 0.95rem; }
-    .earn span { font-size: 0.76rem; color: var(--muted); line-height: 1.4; display: block; margin-top: 2px; }
-    .pitch-with {
-      font-size: 0.86rem; color: var(--ink-soft); line-height: 1.6;
-      border-top: var(--line); padding-top: 14px; margin: 18px 0 0;
+    /* ── the plans, above the setup steps and gone once setup starts ── */
+    .plans {
+      --ink: #2F014C; --ink-soft: #5B4A6B; --orange: #FE8F35; --line: 2.5px solid #2F014C;
+      max-width: 1180px; margin: 0 auto; padding: 8px 20px 0; color: var(--ink); line-height: 1.5; font-size: 1.03rem;
     }
-    .pitch-with b { color: var(--ink); }
-    /* The marks behind the claim above. A row rather than the stacked list the
-       coming-soon pages use: two names with no description between them would
-       be a tall, thin column on what is meant to be a short pitch. */
-    .pitch-marks {
-      display: flex; justify-content: center; flex-wrap: wrap;
-      gap: 10px 22px; margin-top: 14px;
+    body:has(#s-start[hidden]) .plans { display: none; }
+    .plans h1, .plans h2, .plans h3 { line-height: 1.05; margin: 0; }
+    .plans p { margin: 0; }
+    .plans section, .plan { border: var(--line); border-radius: 24px; box-shadow: 5px 6px 0 rgba(47, 1, 76, .16); background: #fff; }
+    .plans section { margin-bottom: 22px; padding: 28px 32px; }
+    .plans .pl-go { display: inline-block; background: var(--orange); color: var(--ink); border: var(--line); border-radius: 99px; padding: 10px 24px; font: 800 1.05rem/1.2 'Baloo 2', sans-serif; text-decoration: none; text-align: center; }
+    .plans .pl-go:hover { background: var(--orange-soft); }
+    .plans .pl-soon { display: inline-block; border: 2.5px dashed currentColor; border-radius: 99px; padding: 10px 24px; font: 800 1.05rem/1.2 'Baloo 2', sans-serif; text-align: center; }
+    .plans .pl-hero { background: var(--orange); display: grid; grid-template-columns: 1.25fr 1fr; align-items: center; min-height: 330px; padding: 0 0 0 38px; overflow: hidden; }
+    .pl-hero h1 { font-size: 3.5rem; }
+    .pl-hero p { font-size: 1.2rem; font-weight: 700; margin: 14px 0 22px; max-width: 30em; }
+    .plans .pl-hero .pl-go { background: var(--ink); color: #fff; }
+    .pl-hero img { align-self: end; width: 100%; max-height: 350px; object-fit: contain; object-position: bottom; display: block; }
+    .pl-head { margin: 34px 0 20px; }
+    .plans h2 { font-size: 2.3rem; }
+    .pl-head p { color: var(--ink-soft); font-weight: 700; margin-top: 8px; }
+    .pl-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin-bottom: 20px; }
+    .plan { padding: 24px 26px; display: flex; flex-direction: column; }
+    .plan h3, .plans .pl-scout h2 { font-size: 1.7rem; }
+    .pl-price { font: 800 3.4rem/1.05 'Baloo 2', sans-serif; margin: 8px 0 2px; }
+    .pl-once { font-weight: 700; color: var(--ink-soft); }
+    .pl-keep { border-radius: 12px; background: var(--orange-soft); padding: 9px 14px; font-weight: 800; margin: 16px 0; }
+    .plan ul { list-style: none; margin: 0 0 20px; padding: 0; flex: 1; }
+    .plan li { padding: 8px 0; border-top: 2px solid #E4DFE8; font-weight: 700; }
+    .plan li:first-child { border: 0; }
+    .plans .pl-then { font-size: .94rem; color: var(--ink-soft); font-weight: 700; margin-top: 12px; text-align: center; text-wrap: balance; }
+    .plan.dark, .plans .pl-burn { background: var(--ink); color: #fff; }
+    .dark .pl-once, .dark .pl-then { color: #DCCFE6; }
+    .dark li { border-color: #523A5C; }
+    .dark .pl-keep { background: #46195F; }
+    .plans .pl-scout { display: grid; grid-template-columns: 1fr 1.5fr auto; gap: 26px; align-items: center; background: var(--orange-soft); }
+    .plans .pl-scout .pl-go:hover { background: #fff; }
+    .pl-scout .pl-price { font-size: 2.4rem; margin: 0; }
+    .pl-scout p { font-weight: 700; }
+    .plans .pl-burn { padding: 0; overflow: hidden; display: grid; grid-template-columns: 1.1fr 1fr; }
+    .pl-burn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .pl-burn > div { padding: 30px 32px; }
+    .pl-burn h2 { font-size: 2.1rem; }
+    .pl-burn p { margin: 12px 0 0; font-weight: 700; }
+    .plans .pl-stop { margin-top: 18px; background: var(--orange); color: var(--ink); border-radius: 12px; padding: 12px 16px; font-weight: 800; }
+    .pl-pay { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 44px; }
+    .pl-pay h2 { grid-column: 1 / -1; margin-bottom: 12px; }
+    .pl-pay div { border-top: 2px solid #E4DFE8; padding: 14px 0; }
+    .pl-pay h3 { font-size: 1.25rem; margin-bottom: 4px; }
+    .plans .pl-feat { background: #FD8BB1; }
+    .pl-feat ul { list-style: none; margin: 16px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+    .pl-feat li { background: #fff; border: var(--line); border-radius: 14px; padding: 8px 18px; font: 800 1.08rem 'Baloo 2', sans-serif; }
+    .pl-feat p { font-weight: 700; }
+    .pitch-marks { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px; margin-top: 18px; }
+    .pitch-mark { display: flex; align-items: center; gap: 10px; font-size: 1.05rem; font-weight: 800; }
+    .pitch-mark img { width: 48px; height: 48px; border-radius: 13px; border: var(--line); object-fit: cover; display: block; }
+    @media (max-width: 800px) {
+      .plans section { padding: 22px 20px; }
+      .plans .pl-hero { grid-template-columns: 1fr; padding: 26px 20px 0; }
+      .pl-hero h1 { font-size: 2.5rem; }
+      .pl-hero p { font-size: 1.08rem; }
+      .pl-hero img { max-height: 220px; margin-top: 10px; }
+      .plans h2 { font-size: 1.9rem; }
+      .pl-row, .plans .pl-scout, .plans .pl-burn, .pl-pay { grid-template-columns: 1fr; }
+      .plans .pl-scout { gap: 12px; }
+      .plans .pl-burn img { height: 170px; }
     }
-    .pitch-mark {
-      display: flex; align-items: center; gap: 10px;
-      font-size: 1.05rem; font-weight: 800; color: var(--ink);
-    }
-    /* Same tile as every other mark on the site: each one we have been given
-       is a square on a solid field, and this page is light. */
-    .pitch-mark img {
-      width: 48px; height: 48px; border-radius: 13px; border: var(--line);
-      object-fit: cover; background: var(--cream); display: block;
-    }
-    @media (max-width: 560px) { .pitch h1 { font-size: 1.6rem; } }
 
     .done-big { text-align: center; }
     .done-big .tick { font-size: 2.6rem; }
@@ -356,28 +392,94 @@
     <a href="/">← Back to the site</a>
   </div>
 
+  <div class="plans">
+    <section class="pl-hero">
+      <div>
+        <h1>Launch your own website</h1>
+        <p>Swaps, bookings, merch, savings and ad space, with your name and colours on all of it. You earn when your community uses it.</p>
+        <a class="pl-go" href="#plans">See the plans</a>
+      </div>
+      <img src="/img/home/fox.webp" alt=""/>
+    </section>
+
+    <div class="pl-head" id="plans">
+      <h2>Pick your plan</h2>
+      <p>Pay once to set up. There is no monthly fee. Plans and sign-up open soon.</p>
+      <p>Prices and terms can change until plans open. You will see the full agreement before you pay.</p>
+    </div>
+    <div class="pl-row">
+      <div class="plan">
+        <h3>Pro</h3>
+        <div class="pl-price">$100</div>
+        <div class="pl-once">one time, for the first 100</div>
+        <div class="pl-keep">You keep 99%, and 75% of swap fees</div>
+        <ul><li>Your own domain</li><li>Token swap</li><li>3 more features you choose</li></ul>
+        <span class="pl-soon">Opens soon</span>
+        <p class="pl-then">Then $150 for the next 300, and $200 after</p>
+      </div>
+      <div class="plan">
+        <h3>Fox</h3>
+        <div class="pl-price">$200</div>
+        <div class="pl-once">one time, for the first 100</div>
+        <div class="pl-keep">You keep 99%, and 75% of swap fees</div>
+        <ul><li>Your own domain</li><li>Every feature that is live</li></ul>
+        <span class="pl-soon">Opens soon</span>
+        <p class="pl-then">Then $400 for the next 300, and $500 after</p>
+      </div>
+      <div class="plan dark">
+        <h3>Founder</h3>
+        <div class="pl-price">$500</div>
+        <div class="pl-once">one time, for the first 100</div>
+        <div class="pl-keep">You keep 99%, and 75% of swap fees</div>
+        <ul><li>Your own domain</li><li>Every feature that is live</li><li>3 years of domain renewal included, for domains up to $30 a year</li></ul>
+        <span class="pl-soon">Opens soon</span>
+        <p class="pl-then">Then $1,000 for the next 300, and $1,200 after</p>
+      </div>
+    </div>
+    <section class="pl-scout">
+      <div><h2>Scout</h2><div class="pl-price">Free</div></div>
+      <p>Every feature that is live, on a yourname.solquicks.com address. We keep 50% of what your site earns, swaps included. Move to a paid plan and that drops to 1%, and 25% of swap fees.</p>
+      <span class="pl-soon">Opens soon</span>
+    </section>
+
+    <section class="pl-burn">
+      <img src="/img/home/rangers.webp" alt="Moon Rangers" loading="lazy"/>
+      <div>
+        <h2>Burn 2 Moon Rangers, get Founder free</h2>
+        <p>One time per account. Burning is permanent: the two Rangers are gone for good. You get everything in Founder, including 3 years of domain renewal for domains up to $30 a year.</p>
+        <p class="pl-stop">Don't burn anything yet. Only burns made here, after this opens, will count.</p>
+      </div>
+    </section>
+
+    <section class="pl-pay">
+      <h2>What you pay</h2>
+      <div><h3>Setup, once</h3><p>The price of your plan. Full refund any time before your site goes live, and none after that. A domain we have already bought for you can't be refunded.</p></div>
+      <div><h3>Our share</h3><p>1% on paid plans, 50% on Scout. It comes out as each payment is made, and the rest goes to your wallet.</p></div>
+      <div><h3>Swaps</h3><p>On paid plans you keep 75% of the swap fee. On Scout you keep 50%.</p></div>
+      <div><h3>Merch</h3><p>Sold through your own store.fun shop. Store.fun takes the payment, ships the order and handles refunds.</p></div>
+      <div><h3>Your domain</h3><p>Bring one you own, or buy one through us. It belongs to you, and we look after it. Renewal is what the domain costs us plus $10 a year.</p></div>
+      <div><h3>If a renewal isn't paid</h3><p>We remind you from 90 days before. With 30 days left, all of your site's earnings go towards the renewal until it is paid, and never more than you owe. You agree to this when you sign up.</p></div>
+    </section>
+
+    <section class="pl-feat" id="feats-all" hidden>
+      <h2>What your site can do</h2>
+      <ul id="feats-live"></ul>
+      <p id="feats-soon"></p>
+      <div class="pitch-marks">
+        <span class="pitch-mark"><img src="img/partners/d3.jpg" alt="" loading="lazy"/>D3</span>
+        <span class="pitch-mark"><img src="img/partners/doma.jpg" alt="" loading="lazy"/>Doma</span>
+      </div>
+    </section>
+  </div>
+
   <div class="lp">
     <div>
-      <!-- ── the pitch, and the invite ── -->
+      <!-- ── the way in, until sign-up opens ── -->
       <div class="card" id="s-start">
-        <div class="pitch">
-          <h1>Launch your own website</h1>
-          <p>Everything on solquicks.com — the swap and its fees, a store, bookings, the advertising
-             slot — under your brand instead of mine. You keep the money it makes.</p>
-          <div class="earns" id="earns"></div>
-          <p class="pitch-with">Your site launches on <b>solquicks.com</b> straight away.
-             Your domain is tokenized on Solana with <b>D3</b>, so it is an asset you own
-             rather than a name you rent.</p>
-          <!-- Named with no line under them on purpose, as on the coming-soon
-               pages: describing somebody else's business for them, on a page
-               that credits them, is not ours to write. -->
-          <div class="pitch-marks">
-            <span class="pitch-mark"><img src="img/partners/d3.jpg" alt="" loading="lazy"/>D3</span>
-            <span class="pitch-mark"><img src="img/partners/doma.jpg" alt="" loading="lazy"/>Doma</span>
-          </div>
-        </div>
+        <div class="step-title">Set up your site</div>
+        <p class="step-sub" style="margin-left:0">This opens with the plans. Until then you need a test code from us.</p>
         <label class="fld">
-          <span>Invite code</span>
+          <span>Test code</span>
           <div class="row">
             <input type="text" id="code" placeholder="FOX-XXXXX" spellcheck="false" autocomplete="off"/>
             <button class="go" id="code-go" style="flex:0 0 auto" data-click="checkCode()">Start</button>
@@ -386,7 +488,7 @@
         <div class="msg" id="code-msg"></div>
 
         <!-- Somebody who closed the tab halfway through has already spent
-             their invite code, and there is only one. Losing the rest of what
+             their code, and there is only one. Losing the rest of what
              they typed would mean starting a site they cannot start. -->
         <div class="resume" id="resume" hidden>
           <div><b id="resume-what"></b> is half set up from last time.</div>
@@ -465,8 +567,7 @@
       <!-- ── 3. wallet ── -->
       <div class="card" id="s-wallet" hidden>
         <div class="step-head"><span class="step-no">3</span><span class="step-title">Where your money goes</span></div>
-        <p class="step-sub">Bookings and your advertising slot pay into this wallet directly. Nothing
-           passes through us on the way.</p>
+        <p class="step-sub">Bookings and your advertising slot pay into this wallet.</p>
         <div class="wallets" id="wallets"></div>
 
         <!-- Creators who have never held crypto are most of the people this is
@@ -552,14 +653,13 @@
         <div class="step-head"><span class="step-no">5</span><span class="step-title">Launch</span></div>
         <p class="step-sub">This makes your site and it is live the moment you press it.
            Your wallet asks you to sign one sign-in message, to prove the money goes to you —
-           no transaction is sent and nothing is spent. Your domain is reserved to you now and tokenized on
-           Solana with D3 after that.</p>
+           no transaction is sent and nothing is spent. The domain you gave is noted with your
+           site. It is not bought or connected yet.</p>
         <div id="review"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('domain')">Back</button>
           <!-- Not "Launch on Solana". Nothing touches Solana when this is
-               pressed: the site is made and the domain reserved, and the
-               tokenization happens with D3 afterwards. A button that promises
+               pressed: the site is made and the domain is only noted. A button that promises
                a signature and gives none is the one thing on this site that
                would claim something it does not do. -->
           <button class="go" id="launch-go" data-click="launchSite()">Launch my site</button>
