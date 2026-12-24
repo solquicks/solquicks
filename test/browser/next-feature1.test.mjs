@@ -217,6 +217,35 @@ try {
     await page.close();
   }
 
+  console.log('the header names every tab');
+  {
+    const { page, errors } = await open('/');
+    for (const [hash, name] of [['swap', 'Token Swap'], ['store', 'Merch'], ['book', 'Book The Fox'], ['defi', 'Savings'], ['games', 'Games'], ['moon', 'Moon Rangers'], ['referrals', 'Referrals'], ['portfolio', 'Wallet Manager'], ['check', 'Token Check']]) {
+      await page.evaluate((h) => { location.hash = h; }, hash);
+      await page.waitForSelector('#panel-' + hash + '.active');
+      eq(hash, (await page.textContent('.tab-head')).trim(), name);
+    }
+    eq('no page errors', errors.join(' | '), '');
+    await page.close();
+  }
+
+  console.log('the turned-over card names every platform');
+  for (const width of [390, 1440]) {
+    const { page } = await open('/');
+    await page.setViewportSize({ width, height: 844 });
+    const small = await page.locator('#contact-card').boundingBox();
+    await page.click('.hm-flip');
+    await page.waitForTimeout(700);
+    const big = await page.locator('#contact-card').boundingBox();
+    ok(width + ': it grows', big.width > small.width && big.height > small.height, [small, big]);
+    ok(width + ': it stays on the screen', big.x >= 0 && big.x + big.width <= width, big);
+    const words = await page.$$eval('.hm-back a', (els) => els.map((e) => e.innerText.trim()));
+    eq(width + ': names', words.join(','), 'Telegram,Email,X,YouTube,TikTok,Twitch,Kick,Discord,GitHub');
+    eq(width + ': none cut off', await page.$$eval('.hm-back a', (els) => els.filter((e) => e.scrollWidth > e.clientWidth).length), 0);
+    ok(width + ': clear of the next section', await page.evaluate(() => document.querySelector('#contact-card').getBoundingClientRect().bottom <= document.querySelector('.hm-launch').getBoundingClientRect().top));
+    await page.close();
+  }
+
   console.log('sponsored slot, manual override and a bad link');
   {
     const { page } = await open('/', { override: { sponsor: 'Off-platform', headline: 'Hi', url: 'javascript:alert(1)', emoji: '🚀' } });

@@ -17,6 +17,16 @@ export function Footer() {
   );
 }
 
+/** The top of every tab but the front page: the tab's name, and the fox. */
+export function TabHead({ name }: { name: string }) {
+  return (
+    <header className="tab-head">
+      <div className="tab-fox"><img src="/img/home/fox.webp" alt="" width={1394} height={1418} /></div>
+      <h1>{name}</h1>
+    </header>
+  );
+}
+
 /** On every page of every site built from this template: it is how the next creator finds it. */
 export function PoweredBadge() {
   return (
@@ -61,7 +71,7 @@ function countBanner(slot: string, kind: 'view' | 'click'): void {
  * The sponsored slot. Hidden until it knows what to show; an unsold slot
  * advertises itself and is one click from booking it.
  */
-export function SponsorSlot({ onBook, home = false }: { onBook: () => void; home?: boolean }) {
+export function SponsorSlot({ onBook, own = false }: { onBook: () => void; own?: boolean }) {
   const [state, setSlotState] = useState<{ slot: Slot | null } | null>(null);
 
   useEffect(() => {
@@ -89,12 +99,12 @@ export function SponsorSlot({ onBook, home = false }: { onBook: () => void; home
         setTimeout(() => card.classList.remove('bk-ad-flash'), 1600);
       }, 300);
     };
-    if (home) {
+    if (own) {
       return (
-        <a className="banner visible" id="banner" href="#" onClick={book}>
-          <span className="hm-open">
-            <span id="banner-art"><span className="long">This space is open for an ad</span><span className="short">Ad space open</span></span>
-            <u className="banner-go">Book it</u>
+        <a className="banner visible open" id="banner" href="#" onClick={book}>
+          <span className="ad-open">
+            <span id="banner-art"><span className="long">This space is open for an ad</span><span className="short">Open for an ad</span></span>
+            <b className="banner-go">Book it</b>
           </span>
         </a>
       );
@@ -118,11 +128,11 @@ export function SponsorSlot({ onBook, home = false }: { onBook: () => void; home
 
   // Only ever an https page: anything else in a reviewed slot is a mistake, not a destination.
   const href = /^https:\/\//i.test(slot.url || '') ? slot.url : '#';
-  if (home) {
+  if (own) {
     return (
       <a className="banner visible sold" id="banner" href={href} target="_blank" rel="noopener sponsored"
         onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>
-        <span className="hm-ad">
+        <span className="ad-sold">
           <span className="art" id="banner-art">{slot.image ? <img src={slot.image} alt="" /> : slot.emoji || '🦊'}</span>
           <span className="info">
             <span>

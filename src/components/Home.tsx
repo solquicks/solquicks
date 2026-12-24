@@ -5,9 +5,9 @@ import { POINTS_API } from '@/lib/config';
 import { loadShopProduct } from '@/lib/shop';
 import { MINE } from './Contact';
 
-// The front page of solquicks.com, in the fox's own brand: every colour is
-// sampled from the profile picture (app/home.css). Creator sites do not get
-// this page; theirs still opens on their contact links.
+// The front page of solquicks.com (app/home.css), inside the same frame as
+// every other tab. Creator sites do not get this page; theirs still opens on
+// their contact links.
 
 // Shown until the live rate card answers, and if it never does.
 const SERVICES = [
@@ -61,7 +61,7 @@ function Card({ flipped, setFlipped }: { flipped: boolean; setFlipped: (f: boole
           <div className="hm-social">
             {MINE.map((s) => (
               <a key={s.name} href={s.href} aria-label={s.name} title={s.name} target="_blank" rel="noopener noreferrer">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.path} /></svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.path} /></svg>{s.name.replace(' (Twitter)', '')}
               </a>
             ))}
             <button type="button" ref={back}>Back</button>
@@ -72,10 +72,38 @@ function Card({ flipped, setFlipped }: { flipped: boolean; setFlipped: (f: boole
   );
 }
 
+// Name, colour, and where each stream leaves its box and reaches the wallet.
+const STREAMS: [string, string, number, number][] = [
+  ['Swap fees', '#FE8F35', 48, 105],
+  ['Bookings', '#FD8BB1', 106, 127],
+  ['Merch', '#D0DFE2', 164, 149],
+  ['Ad space', '#8A6A99', 222, 171],
+];
+
 /** Four ways a creator's site earns, all running into one wallet. */
 function Streams() {
   return (
-    <svg className="hm-rev" viewBox="0 0 680 580" role="img" aria-label="Four ways to earn on your site, all paid into your wallet"><path d="M270 170C400 170 380 230 520 230" fill="none" stroke="#2F014C" strokeWidth="52"/><path d="M270 170C400 170 380 230 520 230" fill="none" stroke="#FE8F35" strokeWidth="38"/><path d="M270 282C400 282 380 272 520 272" fill="none" stroke="#2F014C" strokeWidth="52"/><path d="M270 282C400 282 380 272 520 272" fill="none" stroke="#FD8BB1" strokeWidth="38"/><path d="M270 394C400 394 380 314 520 314" fill="none" stroke="#2F014C" strokeWidth="52"/><path d="M270 394C400 394 380 314 520 314" fill="none" stroke="#D0DFE2" strokeWidth="38"/><path d="M270 506C400 506 380 356 520 356" fill="none" stroke="#2F014C" strokeWidth="52"/><path d="M270 506C400 506 380 356 520 356" fill="none" stroke="#523A5C" strokeWidth="38"/><rect x="13" y="20" width="270" height="540" fill="#2F014C"/><text x="36" y="80" className="yn" fill="#FEFEFE">yourname</text><rect x="20" y="114" width="256" height="105" fill="#FE8F35"/><text x="38" y="177" className="rv" fill="#2F014C">Swap fees</text><rect x="20" y="226" width="256" height="105" fill="#FD8BB1"/><text x="38" y="289" className="rv" fill="#2F014C">Bookings</text><rect x="20" y="338" width="256" height="105" fill="#D0DFE2"/><text x="38" y="401" className="rv" fill="#2F014C">Merch</text><rect x="20" y="450" width="256" height="103" fill="#523A5C"/><text x="38" y="513" className="rv" fill="#FEFEFE">Ad space</text><path d="M486 176h176v26h12v216H486z" fill="#2F014C"/><path d="M674 270h-62a27 27 0 0 0 0 54h62z" fill="#FE8F35"/><circle cx="614" cy="297" r="9" fill="#2F014C"/><text x="504" y="396" className="yw" fill="#FEFEFE">Your wallet</text></svg>
+    <svg className="hm-rev" viewBox="0 0 500 270" role="img" aria-label="Four ways to earn on your site, all paid into your wallet">
+      {STREAMS.map(([name, colour, from, to]) => {
+        const d = `M190 ${from}C300 ${from} 270 ${to} 390 ${to}`;
+        return (
+          <g key={name}>
+            <path d={d} fill="none" stroke="#2F014C" strokeWidth="25" />
+            <path d={d} fill="none" stroke={colour} strokeWidth="20" />
+          </g>
+        );
+      })}
+      {STREAMS.map(([name, colour, from]) => (
+        <g key={name}>
+          <rect x="20" y={from - 24} width="176" height="48" rx="14" fill={colour} stroke="#2F014C" strokeWidth="2.5" />
+          <text x="40" y={from + 7} fontSize="20" fill={name === 'Ad space' ? '#fff' : '#2F014C'}>{name}</text>
+        </g>
+      ))}
+      <rect x="372" y="68" width="112" height="140" rx="20" fill="#2F014C" />
+      <path d="M484 116h-34a16 16 0 0 0 0 32h34z" fill="#FE8F35" />
+      <circle cx="451" cy="132" r="5" fill="#2F014C" />
+      <text x="428" y="192" fontSize="16" textAnchor="middle" fill="#fff">Your wallet</text>
+    </svg>
   );
 }
 
@@ -129,94 +157,89 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
   return (
     <div className="hm-page">
       <header className="hm-hero">
-        <h1>solquicks</h1>
-        <img className="hm-fox" src="/img/home/fox.webp" width={1394} height={1418} fetchPriority="high"
-          alt="The solquicks fox in a suit and striped bandana" />
-        <p className="hm-say wide">The Most Famous Fox</p>
+        <div className="hm-fox">
+          <img src="/img/home/fox.webp" width={1394} height={1418} fetchPriority="high"
+            alt="The solquicks fox in a suit and striped bandana" />
+        </div>
+        <div className="hm-name">
+          <h1><span>@</span>solquicks</h1>
+          <p className="hm-say wide">The Most Famous Fox</p>
+        </div>
         <Card flipped={flipped} setFlipped={setFlipped} />
       </header>
 
-      <section className="hm-launch">
-        <div>
-          <h2>Launch your own website</h2>
-          <p>Turn your brand into income. Your site comes with ways to earn already built in, and the money goes straight to your wallet.</p>
-          <a className="hm-act" href="/launch">Start your site</a>
-        </div>
-        <Streams />
-      </section>
+      <div className="hm-grid">
+        <section className="hm-launch">
+          <div>
+            <h2>Launch your own website</h2>
+            <p>Turn your brand into income. Your site comes with ways to earn already built in, and the money goes straight to your wallet.</p>
+            <a className="hm-act" href="/launch">Start your site</a>
+          </div>
+          <Streams />
+        </section>
 
-      <section className="hm-book">
-        <div className="hm-head">
-          <h2>Book the Fox</h2>
-          <button type="button" className="hm-act" onClick={() => onOpen('book')}>Pick a time</button>
-        </div>
-        {services.map((s) => (
-          <button type="button" className="hm-row" key={s.id} onClick={() => onOpen('book')}>
-            <span>{s.name}</span><b>{s.from ? 'from ' : ''}${s.price.toLocaleString('en-US')}</b>
-          </button>
-        ))}
-      </section>
+        <section className="hm-book">
+          <div className="hm-head">
+            <h2>Book the Fox</h2>
+            <button type="button" className="hm-act" onClick={() => onOpen('book')}>Pick a time</button>
+          </div>
+          {services.map((s) => (
+            <button type="button" className="hm-row" key={s.id} onClick={() => onOpen('book')}>
+              <span>{s.name}</span><b>{s.from ? 'from ' : ''}${s.price.toLocaleString('en-US')}</b>
+            </button>
+          ))}
+        </section>
 
-      <section className="hm-save">
-        <div>
-          <h2>Earn on your USDC</h2>
-          <p>Put the USDC you already hold to work, straight from your own wallet.</p>
-          <button type="button" className="hm-act" onClick={() => onOpen('defi')}>Open savings</button>
-        </div>
-        <div className="hm-coins" aria-hidden="true">
-          {[1, 2, 4, 6, 9].map((n) => <i key={n}>{Array.from({ length: n }, (_, k) => <b key={k} />)}</i>)}
-        </div>
-      </section>
+        <section className="hm-save">
+          <div>
+            <h2>Earn on your USDC</h2>
+            <p>Put the USDC you already hold to work, straight from your own wallet.</p>
+            <button type="button" className="hm-act" onClick={() => onOpen('defi')}>Open savings</button>
+          </div>
+          <div className="hm-coins" aria-hidden="true">
+            {[1, 2, 4, 5, 7].map((n) => <i key={n}>{Array.from({ length: n }, (_, k) => <b key={k} />)}</i>)}
+          </div>
+        </section>
 
-      <section className="hm-swap">
-        <div>
+        <section className="hm-swap">
           <h2>Swap any token on Solana</h2>
           <p>See what the team behind a token can still do to holders before you buy it.</p>
-          <button type="button" className="hm-act fur" onClick={() => onOpen('swap')}>Open the swap</button>
-        </div>
-        <div>
           <div className="hm-tok"><span>You pay</span><span className="wide">SOL</span></div>
-          <svg className="hm-turnicon" viewBox="0 0 84 84" aria-hidden="true">
-            <circle cx="42" cy="42" r="42" fill="#FD8BB1" />
-            <path d="M31 60V26m0 0-10 11m10-11 10 11M53 24v34m0 0 10-11M53 58 43 47" fill="none" stroke="#2F014C" strokeWidth="6" />
-          </svg>
           <div className="hm-tok"><span>You get</span><span className="wide to">USDC</span></div>
-        </div>
-      </section>
+          <button type="button" className="hm-act" onClick={() => onOpen('swap')}>Open the swap</button>
+        </section>
 
-      <section className="hm-merch">
-        <div>
-          <h2>Take the fox home</h2>
-          <p>Handmade quicks plushie. Extremely foxy. Extremely popular.</p>
-          <p className="wide hm-price">{plush.usdc} USDC</p>
-          {plush.stock && <p className="hm-stock">{plush.stock}</p>}
-          <button type="button" className="hm-act" onClick={() => onOpen('store')}>Shop merch</button>
-        </div>
-        <img className="side" src="/img/home/plush-side.webp" alt="" width={381} height={654} loading="lazy" />
-        <img className="front" src="/img/home/plush-front.webp" alt="The quicks plushie, front" width={389} height={626} loading="lazy" />
-      </section>
+        <section className="hm-merch">
+          <div>
+            <h2>Take the fox home</h2>
+            <p>Handmade quicks plushie. Extremely foxy. Extremely popular.</p>
+            <p className="wide hm-price">{plush.usdc} USDC</p>
+            {plush.stock && <p className="hm-stock">{plush.stock}</p>}
+            <button type="button" className="hm-act dark" onClick={() => onOpen('store')}>Shop merch</button>
+          </div>
+          <img src="/img/home/plush-front.webp" alt="The quicks plushie, front" width={389} height={626} loading="lazy" />
+        </section>
 
-      <section className="hm-wallet">
-        <div>
+        <section className="hm-wallet">
           <h2>Clean up your wallet</h2>
-          <button type="button" className="hm-act fur" onClick={() => onOpen('cleanup')}>Scan my wallet</button>
-        </div>
-        <ul><li className="wide">Holdings</li><li className="wide">Tax CSV</li><li className="wide">Rent back</li></ul>
-      </section>
+          <ul><li>Holdings</li><li>Tax CSV</li><li>Rent back</li></ul>
+          <button type="button" className="hm-act" onClick={() => onOpen('cleanup')}>Scan my wallet</button>
+        </section>
 
-      <section className="hm-moon">
-        <h2>Stake a Moon Ranger</h2>
-        <p>Earn 1,000 Fox Points a day for every Ranger you stake.</p>
-        <button type="button" className="hm-act fur" onClick={() => onOpen('moon')}>Stake a Ranger</button>
-      </section>
+        <section className="hm-moon">
+          <h2>Stake a Moon Ranger</h2>
+          <p>Earn 1,000 Fox Points a day for every Ranger you stake.</p>
+          <button type="button" className="hm-act" onClick={() => onOpen('moon')}>Stake a Ranger</button>
+        </section>
+      </div>
 
-      <section className="hm-more">
+      <div className="hm-more">
         {MORE.map((m) => (
           <button type="button" key={m.tab} onClick={() => onOpen(m.tab)}>
             <span className="wide">{m.name}</span><span>{m.note}</span>
           </button>
         ))}
-      </section>
+      </div>
     </div>
   );
 }

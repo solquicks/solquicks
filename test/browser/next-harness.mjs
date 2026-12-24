@@ -128,6 +128,14 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
     if (signed) localStorage.setItem('fox_session', JSON.stringify({ token: 'tok', expires: Date.now() + 3600e3, wallet: w }));
   }, [signedIn, WALLET]);
   if (init) await page.addInitScript(init);
+  // A tab's name now stands in the header above it, so the one the old page
+  // printed inside the tab is left out of the comparison. feature1 checks the
+  // header says it instead.
+  if (base === env.OLD) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    const s = document.createElement('style');
+    s.textContent = '.panel > .bk-intro:not(.bk-pack-head) .bk-lead, .panel > .section-label:first-child { display: none; }';
+    document.head.append(s);
+  }));
   await page.route((url) => !/^http:\/\/127\.0\.0\.1/.test(url.href), async (route) => {
     const req = route.request();
     const url = new URL(req.url());

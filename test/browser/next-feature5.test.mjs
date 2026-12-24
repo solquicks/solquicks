@@ -102,7 +102,6 @@ try {
           return added ? normalized(full.replace(normalized(added.innerText), '')) : full;
         }),
         href: await page.$eval('#panel-games a', (e) => e.getAttribute('href')),
-        box: await page.$eval('#panel-games a', (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)].join('x'); }),
         bg: await page.$eval('#panel-games a', (e) => getComputedStyle(e).backgroundImage),
       };
     });

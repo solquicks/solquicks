@@ -8,7 +8,7 @@ import { useSiteState } from '@/lib/store';
 import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
 import { onrampReturn } from '@/lib/onramp';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
-import { Footer, PoweredBadge, Soon, SponsorSlot } from './Chrome';
+import { Footer, PoweredBadge, Soon, SponsorSlot, TabHead } from './Chrome';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
@@ -158,7 +158,8 @@ export default function SiteApp() {
   );
 
   // solquicks.com's own front page. A creator's site keeps the profile and links.
-  const home = active === 'links' && !creator;
+  const own = !creator;
+  const home = active === 'links' && own;
   const openFromHome = (tab: string) => {
     switchTab(tab);
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -166,10 +167,10 @@ export default function SiteApp() {
 
   return (
     <>
-      {!home && <Particles />}
-      <div className={'container' + (home ? ' hm' : '')}>
+      <Particles />
+      <div className={'container' + (own ? ' fx' : '')}>
         <Nav
-          home={home} active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab}
+          own={own} active={active} menuTabs={menuTabs} quickTabs={quickTabs} onSwitch={switchTab}
           onWalletClick={onWalletClick}
           onProfile={() => switchTab('account')}
           onLogout={disconnect}
@@ -177,9 +178,10 @@ export default function SiteApp() {
         {/* Not on the dashboard. A creator looking at their own takings should
             not be sold our advertising space above them -- and the profile
             header below it belongs to the site, not to the person editing it. */}
-        {active !== 'dashboard' && <SponsorSlot home={home} onBook={() => switchTab('book')} />}
-        {active !== 'dashboard' && !home && <Profile collapsed={active !== 'links'} creator={creator} />}
-        <div className="divider"></div>
+        {active !== 'dashboard' && <SponsorSlot own={own} onBook={() => switchTab('book')} />}
+        {active !== 'dashboard' && !own && <Profile collapsed={active !== 'links'} creator={creator} />}
+        {own && !home && <TabHead name={tabDef(active)?.name || ''} />}
+        {!own && <div className="divider"></div>}
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
           <Panel key={t.tab} id={t.tab} active={active === t.tab}>
