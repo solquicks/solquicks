@@ -2759,7 +2759,13 @@ section('our own hosts, and odd spellings of a name');
 
   // One spelling of a host. A trailing dot is the same name root-anchored, a
   // port is not part of a host, and www is the same site.
-  await claim('WWW.Theirs.COM:8443/shop');
+  // A pasted link is refused, not quietly turned into a domain: cleaning it
+  // would undo the check that stops a site carrying a URL as its "domain".
+  eq('a URL is not laundered into a host', (await claim('https://theirs.com/shop')).status, 400);
+  eq('and nothing was stored by it',
+    env._db.prepare('SELECT domain FROM sites WHERE slug = ?').get('ripple').domain, null);
+
+  await claim('WWW.Theirs.COM:8443');
   eq('a host is stored one way however it was typed',
     env._db.prepare('SELECT domain FROM sites WHERE slug = ?').get('ripple').domain, 'theirs.com');
 
@@ -2804,9 +2810,12 @@ section('a proof is looked at again, and does not stand for ever');
   eq('a lookup that failed changes nothing', stillThere && stillThere.slug, 'ripple');
   eq('and says nothing to anyone', chain.alerts.length, 0);
 
-  // The record really is gone.
+  // The record really is gone. It takes two looks in a row, not one: see
+  // "one missing answer is not enough to take a domain down" below. Each look
+  // needs its own week, because a row is only due once it has gone that long
+  // since it was last looked at -- and the failed look above counts as one.
   chain.dns = () => [];
-  await runScheduled(env);
+  for (let i = 0; i < 2; i += 1) { advance(8 * 24 * HOUR); await runScheduled(env); }
   eq('a record that is gone stops the domain serving',
     (await call(env, 'GET', '/api/site?host=theirs.com')).body.site, null);
   ok('and the creator is told why', chain.alerts.some((a) => /theirs\.com/.test(a) && /ripple/.test(a)),
@@ -2822,6 +2831,155 @@ section('a proof is looked at again, and does not stand for ever');
   chain.dns = () => [claim.body.record.value];
   eq('yes, once it really is back',
     (await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: later })).body.verified, true);
+}
+
+section('a lookup in flight cannot prove a domain that arrived after it');
+{
+  // Reported in review and reproduced: recheckDomains wrote on the slug alone,
+  // so claiming a different domain while a recheck was awaiting DNS marked the
+  // NEW one proved. An attacker running the nameserver holds the answer open
+  // for exactly as long as they need.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+  const mine = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'ripple', domain: 'mine.com' }, token });
+  chain.dns = () => [mine.body.record.value];
+  await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  advance(8 * 24 * HOUR);
+  const later = signIn(env, CREATOR);
+
+  // The nameserver answers for mine.com only after the claim has moved on.
+  let swapped = false;
+  chain.dns = (name) => {
+    if (!swapped && name === '_solquicks.mine.com') {
+      swapped = true;
+      env._db.prepare(
+        'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL WHERE slug = ?'
+      ).run('victim.com', 'attacker-chosen-token', 'ripple');
+    }
+    return [mine.body.record.value];
+  };
+  await runScheduled(env);
+
+  const row = env._db.prepare('SELECT domain, domain_verified_at FROM sites WHERE slug = ?').get('ripple');
+  ok('the swap really did happen mid-lookup', swapped, 'the test did not exercise the race');
+  eq('and the domain that arrived is not proved by it', row.domain_verified_at, null);
+  eq('so it serves nobody', (await call(env, 'GET', '/api/site?host=victim.com')).body.site, null);
+
+  // The same race through the check route.
+  chain.dns = (name) => {
+    if (name === '_solquicks.victim.com') {
+      env._db.prepare('UPDATE sites SET domain = ?, domain_proof = ? WHERE slug = ?')
+        .run('other.com', 'another-token', 'ripple');
+    }
+    return ['solquicks-site-verification=attacker-chosen-token'];
+  };
+  const raced = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: later });
+  eq('the check route will not write about a domain that moved', raced.body.verified, false);
+  eq('and says so plainly', raced.body.status, 'changed');
+  eq('nothing was proved', env._db.prepare('SELECT domain_verified_at FROM sites WHERE slug = ?').get('ripple').domain_verified_at, null);
+}
+
+section('domains that never answer cannot block the queue');
+{
+  // Also from review: ordering by when a proof was last CONFIRMED means a
+  // failed lookup leaves the row where it was, so five unanswerable domains
+  // are picked every run for ever and a sixth is never reached.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const sites = ['aa', 'bb', 'cc', 'dd', 'ee', 'ff'];
+  const now = Date.now();
+  sites.forEach((slug, i) => {
+    env._db.prepare(
+      "INSERT INTO sites (slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, " +
+      "domain, domain_proof, domain_verified_at, invite_code, status, usdc_pct, token_pct, platform_pct, created_at) " +
+      "VALUES (?, ?, ?, '@x', 't', '', '[]', '[]', '[]', ?, ?, ?, ?, 'live', 100, 0, 1, ?)"
+    ).run(slug, wallet(i + 20), slug, slug + '.com', 'tok-' + slug, now - 30 * 24 * HOUR, 'INV-' + slug, now);
+  });
+  // The five dead ones never answer; ff's record is simply gone.
+  chain.dns = (name) => (name === '_solquicks.ff.com' ? [] : null);
+  for (let i = 0; i < 4; i += 1) { await runScheduled(env); advance(8 * 24 * HOUR); }
+  ok('the one with a real answer did get looked at',
+    chain.dnsCalls.filter((n) => n === '_solquicks.ff.com').length > 0,
+    'ff was never asked in ' + chain.dnsCalls.length + ' lookups');
+  eq('and it stopped serving once it had missed twice',
+    env._db.prepare('SELECT domain_verified_at FROM sites WHERE slug = ?').get('ff').domain_verified_at, null);
+  eq('while the silent ones are left alone',
+    env._db.prepare('SELECT COUNT(*) c FROM sites WHERE domain_verified_at IS NOT NULL').get().c, 5);
+}
+
+section('one missing answer is not enough to take a domain down');
+{
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+  const claim = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'ripple', domain: 'theirs.com' }, token });
+  chain.dns = () => [claim.body.record.value];
+  await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+
+  advance(8 * 24 * HOUR);
+  chain.dns = () => [];
+  await runScheduled(env);
+  const after1 = (await call(env, 'GET', '/api/site?host=theirs.com')).body.site;
+  eq('one miss leaves it serving', after1 && after1.slug, 'ripple');
+
+  advance(8 * 24 * HOUR);
+  await runScheduled(env);
+  eq('two in a row takes it down', (await call(env, 'GET', '/api/site?host=theirs.com')).body.site, null);
+
+  // And a record that comes back resets the count rather than leaving it
+  // one miss away from being dropped for ever.
+  const back = signIn(env, CREATOR);
+  chain.dns = () => [claim.body.record.value];
+  await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: back });
+  eq('the miss count is cleared when it proves again',
+    env._db.prepare('SELECT domain_misses FROM sites WHERE slug = ?').get('ripple').domain_misses, 0);
+}
+
+section('a domain named at setup can actually be proved');
+{
+  // Reported in review: create stored the domain with no token, so the check
+  // route told the creator to publish "solquicks-site-verification=null",
+  // which domainProved then refused. A domain typed at setup could never be
+  // proved at all.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: 'theirs.com' });
+  const proof = env._db.prepare('SELECT domain_proof FROM sites WHERE slug = ?').get('ripple').domain_proof;
+  ok('setup issues a real token', /^[0-9a-f]{32}$/.test(proof || ''), String(proof));
+
+  chain.dns = () => [];
+  const asked = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  ok('and the record it asks for has that token in it',
+    asked.body.record.value === 'solquicks-site-verification=' + proof, asked.body.record.value);
+  chain.dns = () => ['solquicks-site-verification=' + proof];
+  eq('which proves it', (await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token })).body.verified, true);
+
+  // Setup takes the hosts the connect route takes, and refuses ours.
+  const env2 = freshEnv();
+  eq('a co.uk is a domain at setup too', (await create(env2, { slug: 'teaco', domain: 'yourname.co.uk' })).status, 200);
+  const env3 = freshEnv();
+  eq('and so is a subdomain', (await create(env3, { slug: 'shoply', domain: 'shop.example.com' })).status, 200);
+  const env4 = freshEnv();
+  eq('but ours is not theirs to take at setup',
+    (await create(env4, { slug: 'cheeky', domain: 'shop.solquicks.com' })).status, 400);
+}
+
+section('an unproved domain is not shown as the site address');
+{
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: 'theirs.com' });
+  eq('a claim nobody has proved is not handed out as the address',
+    (await call(env, 'GET', '/api/site?slug=ripple')).body.site.domain, null);
+  env._db.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?').run(Date.now(), 'ripple');
+  eq('once proved, it is', (await call(env, 'GET', '/api/site?slug=ripple')).body.site.domain, 'theirs.com');
 }
 
 finish();

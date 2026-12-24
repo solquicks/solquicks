@@ -1525,7 +1525,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'your-own-domain-can-point-here-2026-12-24';
+const BUILD = 'a-proof-that-cannot-be-raced-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3173,10 +3173,13 @@ const SITE_HOST_RE = /^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,24}$/;
 /// One spelling of a host, so a claim and a lookup can never disagree about
 /// what the same name is. A trailing dot is the root-anchored form of the very
 /// same host, and a port is not part of one at all.
+///
+/// It deliberately does NOT strip a scheme or a path. Quietly turning
+/// "https://evil.com/x" into "evil.com" would undo the check that stops a site
+/// carrying a "domain" that is really a URL (M4), and somebody who pastes a
+/// link is better told than silently corrected.
 function siteHost(raw) {
   return String(raw || '').trim().toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
     .replace(/:\d+$/, '')
     .replace(/\.$/, '')
     .replace(/^www\./, '');
@@ -3568,37 +3571,92 @@ async function domainTxt(name) {
 /// hands, or whose record is taken out, would otherwise keep serving the old
 /// creator's site for good: proved once would mean proved for ever.
 const DOMAIN_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+/// Two looks in a row with no record before a live domain is taken down. One
+/// is not enough: a single bad answer should never cost somebody their address.
+const DOMAIN_MISSES_ALLOWED = 2;
+/// How long a domain may go on being unanswerable before we stop serving it.
+/// Dead nameservers answer "could not tell" for ever, so without a limit such a
+/// domain is proved for good by never replying. Warned about well before.
+const DOMAIN_UNKNOWN_WARN_MS = 14 * 24 * 60 * 60 * 1000;
+const DOMAIN_UNKNOWN_MAX_MS = 30 * 24 * 60 * 60 * 1000;
 
-/// Looks again at the proofs that have gone longest unchecked, a few each run.
+/// Looks again at the proofs that have gone longest unlooked-at, a few a run.
 ///
-/// Only a record that is definitely gone un-proves a domain. A lookup that
-/// failed leaves it exactly as it was, because a resolver having a bad minute
-/// must never take a creator's domain down; the next run tries again.
+/// Every write here is bound to the slug AND the domain AND the proof it was
+/// checking, because the lookup is awaited and a creator can claim a different
+/// domain while it is in flight. Binding the slug alone marks whatever is in
+/// the row by then as proved -- which is somebody else's domain if they timed
+/// it, and timing it is easy when the attacker runs the nameserver that is
+/// holding our lookup open.
+///
+/// Ordered by when each was last LOOKED AT, not when it was last confirmed. A
+/// failed lookup leaves the confirmation alone, so ordering by that picks the
+/// same unanswerable rows every run and never reaches the rest.
 async function recheckDomains(env) {
-  const due = Date.now() - DOMAIN_RECHECK_MS;
+  const now = Date.now();
   const rows = await env.DB.prepare(
-    'SELECT slug, domain, domain_proof, domain_verified_at FROM sites ' +
-    'WHERE domain IS NOT NULL AND domain_verified_at IS NOT NULL AND domain_verified_at < ? ' +
-    'ORDER BY domain_verified_at ASC LIMIT 5'
-  ).bind(due).all();
+    'SELECT slug, domain, domain_proof, domain_misses, domain_unknown_since FROM sites ' +
+    'WHERE domain IS NOT NULL AND domain_verified_at IS NOT NULL ' +
+    'AND COALESCE(domain_checked_at, domain_verified_at) < ? ' +
+    'ORDER BY COALESCE(domain_checked_at, domain_verified_at) ASC LIMIT 5'
+  ).bind(now - DOMAIN_RECHECK_MS).all();
+
   let dropped = 0;
   for (const row of (rows.results || [])) {
     const proved = await domainProved(row.domain, row.domain_proof);
-    if (proved === null) continue;             // could not tell: leave it alone
-    if (proved) {
-      await env.DB.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?')
-        .bind(Date.now(), row.slug).run();
+    // The attempt is recorded whatever came back, so this row goes to the back
+    // of the queue even when nothing could be learned from it.
+    const touch = async (sets, args) => {
+      const r = await env.DB.prepare(
+        'UPDATE sites SET domain_checked_at = ?' + sets +
+        ' WHERE slug = ? AND domain = ? AND domain_proof IS ?'
+      ).bind(now, ...args, row.slug, row.domain, row.domain_proof).run();
+      // Zero rows means the claim moved while we were waiting on DNS. That is
+      // not an error; it means this answer is about a domain the site no
+      // longer claims, so it must not be written anywhere.
+      return (r.meta && r.meta.changes) === 1;
+    };
+
+    if (proved === null) {
+      const since = row.domain_unknown_since || now;
+      const forHowLong = now - since;
+      if (forHowLong >= DOMAIN_UNKNOWN_MAX_MS) {
+        if (await touch(', domain_verified_at = NULL, domain_unknown_since = NULL', [])) {
+          dropped += 1;
+          await alert(env, '🔌 ' + row.domain + ' has not answered a lookup in ' +
+            Math.round(forHowLong / 86400000) + ' days, so it has stopped serving ' + row.slug +
+            '. Its nameservers look dead. Tell the creator before they notice themselves.');
+        }
+        continue;
+      }
+      await touch(', domain_unknown_since = ?', [since]);
+      if (row.domain_unknown_since && forHowLong >= DOMAIN_UNKNOWN_WARN_MS) {
+        await alertOnce(env, 'domain-quiet-' + row.slug + '-' + row.domain,
+          '🤔 ' + row.domain + ' has not answered a lookup in ' +
+          Math.round(forHowLong / 86400000) + ' days, and serves ' + row.slug +
+          '. It still works, but it stops in ' +
+          Math.round((DOMAIN_UNKNOWN_MAX_MS - forHowLong) / 86400000) + ' days if nothing changes.');
+      }
       continue;
     }
-    await env.DB.prepare(
-      'UPDATE sites SET domain_verified_at = NULL WHERE slug = ? AND domain = ?'
-    ).bind(row.slug, row.domain).run();
-    dropped += 1;
-    // The creator needs to hear this: their site has stopped answering on
-    // their own address, and the fix is one DNS record.
-    await alert(env, '🔌 A domain stopped proving itself — ' + row.domain +
-      ' no longer carries the record for ' + row.slug + ', so it has stopped serving that site. ' +
-      'The record can be added again from their dashboard.');
+
+    if (proved) {
+      await touch(', domain_verified_at = ?, domain_misses = 0, domain_unknown_since = NULL', [now]);
+      continue;
+    }
+
+    // Found nothing. One missing answer is not enough to take a domain down.
+    const misses = (row.domain_misses || 0) + 1;
+    if (misses < DOMAIN_MISSES_ALLOWED) {
+      await touch(', domain_misses = ?, domain_unknown_since = NULL', [misses]);
+      continue;
+    }
+    if (await touch(', domain_verified_at = NULL, domain_misses = ?, domain_unknown_since = NULL', [misses])) {
+      dropped += 1;
+      await alert(env, '🔌 A domain stopped proving itself — ' + row.domain +
+        ' no longer carries the record for ' + row.slug + ', on two looks in a row, so it has ' +
+        'stopped serving that site. Tell the creator: the record can be added again and re-checked.');
+    }
   }
   return dropped;
 }
@@ -10076,12 +10134,22 @@ export default {
           brand = cleanBrand(body.brand);
         }
 
-        const domain = body.domain ? String(body.domain).trim().toLowerCase() : null;
-        // Same shape /api/launch/domain checks against the registry, so a site
-        // cannot carry a "domain" that is markup or a URL (M4).
-        if (domain !== null && !LAUNCH_DOMAIN_RE.test(domain)) {
+        const domain = body.domain ? siteHost(body.domain) : null;
+        // The same shape the connect route takes, not the apex-only one the
+        // registry is asked about: yourname.co.uk and shop.example.com are
+        // real things to bring, and this used to call them "not a domain name"
+        // while /api/site/domain accepted them happily.
+        if (domain !== null && !SITE_HOST_RE.test(domain)) {
           return json(request, env, { error: 'that is not a domain name' }, 400);
         }
+        if (domain !== null && ourOwnHost(domain)) {
+          return json(request, env, { error: 'that is one of ours — your solquicks.com address is already yours' }, 400);
+        }
+        // A domain named at setup needs its proof token here. Without one the
+        // check route had nothing to compare against and told the creator to
+        // publish the word "null", so a domain typed at setup could never be
+        // proved at all.
+        const domainProof = domain ? newDomainProof() : null;
 
         // The invite is spent in the same statement that checks it, so two
         // people holding the same code cannot both get through.
@@ -10092,8 +10160,8 @@ export default {
 
         const made = await env.DB.prepare(
           'INSERT INTO sites (slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, ' +
-          'brand, invite_code, usdc_pct, token_pct, platform_pct, created_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
+          'domain_proof, brand, invite_code, usdc_pct, token_pct, platform_pct, created_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING'
         ).bind(
           slug, wallet, name,
           String(body.handle || '').trim().slice(0, 40) || null,
@@ -10102,7 +10170,7 @@ export default {
           String(body.tagline || '').trim().slice(0, 300) || null,
           avatar || null,
           JSON.stringify(top), JSON.stringify(more), JSON.stringify(socials), domain,
-          brand ? JSON.stringify(brand) : null, code,
+          domainProof, brand ? JSON.stringify(brand) : null, code,
           usdc, token, LAUNCH_PLATFORM_PCT, Date.now()
         ).run();
         if (made.meta.changes !== 1) {
@@ -10135,18 +10203,22 @@ export default {
         if (!slug && ourOwnHost(host)) return json(request, env, { site: null });
         const row = slug
           ? await env.DB.prepare(
-              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
+              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, domain_verified_at, brand FROM sites " +
               "WHERE slug = ? AND status = 'live'"
             ).bind(slug).first()
           : await env.DB.prepare(
-              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
+              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, domain_verified_at, brand FROM sites " +
               "WHERE domain = ? AND domain_verified_at IS NOT NULL AND status = 'live'"
             ).bind(host).first();
         if (!row) return json(request, env, { site: null });
         return json(request, env, {
           site: {
             slug: row.slug, name: row.name, handle: row.handle, tagline: row.tagline,
-            avatar: row.avatar, domain: row.domain,
+            avatar: row.avatar,
+            // Only a proved domain is this site's address. An unproved claim is
+            // a name somebody typed: it serves nothing, and showing it as the
+            // address tells the creator to hand out a link that does not work.
+            domain: row.domain_verified_at ? row.domain : null,
             // Where this site's money goes. Public because it is the address
             // customers are about to be asked to pay.
             treasury: row.wallet,
@@ -10403,7 +10475,8 @@ export default {
         // must not be stuck pointing at it.
         if (!name) {
           await env.DB.prepare(
-            'UPDATE sites SET domain = NULL, domain_proof = NULL, domain_verified_at = NULL WHERE slug = ?'
+            'UPDATE sites SET domain = NULL, domain_proof = NULL, domain_verified_at = NULL, ' +
+            'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
           ).bind(site).run();
           return json(request, env, { ok: true, domain: null });
         }
@@ -10420,7 +10493,8 @@ export default {
         // from a previous owner of the name cannot prove it for the new one.
         const proof = newDomainProof();
         await env.DB.prepare(
-          'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL WHERE slug = ?'
+          'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL, ' +
+          'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
         ).bind(name, proof, site).run();
         return json(request, env, {
           ok: true, domain: name, verified: false,
@@ -10463,9 +10537,26 @@ export default {
           'SELECT slug FROM sites WHERE domain = ? AND domain_verified_at IS NOT NULL AND slug != ?'
         ).bind(row.domain, site).first();
         if (taken) return json(request, env, { error: 'another site here has already proved that domain' }, 409);
-        await env.DB.prepare(
-          'UPDATE sites SET domain_verified_at = ? WHERE slug = ? AND domain = ?'
-        ).bind(Date.now(), site, row.domain).run();
+        // Bound to the domain AND the proof this answer is about. The lookup
+        // above was awaited, and in that time the creator may have claimed a
+        // different domain or re-claimed this one for a fresh token; writing on
+        // the slug alone would mark whatever is in the row by then as proved.
+        let wrote;
+        try {
+          wrote = await env.DB.prepare(
+            'UPDATE sites SET domain_verified_at = ?, domain_checked_at = ?, domain_misses = 0, ' +
+            'domain_unknown_since = NULL WHERE slug = ? AND domain = ? AND domain_proof IS ?'
+          ).bind(Date.now(), Date.now(), site, row.domain, row.domain_proof).run();
+        } catch (e) {
+          // The partial unique index is the last word on who holds a name, and
+          // two sites finishing together land here. It means the same thing as
+          // the check above, so it gets the same answer rather than a bare 500.
+          return json(request, env, { error: 'another site here has already proved that domain' }, 409);
+        }
+        if ((wrote.meta && wrote.meta.changes) !== 1) {
+          return json(request, env, { ok: false, verified: false, status: 'changed',
+            reason: 'that domain changed while we were checking it — try again' });
+        }
         return json(request, env, { ok: true, domain: row.domain, verified: true });
       }
 

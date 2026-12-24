@@ -629,7 +629,8 @@
       <div class="card" id="s-domain" hidden>
         <div class="step-head"><span class="step-no">4</span><span class="step-title">Your address</span></div>
         <p class="step-sub">Every site gets a solquicks.com address, free, and it works the moment
-           you launch. If you already own a domain you can point it here as well.</p>
+           you launch. Using a domain of your own is coming next — we would rather say that than
+           take your domain now and leave it pointing at nothing.</p>
         <label class="fld">
           <span>Site address</span>
           <div class="row">
@@ -641,8 +642,15 @@
         <div class="step-title" style="font-size:1rem;margin-top:18px">Your own domain</div>
         <div class="looks">
           <button type="button" class="go ghost" id="dom-none" data-click="domainMode('none')">Just the solquicks.com address</button>
-          <button type="button" class="go ghost" id="dom-own" data-click="domainMode('own')">I already own one</button>
-          <button type="button" class="go ghost" id="dom-buy" disabled title="Not yet — we need a registrar account first">Buy one through us · soon</button>
+          <!-- Both off until a domain can actually carry traffic. Proving one
+               is built and tested; pointing it here is not. A domain needs an
+               A or CNAME record and has to be added to the hosting project
+               before anything is served on it, and neither exists yet, so
+               offering this would promise an address that answers nothing. -->
+          <button type="button" class="go ghost" id="dom-own" disabled
+            title="Nearly — we can prove a domain is yours, but not serve your site on it yet">I already own one · soon</button>
+          <button type="button" class="go ghost" id="dom-buy" disabled
+            title="Not yet — we need a registrar account first">Buy one through us · soon</button>
         </div>
         <div id="dom-own-box" hidden>
           <label class="fld" style="margin-top:12px">
@@ -667,15 +675,17 @@
         <div class="step-head"><span class="step-no">5</span><span class="step-title">Launch</span></div>
         <p class="step-sub">This makes your site and it is live the moment you press it.
            Your wallet asks you to sign one sign-in message, to prove the money goes to you —
-           no transaction is sent and nothing is spent. The domain you gave is noted with your
-           site. It is not bought or connected yet.</p>
+           no transaction is sent and nothing is spent.</p>
         <div id="review"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('domain')">Back</button>
           <!-- Not "Launch on Solana". Nothing touches Solana when this is
-               pressed: the site is made and the domain is only noted. A button that promises
-               a signature and gives none is the one thing on this site that
-               would claim something it does not do. -->
+               pressed: the site is made, and that is all. A button that
+               promises a signature and gives none is the one thing on this
+               site that would claim something it does not do. The same goes
+               for the words around it: this step used to say the domain was
+               "reserved to you now and tokenized on Solana with D3 after
+               that", and none of that happened. -->
           <button class="go" id="launch-go" data-click="launchSite()">Launch my site</button>
         </div>
         <div class="msg" id="launch-msg"></div>

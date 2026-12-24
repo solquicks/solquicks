@@ -261,6 +261,11 @@ CREATE TABLE IF NOT EXISTS sites (
   -- unverified claim routes nothing and reserves nothing: see migration 027.
   domain_proof TEXT,
   domain_verified_at INTEGER,
+  -- When it was last looked at, which is not when it was last confirmed: see
+  -- migration 027. Without it the recheck queue starves on unanswerable names.
+  domain_checked_at INTEGER,
+  domain_misses INTEGER NOT NULL DEFAULT 0,
+  domain_unknown_since INTEGER,
   -- Their own opening hours. Null hours_tz means not set up, and a service
   -- that needs a time then offers none rather than offering mine.
   -- hours_days is a JSON array of weekday numbers, Sunday 0 to Saturday 6.

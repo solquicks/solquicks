@@ -1322,10 +1322,10 @@
     const url = 'https://' + r.body.host;
     $('done-url').textContent = r.body.host;
     $('done-url').href = url;
-    $('done-note').textContent = draft.domain
-      ? 'Bookings and your advertising slot are live now and pay straight to your wallet. ' +
-        draft.domain + ' is noted with your site. It is not bought or connected yet.'
-      : 'Bookings and your advertising slot are live now and pay straight to your wallet.';
+    // No branch on draft.domain any more: both ways of giving one are switched
+    // off at the address step, so there is never a domain here to mention.
+    $('done-note').textContent =
+      'Bookings and your advertising slot are live now and pay straight to your wallet.';
     toStep('done');
   }
 
