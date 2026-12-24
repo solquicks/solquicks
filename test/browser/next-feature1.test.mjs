@@ -96,11 +96,13 @@ try {
     ok('Back turns it back', !(await back()));
 
     eq('the sections in the agreed order', await page.$$eval('.hm-page section h2', (h) => h.map((x) => x.textContent).join(' | ')),
-      'Launch your own website | Book the Fox | Earn on your USDC | Swap any token on Solana | Take the fox home | Clean up your wallet | Stake a Moon Ranger');
+      'Launch your own website | Book the Fox | Earn on your USDC | Swap any token on Solana | Take the fox home | Clean up your wallet | Stake a Moon Ranger | Community wishlist | Referrals | Games');
     eq('Launch goes to the launch page', await page.getAttribute('.hm-launch a', 'href'), '/launch');
-    ok('a price that did not load still shows', /\$150/.test(await page.textContent('.hm-book')));
-    for (const [sel, panel] of [['.hm-book .hm-act', 'book'], ['.hm-save button', 'defi'], ['.hm-swap button', 'swap'], ['.hm-merch button', 'store'],
-      ['.hm-wallet button', 'cleanup'], ['.hm-moon button', 'moon'], ['.hm-more button:nth-child(1)', 'wishlist'], ['.hm-more button:nth-child(2)', 'games'], ['.hm-more button:nth-child(3)', 'referrals']]) {
+    ok('services are listed without prices', /Hosted X Space/.test(await page.textContent('.hm-book')) && !/\$/.test(await page.textContent('.hm-book')));
+    eq('each with an arrow', await page.locator('.hm-row .hm-arrow').count(), 6);
+    eq('both games side by side', await page.$$eval('.hm-play a', (els) => els.map((e) => e.getAttribute('href')).join() + ' ' + (els[0].offsetTop === els[1].offsetTop)), '/games/moon-rangers/,/games/going-postal/ true');
+    for (const [sel, panel] of [['.hm-book .hm-act', 'book'], ['.hm-row', 'book'], ['.hm-save button', 'defi'], ['.hm-swap button', 'swap'], ['.hm-merch button', 'store'],
+      ['.hm-wallet button', 'cleanup'], ['.hm-moon button', 'moon'], ['.hm-wish button', 'wishlist'], ['.hm-refer button', 'referrals'], ['.hm-games button', 'games']]) {
       await page.click(sel);
       const opened = await page.waitForSelector(`#panel-${panel}.active`, { timeout: 3000 }).then(() => true, () => false);
       ok(sel + ' opens ' + panel, opened && (await page.evaluate(() => scrollY)) === 0);
