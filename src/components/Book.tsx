@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import BuyWithCard from '@/components/BuyWithCard';
 import { clearSession, refreshPlayer } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
-import { errorText, sendUsdc, USDC_MINT } from '@/lib/send';
+import { errorText, payOrder, USDC_MINT } from '@/lib/send';
 import { siteKnown, siteParam, withSite } from '@/lib/site';
 import { rpc, signatureOutcome } from '@/lib/solana';
 import { getState, useSiteState } from '@/lib/store';
@@ -289,7 +289,34 @@ function loadQrLib(): Promise<void> {
   return qrLoading;
 }
 
-export function solanaPayUrl(d: Any, label: string, message: string): string {
+// Which stored order a QR is for. Points top-ups are deliberately absent:
+// they always pay our own treasury, so there is never a share to split out
+// and the plain link does the job.
+const PAY_KIND: Record<string, string> = {
+  booking: 'booking', ad: 'banner', cart: 'cart', bundle: 'bundle',
+};
+
+/**
+ * The address a phone is pointed at.
+ *
+ * A plain `solana:<address>?amount=` link can only ever pay ONE address, so
+ * an order whose price is split with us points at the worker instead and the
+ * worker builds the transaction — one scan, one approval, both sides paid.
+ *
+ * An order with no split keeps the plain link. It is understood by every
+ * wallet, needs nothing of ours to be reachable at the moment somebody
+ * scans it, and an order quoted before any of this existed has to keep
+ * working exactly as it did.
+ */
+export function solanaPayUrl(d: Any, label: string, message: string, kind?: string): string {
+  const split = d.feeTo && d.feeUsdc > 0;
+  const route = kind && PAY_KIND[kind];
+  if (split && route && d.ref) {
+    // Not percent-encoded: the Solana Pay spec says to encode the link only
+    // when it carries a query string, and ours is a plain path. Encoding it
+    // anyway gave wallets that read the spec strictly a different address.
+    return 'solana:' + POINTS_API + '/api/pay/' + route + '/' + d.ref;
+  }
   return (
     'solana:' +
     d.payTo +
@@ -321,7 +348,7 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
 
   const usd = Number(d.totalUsd !== undefined ? d.totalUsd : d.quote && d.quote.total);
   const amount = (d.usdc / Math.pow(10, 6)).toFixed(2) + ' USDC';
-  const url = solanaPayUrl(d, 'solquicks', title);
+  const url = solanaPayUrl(d, 'solquicks', title, kind);
 
   const stop = useCallback(() => {
     stopped.current = true;
@@ -455,7 +482,10 @@ function Payment({ ctx, onBack, onConnect }: { ctx: PayCtx; onBack: () => void; 
       // somebody twice, or strands them unable to pay at all.
       const send = async (): Promise<string> => {
         try {
-          const fresh = await sendUsdc(d.payTo, d.usdc, d.reference);
+          // One signature either way: payOrder splits the quoted total when
+          // the worker gave terms for it, and pays the whole thing to payTo
+          // when it did not. The customer is charged the same price.
+          const fresh = await payOrder(d);
           rememberSent(d.ref, fresh);
           setBtn({ text: 'Confirming…', disabled: true });
           return fresh;

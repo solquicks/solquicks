@@ -118,12 +118,23 @@ export default function DashboardEarnings({ token, site }: { token: string; site
         ))}
       </div>
 
-      {/* Stated even though it is nothing, because a creator who agreed to
+      {/* Stated even when it is nothing, because a creator who agreed to
           give up 1% should be able to see what it came to rather than take
-          our word for it — and today the honest figure is none. */}
+          our word for it. Zero on a month with sales is the truth too: an
+          order the creator was paid in full records nothing taken. */}
       <div className="cd-cut">
-        <span>Our 1%, taken from everything except swaps</span>
-        <b>{data.ourCut > 0 ? '−' + money(data.ourCut) : 'None taken yet'}</b>
+        <span>
+          Our {data.ourCutPct ?? 1}% of bookings, ads, baskets and bundles
+          {/* Wishlist gifts and wallet cleanups are charged the same 1%, but
+              their fees are not paid through your till, so they are not in
+              this figure. Saying "everything except swaps" implied a total
+              this number does not actually add up to. */}
+          <i> — wishlist and wallet cleanup fees are not counted here</i>
+        </span>
+        <b>
+          {data.ourCut > 0 ? '−' + money(data.ourCut)
+            : data.payments > 0 ? 'None this month' : 'Nothing yet'}
+        </b>
       </div>
 
       {/* Grouped by why, not strung together: merch is money paid somewhere

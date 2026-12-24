@@ -75,6 +75,8 @@ interface Owed {
   total: string;
   memo: string | null;
   fee: { to: string; amount: string; shown: string } | null;
+  /** Our slice of the storefront's fee. Absent from an older worker. */
+  ourFee?: { to: string; amount: number } | null;
 }
 
 // SP3ND ties a payment to its order with a memo, so the memo has to ride in
@@ -268,7 +270,13 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
       if (!owed || !owed.payTo) throw new Error((owed && owed.error) || 'Could not work out what to pay.');
       const ix = [await usdcTransferIx(owed.payTo, BigInt(owed.amount))];
       if (owed.memo) ix.push(memoIx(owed.memo));
+      // The storefront's fee, then ours out of it. `fee.amount` already has
+      // our slice taken off, so the buyer is charged the same total either
+      // way -- an older worker sends no ourFee and the whole fee is theirs.
       if (owed.fee) ix.push(await usdcTransferIx(owed.fee.to, BigInt(owed.fee.amount)));
+      if (owed.ourFee && owed.ourFee.amount > 0) {
+        ix.push(await usdcTransferIx(owed.ourFee.to, BigInt(owed.ourFee.amount)));
+      }
       const signature = await sendInstructions(ix);
       const done = await profileApi<{ status?: string; error?: string }>('/api/wishlist/paid', {
         method: 'POST',

@@ -189,6 +189,13 @@ jobs:
         with:
           node-version: 24
 
+      # pay-request decodes the transaction this worker hands a phone with the
+      # same library a wallet uses, so that one test needs the dependencies.
+      # Without this it failed in CI while passing locally, where node_modules
+      # happened to be there already.
+      - name: Dependencies
+        run: npm ci
+
       - name: Worker parses
         run: node --check worker/src/index.js
 
@@ -265,6 +272,21 @@ jobs:
       - name: Half-finished settlements
         working-directory: worker
         run: node test/stuck-settlement.test.mjs
+
+      # Our one per cent of a creator's sale: the rule, the payment gate, the
+      # transaction a scanned QR hands back, and settlement end to end.
+      - name: The creator split
+        working-directory: worker
+        run: |
+          for suite in platform-cut platform-cut-settle pay-request; do
+            node "test/$suite.test.mjs"
+          done
+
+      # Every suite in worker/test must be named in this file. The list above
+      # is kept by hand, and three suites sat unrun for a day because adding a
+      # file does not add it here.
+      - name: No suite is left unrun
+        run: node worker/test/suites-in-ci.mjs
 
       # These suites existed but were never run here.
       - name: Wishlist, profiles, sessions, staking and hardening

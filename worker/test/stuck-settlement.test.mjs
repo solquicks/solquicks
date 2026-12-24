@@ -16,7 +16,33 @@ import {
 } from './harness.mjs';
 
 const BUYER = wallet(31);
+const CREATOR = wallet(57);
 const who = { name: 'Test Guest', contact: '@guest' };
+
+/// A storefront whose sales are split with us, and one held booking on it.
+/// Only needed by the split sections at the end: everything above is this
+/// site's own booking, where there is no second transfer to lose.
+async function splitShop(slug = 'nova') {
+  const env = freshEnv({ PLATFORM_CUT_SITES: slug });
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
+    'usdc_pct, token_pct, platform_pct, status, created_at) ' +
+    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, 'live', ?)"
+  ).run(slug, CREATOR, slug, 'inv-' + slug, Date.now());
+  const token = signIn(env, CREATOR);
+  await call(env, 'POST', '/api/site/hours', { token, body: {
+    site: slug, open: 7, close: 23, tz: 'America/New_York', days: [0, 1, 2, 3, 4, 5, 6] } });
+  await call(env, 'POST', '/api/site/services', { token, body: {
+    site: slug, ref: 'coaching', name: 'Coaching', mode: 'slot', minutes: 60, price: 200 } });
+  return env;
+}
+
+async function heldSplit(env, slug = 'nova') {
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=' + slug)).body.slots;
+  const at = slots.filter((s) => !s.rush)[0].starts;
+  return (await call(env, 'POST', '/api/booking/hold',
+    { token: signIn(env, BUYER), body: { type: 'coaching', startsAt: at, site: slug, ...who } })).body;
+}
 const row = (env, table, ref) =>
   env._db.prepare('SELECT * FROM ' + table + ' WHERE ref = ?').get(ref);
 const paidRows = (env) => env._db.prepare('SELECT * FROM payments').all();
@@ -483,6 +509,66 @@ section('a different payment landing mid-settlement still asks for a refund');
     chain.alerts.filter((a) => /check whether a refund is owed/.test(a)).length, 1);
   eq('and the order still carries the payment that settled it',
     row(env, 'bookings', d.ref).signature, theirs);
+}
+
+section('a split order stuck after the money moved is finished on the terms it was quoted');
+{
+  // Where the two changes meet. The buyer paid the creator AND our share in
+  // one signature; the write that marks the order paid then failed. The resume
+  // has to check it against the SAME split -- an order re-checked as though it
+  // had no split would read the creator's transfer as the whole price and
+  // settle an order the buyer underpaid, or refuse one they paid in full.
+  const env = await splitShop();
+  const d = await heldSplit(env);
+  eq('our share is quoted', d.feeUsdc, 2_000_000);
+
+  const sig = pay({ from: BUYER, usdc: d.payeeUsdc, to: CREATOR, reference: d.reference,
+    also: { to: TREASURY, usdc: d.feeUsdc } });
+  env.DB.failBefore(/^UPDATE bookings SET status = 'paid'/);
+  await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+  eq('the money is recorded', paidRows(env).length, 1);
+  eq('and the order has not moved', row(env, 'bookings', d.ref).status, 'held');
+
+  // Inside the minute nothing is raced. The poll says 'waiting', not
+  // 'settling': watchPayment maps a settlement in flight onto the unpaid
+  // status deliberately, so the page keeps saying the one thing the customer
+  // can act on. What matters is that it is not called paid yet.
+  const early = await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+  ok('a retry straight away does not call it paid', early.body.status !== 'paid', early.body.status);
+  ok('and our share is still not recorded as taken',
+    (row(env, 'bookings', d.ref).fee_taken || 0) === 0);
+
+  advance(2 * MIN);
+  const done = await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+  eq('then it is finished', done.body.status, 'paid');
+  const stored = row(env, 'bookings', d.ref);
+  eq('and our share is recorded as taken, not lost', stored.fee_taken, 2_000_000);
+  eq('on the payment that paid it', stored.signature, sig);
+  eq('still one payment', paidRows(env).length, 1);
+  eq('and nothing called it stuck', chain.alerts.filter((a) => /Stuck payment/.test(a)).length, 0);
+}
+
+section('a split order that paid only the creator is never resumed into settling');
+{
+  // The other half of the same check. If the resume dropped the split, a
+  // payment that skipped our share would look like full payment of the
+  // creator's side and settle. It must stay unpaid and be said once.
+  const env = await splitShop();
+  const d = await heldSplit(env);
+
+  // Only the creator's side, our share left out.
+  const sig = pay({ from: BUYER, usdc: d.payeeUsdc, to: CREATOR, reference: d.reference });
+  const first = await call(env, 'POST', '/api/booking/confirm',
+    { token: signIn(env, BUYER), body: { ref: d.ref, signature: sig } });
+  ok('it is refused at once', first.status === 402, String(first.status));
+  eq('and the order has not moved', row(env, 'bookings', d.ref).status, 'held');
+
+  advance(2 * MIN);
+  const again = await call(env, 'GET', '/api/booking/watch?ref=' + d.ref);
+  ok('and it is still not paid', again.body.status !== 'paid', String(again.body.status));
+  ok('with our share still not recorded as taken',
+    (row(env, 'bookings', d.ref).fee_taken || 0) === 0);
 }
 
 finish();

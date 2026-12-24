@@ -14,6 +14,8 @@ import { walletAccount } from './wallet/wallet';
 export const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const USDC_DECIMALS = 6;
 export const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const SYSTEM_PROGRAM = '11111111111111111111111111111111';
 export const SWAP_SIGN_TIMEOUT_MS = 45000;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -153,6 +155,83 @@ export async function usdcTransferIx(to: string, units: number | bigint, referen
 /** Sends USDC — bookings, ads, bundles and top-ups are paid in it. */
 export async function sendUsdc(to: string, units: number | bigint, reference?: string): Promise<string> {
   return sendInstructions([await usdcTransferIx(to, units, reference)]);
+}
+
+/** What the worker quotes for an order whose price is split with us. */
+export interface SplitQuote {
+  payTo: string;
+  usdc: number;
+  reference?: string;
+  feeTo?: string | null;
+  feeUsdc?: number;
+  payeeUsdc?: number;
+}
+
+/**
+ * An instruction that makes a USDC account for `to` if it has none, or null
+ * if it already has one.
+ *
+ * A TransferChecked to an address with no USDC account fails, and the whole
+ * transaction with it. The ATA program's idempotent create (instruction 1)
+ * costs the sender about 0.002 SOL of rent, so it is only ever added when the
+ * account is genuinely absent — for our own treasury it never is.
+ */
+async function ensureUsdcAccount(to: string): Promise<TransactionInstruction | null> {
+  const pubkey = getState().wallet.pubkey;
+  if (!pubkey) throw new Error('Connect a wallet first.');
+  const dest = ataFor(to, USDC_MINT);
+  if (await rpc().getAccountInfo(dest)) return null;
+  return new TransactionInstruction({
+    programId: new PublicKey(ATA_PROGRAM),
+    keys: [
+      { pubkey: new PublicKey(pubkey), isSigner: true, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(to), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(USDC_MINT), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(SYSTEM_PROGRAM), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(TOKEN_PROGRAM), isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([1]),
+  });
+}
+
+/**
+ * Pays an order in ONE transaction, split if the quote says so.
+ *
+ * One signature, both sides paid the moment it lands, and the customer pays
+ * exactly the price they were quoted either way — our share comes out of the
+ * creator's side, not on top. A quote with no split (an older worker, our own
+ * site, a total too small to take a hundredth of a cent from) pays the whole
+ * thing to one address, exactly as before.
+ *
+ * The reference key rides on the FIRST transfer only. It is there so the
+ * worker can find the transaction from the order; putting it on both would
+ * not help it find it twice.
+ */
+export async function payOrder(q: SplitQuote): Promise<string> {
+  const fee = q.feeTo && q.feeUsdc ? { to: q.feeTo, units: q.feeUsdc } : null;
+  if (!fee) return sendUsdc(q.payTo, q.usdc, q.reference);
+  const theirs = typeof q.payeeUsdc === 'number' ? q.payeeUsdc : q.usdc - fee.units;
+  // Refuse rather than send a wrong total: a split whose two parts do not add
+  // back to the quoted price is a bug, and the money would be gone.
+  if (theirs + fee.units !== q.usdc || theirs <= 0 || fee.units <= 0) {
+    throw new Error('That price does not add up — reload and try again.');
+  }
+  // Paying yourself never settles. A payment where the payer is also one of
+  // the people being paid cannot be told apart from money merely moving
+  // between your own accounts, so the money would go and the order would not.
+  const me = getState().wallet.pubkey;
+  if (me && (me === q.payTo || me === fee.to)) {
+    throw new Error('That wallet is one of the ones being paid — use another.');
+  }
+  const ixs: TransactionInstruction[] = [];
+  for (const to of [q.payTo, fee.to]) {
+    const make = await ensureUsdcAccount(to);
+    if (make) ixs.push(make);
+  }
+  ixs.push(await usdcTransferIx(q.payTo, theirs, q.reference));
+  ixs.push(await usdcTransferIx(fee.to, fee.units));
+  return sendInstructions(ixs);
 }
 
 /**

@@ -591,6 +591,36 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq('which stays unpaid', statusOf(next), 'quoted');
   }
 
+  section("a storefront's wishlist fee, and our one per cent of it");
+  {
+    const env = withSp3nd({ env: { PLATFORM_CUT_SITES: 'nova' } });
+    const CREATOR = wallet(64);
+    env._db.prepare(
+      'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
+      "usdc_pct, token_pct, platform_pct, status, created_at) " +
+      "VALUES ('nova', ?, 'Nova', '[]', '[]', 'inv-nova', 100, 0, 10, 'live', ?)"
+    ).run(CREATOR, Date.now());
+    const { buyerToken, item } = await listed(env, { site: 'nova' });
+    await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item, site: 'nova' } });
+    const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    await call(env, 'POST', '/api/wishlist/address', {
+      body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }
+    });
+    const owed = await call(env, 'POST', '/api/wishlist/pay',
+      { token: buyerToken, body: { claim: claimId, site: 'nova' } });
+
+    eq('the shop is still paid its own price in full', owed.body.amount, '42500000');
+    eq('the buyer is still charged the same fee', owed.body.fee.shown, '0.42');
+    eq('which goes to the storefront', owed.body.fee.to, CREATOR);
+    // Our share comes OUT of their 0.42, not on top of it: 420000 micro-USDC
+    // less our one per cent of it, 4200.
+    eq('less our one per cent of it', owed.body.fee.amount, '415800');
+    eq('which is ours', owed.body.ourFee.to, TREASURY);
+    eq('and is exactly that one per cent', owed.body.ourFee.amount, 4200);
+    eq('the two parts add back to the whole fee',
+      String(BigInt(owed.body.fee.amount) + BigInt(owed.body.ourFee.amount)), '420000');
+  }
+
   section('paying for it');
   {
     const env = withSp3nd();
@@ -611,6 +641,7 @@ section('mail goes out over an ordinary API, with no nameserver move');
     eq('this site takes one percent', owed.body.fee.shown, '0.42');
     eq('paid to the treasury', owed.body.fee.to, TREASURY);
     eq('in USDC base units', owed.body.fee.amount, '420000');
+    eq('and on our own site there is no second share to take', owed.body.ourFee, null);
 
     const short = pay({ from: buyerWallet, usdc: 1000000, to: SP3ND_WALLET, memo: 'sp3nd:ord_1' });
     const tooLittle = await call(env, 'POST', '/api/wishlist/paid', { token: buyerToken, body: { claim: claimId, signature: short } });

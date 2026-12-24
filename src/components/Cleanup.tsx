@@ -52,6 +52,8 @@ interface Scan {
   emptyRentLamports: number;
   feePct: number;
   treasury?: string;
+  /** Our share of the storefront's fee. Absent from an older worker. */
+  ourFee?: { to: string; pct: number } | null;
   solUsd?: number;
   pointsPerBurn?: number;
 }
@@ -120,11 +122,25 @@ function systemTransferIx(from: string, to: string, lamports: number) {
   });
 }
 
-/** The fee rides in the same transaction as the closes that fund it, so no cut is ever taken of rent that was not reclaimed. */
+/**
+ * The fee rides in the same transaction as the closes that fund it, so no cut
+ * is ever taken of rent that was not reclaimed.
+ *
+ * On a creator's storefront the fee is split: theirs, and our one per cent of
+ * it. The wallet's total cost does not change by a lamport either way —
+ * our share comes out of the fee, not off the rent coming back.
+ */
 function sendBatch(scan: Scan, instructions: TransactionInstruction[], feeLamports: number) {
   const all = instructions.slice();
   const pubkey = getState().wallet.pubkey as string;
-  if (feeLamports > 0 && scan.treasury) all.push(systemTransferIx(pubkey, scan.treasury, feeLamports));
+  if (feeLamports > 0 && scan.treasury) {
+    // Floored, so the rounding falls to the storefront rather than to us, and
+    // a share too small to be a lamport is simply not sent.
+    const ours = scan.ourFee && scan.ourFee.to !== scan.treasury
+      ? Math.floor((feeLamports * scan.ourFee.pct) / 100) : 0;
+    all.push(systemTransferIx(pubkey, scan.treasury, feeLamports - ours));
+    if (ours > 0) all.push(systemTransferIx(pubkey, (scan.ourFee as { to: string }).to, ours));
+  }
   return sendInstructions(all);
 }
 

@@ -76,7 +76,10 @@ function d1(db) {
     failBefore(re) { breaks.push({ re, used: false }); },
     prepare: (sql) => statement(sql),
     async batch(list) {
-      await tick('');
+      // Each statement's own SQL, not '': a pause set on a write that has since
+      // moved into a batch has to still find it, or the test quietly stops
+      // covering the race it was written for.
+      for (const s of list) await tick(s._sql);
       db.exec('BEGIN');
       try { const out = list.map((s) => s._exec()); db.exec('COMMIT'); return out; }
       catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -110,9 +113,12 @@ export const chain = {
 // `to` is who was actually paid, which is this site's treasury unless a test
 // says otherwise. A creator's site is settled against their wallet, so paying
 // the wrong one has to be expressible.
-export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY, memo = null }) {
+// `also` is a second recipient in the same transaction, for a split payment:
+// { to, usdc }. It lands on its own account index, so the two sides are read
+// exactly as two real token accounts would be.
+export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY, memo = null, also = null }) {
   const sig = 'sig' + String(++chain.n).padStart(84, '0');
-  const keys = [from, to].concat(reference ? [reference] : []);
+  const keys = [from, to].concat(also ? [also.to] : []).concat(reference ? [reference] : []);
   chain.txs.set(sig, {
     blockTime: Math.floor(clock / 1000),
     transaction: { message: {
@@ -123,8 +129,15 @@ export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false,
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       preBalances: [5e9, 1e9],
       postBalances: [5e9 - sol, 1e9 + sol],
-      preTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: '1000000000' } }],
+      // The payer's own balance falls too. Without this row nothing could tell
+      // who actually parted with the money -- the first account is the fee
+      // payer, which with a relayer paying fees is not the customer at all.
+      preTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: '1000000000' } }]
+        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: '1000000000' } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: '1000000000' } }] : []),
       postTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: String(1e9 + usdc) } }]
+        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: String(1e9 + (also.usdc || 0)) } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: String(1e9 - usdc - (also ? (also.usdc || 0) : 0)) } }] : [])
     }
   });
   if (reference) chain.byRef.set(reference, [{ signature: sig, err: failed ? {} : null }].concat(chain.byRef.get(reference) || []));
