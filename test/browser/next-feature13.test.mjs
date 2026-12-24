@@ -93,6 +93,7 @@ const makeWorker = (o) => (p, url, body) => {
   if (p === '/api/swap/leaderboard') return { top: o.board || [], weekEnd: NOW + 3 * 86400000 + 5 * 3600000, prizes: [500, 250, 100], minUsd: 10, lastWeek: [] };
   if (p === '/api/market/tokens') return { tokens: [{ ...BONK, price: 0.00002, change24h: 12.5, volume24h: 3.4e8 }, { ...USDC, price: 1, change24h: 0, volume24h: 9e9 }] };
   if (p === '/api/market/trending') return { pools: [{ mint: BONK.mint, symbol: 'BONK', price: 0.00002, change: 3.1, liquidity: 2e6, volume: 9e6, createdAt: NOW - 3600000 }], at: Date.now() - 630000 };  // relative to each request, mid-minute, so it can't drift between pages
+  if (p === '/api/market/movers') return { movers: [{ mint: BONK.mint, symbol: 'BONK', name: 'Bonk', icon: null, pool: null, price: 0.00002, change: { '1h': 1, '6h': 2, '24h': 3.1 }, volume: { '1h': 1e5, '6h': 1e6, '24h': 9e6 }, liquidity: 2e6, createdAt: NOW - 90 * 86400000 }], at: NOW };
   if (p === '/api/swap/points') return { minUsd: 5, perUsd: 2, remaining: 400 };
   if (p === '/api/swap/award') return { awarded: 60, player: { points: 60, total: 60, log: [] } };
   if (p === '/api/swap/record') return { ok: true };
@@ -106,7 +107,12 @@ const read = async (page, tag) => {
     // page; next-onramp.test.mjs checks it. Sections added after the migration
     // (data-added) have none either. Both are left out of the comparison here.
     text: await page.$eval('#panel-swap', (e) => {
-      const card = [...e.querySelectorAll('.card-buy, [data-added]')];
+      // The charts, "What's moving" and the shorter notes replaced the price
+      // strip, trending and the partner row: next-graphs.test.mjs reads those.
+      // The weekly board folds up now, so it is opened to be compared.
+      const board = e.querySelector('#sw-board');
+      if (board && board.tagName === 'DETAILS') board.open = true;
+      const card = [...e.querySelectorAll('.card-buy, [data-added], #mk-strip, #mk-trend, #sw-token, .run-by, .sw-foot, #sw-board > summary, #sw-board > .sw-history-title, #sw-board-ends')];
       card.forEach((n) => { n.style.display = 'none'; });
       const t = e.innerText;
       card.forEach((n) => { n.style.display = ''; });
@@ -115,7 +121,7 @@ const read = async (page, tag) => {
     go: await page.$eval('#sw-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#sw-msg', (e) => e.className + ':' + e.innerText),
     out: await page.$eval('#sw-out-amount', (e) => e.className + ':' + e.value),
-    on: await page.$$eval('#panel-swap button.on', (bs) => bs.filter((b) => !b.closest('[data-added]')).map((b) => b.textContent.trim()).join(',')),
+    on: await page.$$eval('#panel-swap button.on', (bs) => bs.filter((b) => !b.closest('[data-added], #mk-trend, #sw-token')).map((b) => b.textContent.trim()).join(',')),
     warn: await page.$$eval('#panel-swap .sw-warn', (es) => es.length),
   });
 };
@@ -207,10 +213,10 @@ try {
     await page.fill('#sw-search', 'zzz');
     await s('nothing found');
     await page.click('.sw-picker-x');
-    await page.click('.mk-chip >> nth=0');
+    await page.locator('.mk-chip, .mk-buy').first().click();
     await s('market pick');
     await page.click('[data-win="1h"]');
-    await s('trend 1h');
+    await s('window 1h');
   });
 
   console.log('quote trouble');

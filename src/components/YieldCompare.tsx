@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { compactUsd, getJson, type YieldPool } from '@/lib/finance';
+import { getJson, type YieldPool } from '@/lib/finance';
 
 // Stablecoin savings rates elsewhere on Solana, next to the one this tab
 // offers, so nobody has to take our word that it is a fair rate. Shown as data:
@@ -21,54 +21,39 @@ export default function YieldCompare({ active, reflectApy }: { active: boolean; 
   }, [active, pools]);
 
   const rows: (YieldPool & { here?: boolean })[] = [
-    ...(reflectApy !== null ? [{ protocol: 'Reflect (this tab)', asset: 'USDC', mint: '', apy: reflectApy, tvlUsd: 0, url: '', here: true }] : []),
+    ...(reflectApy !== null ? [{ protocol: 'This page', asset: 'USDC', mint: '', apy: reflectApy, tvlUsd: 0, url: '', here: true }] : []),
     ...(pools || []).slice(0, SHOWN),
   ].sort((a, b) => b.apy - a.apy);
 
+  const most = Math.max(...rows.map((p) => p.apy), 0.01);
   return (
-    <div className="sw-card fi-card" data-added="yields">
-      <div className="fi-head">
-        <h3>Compare rates</h3>
-      </div>
-      <p className="fi-sub">Variable rates for lending stablecoins on Solana right now.</p>
-      {error && <div className="fi-note">{error}</div>}
-      {!pools && !error && <div className="fi-note">Loading rates…</div>}
+    <section className="gr-card gr-compare" data-added="yields">
+      <h3>How it compares</h3>
+      {error && <p className="gr-foot">{error}</p>}
+      {!pools && !error && <p className="gr-foot">Loading rates…</p>}
       {pools && (
-        <table className="fi-table">
-          <thead>
-            <tr>
-              <th>Where</th>
-              <th>Coin</th>
-              <th>Rate</th>
-              <th>Deposited</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((p) => (
-              <tr key={p.protocol + p.asset} className={p.here ? 'fi-here' : ''}>
-                <td>
-                  {p.url ? (
-                    <a href={p.url} target="_blank" rel="noopener noreferrer">
-                      {p.protocol}
-                    </a>
-                  ) : (
-                    <b>{p.protocol}</b>
-                  )}
-                </td>
-                <td>{p.asset}</td>
-                <td>
-                  <b>{p.apy.toFixed(2)}%</b>
-                </td>
-                <td>{p.tvlUsd ? compactUsd(p.tvlUsd) : '—'}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <div className="gr-bars">
+          {rows.map((p) => (
+            <div key={p.protocol + p.asset} className={'gr-bar' + (p.here ? ' me' : '')}>
+              <div>
+                {p.url ? (
+                  <a href={p.url} target="_blank" rel="noopener noreferrer">
+                    {p.protocol}
+                  </a>
+                ) : (
+                  p.protocol
+                )}{' '}
+                <span>{p.asset}</span>
+              </div>
+              <span className="gr-track">
+                <i style={{ width: Math.max(1, (p.apy / most) * 100) + '%' }} />
+              </span>
+              <b>{p.apy.toFixed(2)}%</b>
+            </div>
+          ))}
+        </div>
       )}
-      <p className="fi-foot">
-        Rates change daily and include any rewards a protocol pays on top. Different coins carry different risks, and a higher rate usually means more of them. Not
-        advice. Sources: Kamino, Jupiter Lend, Reflect.
-      </p>
-    </div>
+      <p className="gr-foot">Rates change daily, and a higher one usually means more risk. Not advice. Sources: Kamino, Jupiter Lend, Reflect.</p>
+    </section>
   );
 }

@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { POINTS_API } from '@/lib/config';
 import { loadShopProduct } from '@/lib/shop';
 import { MINE } from './Contact';
 
@@ -9,21 +8,15 @@ import { MINE } from './Contact';
 // every other tab. Creator sites do not get this page; theirs still opens on
 // their contact links.
 
-// Shown until the live rate card answers, and if it never does.
-const SERVICES = [
-  { id: 'consult', name: 'Project consulting', price: 150 },
-  { id: 'space', name: 'Hosted X Space', price: 300 },
-  { id: 'stream', name: 'Hosted Stream', price: 400 },
-  { id: 'podcast', name: 'Hosted Podcast', price: 500 },
-  { id: 'custom', name: 'Custom content', price: 250 },
-  { id: 'mc', name: 'MC or speaking', price: 1500, from: true },
-];
+// Prices are on the booking tab, not here.
+const SERVICES = ['Project consulting', 'Hosted X Space', 'Hosted Stream', 'Hosted Podcast', 'Custom content', 'MC or speaking'];
 const PLUSHIE_USDC = 40;
 
-const MORE = [
-  { tab: 'wishlist', name: 'Wishlist', note: 'Buy something for the community' },
-  { tab: 'games', name: 'Games', note: 'Play for free, earn Fox Points' },
-  { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining' },
+const PARTNERS = ['meteora', 'kast', 'sanctum', 'lulo', 'junglefun', 'superteam'];
+
+const GAMES = [
+  { href: '/games/moon-rangers/', name: 'Moon Rangers FPS', note: '5v5 hero shooter. Earns Fox Points.', img: '/img/home/moon.webp' },
+  { href: '/games/going-postal/', name: 'Going Postal', note: 'Action prototype. Desktop only, mature.', img: '/games/going-postal/preview.webp' },
 ];
 
 const TELEGRAM = 'M23.07 3.28 19.6 19.65c-.26 1.16-.95 1.44-1.92.9l-5.3-3.9-2.56 2.46c-.28.28-.52.52-1.07.52l.38-5.4L18.7 5.37c.43-.38-.09-.6-.66-.22L5.91 12.84.63 11.2c-1.15-.36-1.17-1.15.24-1.7L21.59 1.55c.96-.35 1.8.22 1.48 1.73z';
@@ -108,7 +101,6 @@ function Streams() {
 }
 
 export default function Home({ onOpen, contact }: { onOpen: (tab: string) => void; contact: boolean }) {
-  const [services, setServices] = useState(SERVICES);
   const [plush, setPlush] = useState<{ usdc: number; stock: string | null }>(
     { usdc: PLUSHIE_USDC, stock: null },
   );
@@ -121,18 +113,8 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
     document.getElementById('contact-card')?.scrollIntoView({ block: 'center' });
   }, [contact]);
 
-  // Prices are the rate card's, so a change there cannot leave this page behind.
   useEffect(() => {
     let live = true;
-    void (async () => {
-      try {
-        const d: { types?: { id: string; price: number }[] } = await (await fetch(POINTS_API + '/api/booking/types')).json();
-        if (!live || !Array.isArray(d.types)) return;
-        const price = new Map(d.types.map((t) => [t.id, t.price]));
-        setServices(SERVICES.map((s) => ({ ...s, price: price.get(s.id) || s.price })));
-      } catch { /* the prices above stand */ }
-    })();
-
     void (async () => {
       try {
         // The same read the store tab makes, shared. Every tab's panel mounts
@@ -185,9 +167,10 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
             <h2>Book the Fox</h2>
             <button type="button" className="hm-act" onClick={() => onOpen('book')}>Pick a time</button>
           </div>
-          {services.map((s) => (
-            <button type="button" className="hm-row" key={s.id} onClick={() => onOpen('book')}>
-              <span>{s.name}</span><b>{s.from ? 'from ' : ''}${s.price.toLocaleString('en-US')}</b>
+          {SERVICES.map((name) => (
+            <button type="button" className="hm-row" key={name} onClick={() => onOpen('book')}>
+              <span>{name}</span>
+              <svg className="hm-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M12.5 6.5 18 12l-5.5 5.5" /></svg>
             </button>
           ))}
         </section>
@@ -229,18 +212,51 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         </section>
 
         <section className="hm-moon">
-          <h2>Stake a Moon Ranger</h2>
-          <p>Earn 1,000 Fox Points a day for every Ranger you stake.</p>
-          <button type="button" className="hm-act" onClick={() => onOpen('moon')}>Stake a Ranger</button>
+          <img src="/img/home/rangers.webp" alt="Six Moon Rangers around the Moon Rangers logo" width={1500} height={500} loading="lazy" />
+          <div>
+            <h2>Stake a Moon Ranger</h2>
+            <p>Earn 1,000 Fox Points a day for every Ranger you stake.</p>
+            <button type="button" className="hm-act" onClick={() => onOpen('moon')}>Stake a Ranger</button>
+          </div>
         </section>
-      </div>
 
-      <div className="hm-more">
-        {MORE.map((m) => (
-          <button type="button" key={m.tab} onClick={() => onOpen(m.tab)}>
-            <span className="wide">{m.name}</span><span>{m.note}</span>
-          </button>
-        ))}
+        <section className="hm-wish">
+          <div>
+            <h2>Community wishlist</h2>
+            <p>Buy something for the community.</p>
+            <button type="button" className="hm-act dark" onClick={() => onOpen('wishlist')}>See the wishlist</button>
+          </div>
+          <svg viewBox="0 0 220 190" aria-hidden="true">
+            <path d="M112 62C92 20 52 26 66 48c8 12 30 14 46 14zM112 62c20-42 60-36 46-14-8 12-30 14-46 14z" fill="#fff" />
+            <rect x="34" y="92" width="156" height="94" rx="10" fill="#FE8F35" />
+            <rect x="22" y="60" width="180" height="38" rx="10" fill="#FE8F35" />
+            <path d="M96 60h32v126H96z" fill="#fff" />
+          </svg>
+        </section>
+
+        <section className="hm-refer">
+          <h2>Referrals</h2>
+          <p>Platforms I use, and what you get for joining.</p>
+          <div className="hm-logos" aria-hidden="true">
+            {PARTNERS.map((p) => <img key={p} src={'/img/referrals/' + p + '.jpg'} alt="" loading="lazy" />)}
+          </div>
+          <button type="button" className="hm-act" onClick={() => onOpen('referrals')}>See the perks</button>
+        </section>
+
+        <section className="hm-games">
+          <div className="hm-head">
+            <h2>Games</h2>
+            <button type="button" className="hm-act" onClick={() => onOpen('games')}>All games</button>
+          </div>
+          <div className="hm-play">
+            {GAMES.map((g) => (
+              <a key={g.href} href={g.href}>
+                <img src={g.img} alt="" loading="lazy" />
+                <span><b className="wide">{g.name}</b><small>{g.note}</small></span>
+              </a>
+            ))}
+          </div>
+        </section>
       </div>
     </div>
   );

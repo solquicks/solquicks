@@ -42,7 +42,12 @@ export interface HistoryTx {
 }
 export interface HistoryAnswer { wallet: string; transactions: HistoryTx[]; next: string | null }
 
-export interface SafetyCheck { level: 'ok' | 'low' | 'medium' | 'high'; text: string }
+export interface SafetyCheck {
+  level: 'ok' | 'low' | 'medium' | 'high';
+  text: string;
+  /** A power a regulated issuer is expected to hold. */
+  issuer?: boolean;
+}
 export interface SafetyAnswer {
   mint: string; program: string; decimals: number; supply: string;
   mintAuthority: string | null; freezeAuthority: string | null; extensions: string[]; xstock: boolean;
@@ -163,3 +168,11 @@ export function sparkPath(values: number[], w: number, h: number): { d: string; 
   const d = values.map((v, i) => (i ? 'L' : 'M') + ((i / (values.length - 1)) * w).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
   return { d, zeroY: lo < 0 && hi > 0 ? y(0) : null };
 }
+
+export const SOL_MINT = 'So11111111111111111111111111111111111111112';
+/** USDC, USDT and PYUSD. */
+export const DOLLARS = new Set([
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB',
+  '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo',
+]);

@@ -1090,10 +1090,16 @@ const RATE_RULES = [
   { match: ['/api/cart/checkout', '/api/cart/confirm'], name: 'cartwrite', by: 'ip', limit: 12, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
-  { match: ['/api/market/tokens', '/api/market/trending'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/market/tokens', '/api/market/trending', '/api/market/movers'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
   // Live GeckoTerminal calls from a route, site-wide: its free tier counts per
   // IP, and a Worker's IPs are shared, so the cron is meant to do the fetching.
   { match: ['market:refresh'], name: 'marketrefresh', by: 'global', limit: 4, windowMs: 60000 },
+  // The key allows 10,000 calls a month and the cron spends about 6,700 of them.
+  // Everything a page view can set off shares what is left, and a token nobody
+  // has heard of can only use half of it.
+  { match: ['market:daily'], name: 'marketdaily', by: 'global', limit: 100, windowMs: 86400000 },
+  { match: ['market:stranger'], name: 'marketstranger', by: 'global', limit: 50, windowMs: 86400000 },
+  { match: ['/api/market/chart'], name: 'chartread', by: 'ip', limit: 40, windowMs: 60000 },
   { match: ['/api/booking/watch', '/api/banner/watch', '/api/bundle/watch'], name: 'paywatch', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/quote'], name: 'swapquote', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/build'], name: 'swapbuild', by: 'ip', limit: 20, windowMs: 60000 },
@@ -1151,7 +1157,7 @@ const RATE_RULES = [
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
   // transaction is a deliberate act and far rarer.
-  { match: ['/api/reflect/apy', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/reflect/apy', '/api/reflect/rates', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/reflect/deposit', '/api/reflect/withdraw'], name: 'reflectwrite', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/reflect/record', '/api/reflect/history'], name: 'reflectlog', by: 'ip', limit: 30, windowMs: 60000 },
   // A code is 31^4, and guessing one only ever gives a stranger a referee —
@@ -1240,7 +1246,7 @@ function ipKey(ip) {
 /// Limits that guard money, points or a secret refuse when the counter cannot
 /// be read, rather than waving everyone through (security fix 2026-10-29).
 /// Read-only routes still fail open so a D1 hiccup does not take the site down.
-const FAIL_CLOSED = ['auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
+const FAIL_CLOSED = ['marketdaily', 'auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
   'payrequest', 'payany',
   'pointsbuy', 'bundleredeem', 'bookbrief', 'cartwrite', 'adwrite', 'cleanaward', 'swapaward',
   'swapfail', 'launchinvite', 'launchcreate', 'invitewrite', 'gameplayer', 'plushie',
@@ -1343,6 +1349,8 @@ async function sweepExpired(env) {
       env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(now),
       env.DB.prepare('DELETE FROM rate_limits WHERE expires < ?').bind(now),
       env.DB.prepare('DELETE FROM profile_sessions WHERE expires < ?').bind(now),
+      env.DB.prepare("DELETE FROM market_cache WHERE k >= 'chart:' AND k < 'chart;' AND fetched_at < ?").bind(now - 86400000),
+      env.DB.prepare("DELETE FROM market_cache WHERE k >= 'pool:' AND k < 'pool;' AND fetched_at < ?").bind(now - 30 * 86400000),
       // Kept an hour past sending, because the hourly cap per address counts them.
       env.DB.prepare('DELETE FROM email_codes WHERE created_at < ?').bind(now - 2 * 3600000)
     ]);
@@ -2492,6 +2500,23 @@ function savingsApyFromHistory(data) {
   if (!(avg > 0) || avg > SAVINGS_APY_MAX) return null;
   const last = rows[rows.length - 1];
   return { apy: Math.round(avg * 100) / 100, at: last && last.timestamp ? last.timestamp : null };
+}
+
+const SAVINGS_CHART_DAYS = 30;
+
+/// Reflect's daily rates as [{ at, rate }] for the chart, as published, bad
+/// days included. Today is left off: it is not over, and half a day can read as
+/// a dip that never happened.
+function savingsRatesFromHistory(data, now) {
+  const rows = data && Array.isArray(data.data) ? data.data : [];
+  const today = new Date(now).toISOString().slice(0, 10);
+  return rows.filter(function (d) {
+    return d && typeof d.daily_rate_bps === 'number' && d.daily_rate_bps >= 0 &&
+      d.daily_rate_bps / 100 <= SAVINGS_APY_MAX && isFinite(Date.parse(d.timestamp)) &&
+      String(d.timestamp).slice(0, 10) < today;
+  }).map(function (d) {
+    return { at: Date.parse(d.timestamp), rate: Math.round(d.daily_rate_bps) / 100 };
+  });
 }
 
 async function derivedSavingsApy(env) {
@@ -4689,7 +4714,7 @@ const BOOKING_TYPES = [
     ]
   },
   {
-    id: 'space', name: 'Hosted X Space', mode: 'slot', minutes: 60, price: 300,
+    id: 'space', name: 'Hosted X Space', mode: 'slot', minutes: 60, price: 200,
     blurb: 'I host the Space, schedule the guests, drive the conversation and bring the foxy energy.',
     includes: [
       'Schedule compatible guests',
@@ -7112,9 +7137,153 @@ function trendingFrom(body, window) {
   return out;
 }
 
+// "What's moving" on the Swap tab. Its filters are only honest over a wide
+// list: the ten trending pools re-sorted would not be the top gainers.
+// Three pages of the busiest pools plus the trending page, once per run, and
+// every window comes from the same answer, so it costs what trending did.
+const MOVERS_PATHS = [1, 2, 3].map(function (n) {
+  return '/networks/solana/pools?sort=h24_volume_usd_desc&page=' + n + '&include=base_token';
+}).concat('/networks/solana/trending_pools?duration=24h&include=base_token');
+// Twice the trending floor: a thin pool can be walked to the top of a list
+// of gainers for very little money.
+const MOVERS_MIN_LIQUIDITY = 100000;
+
+/// The other side of a pool from `mint`, when that side is SOL or a dollar.
+/// Depth against anything else means nothing: worthless tokens are paired with
+/// each other, or with SOL at a made-up price, and claim billion-dollar pools.
+function poolAnchored(p, mint) {
+  const sides = ['base_token', 'quote_token'].map(function (name) {
+    const link = p.relationships && p.relationships[name] && p.relationships[name].data;
+    return String((link && link.id) || '').replace('solana_', '');
+  });
+  return sides.indexOf(mint) >= 0 && sides.some(function (s) {
+    return s !== mint && (DOLLAR_MINTS.indexOf(s) >= 0 || (s === SOL_MINT && mint !== SOL_MINT));
+  });
+}
+
+/// One row per token across every page, keeping its deepest pool.
+function moversFrom(bodies) {
+  const best = {};
+  for (const body of bodies) {
+    const tokens = {};
+    for (const inc of (body && body.included) || []) {
+      if (inc && inc.type === 'token' && inc.attributes) tokens[inc.id] = inc.attributes;
+    }
+    for (const p of (body && body.data) || []) {
+      const a = p.attributes || {};
+      const link = p.relationships && p.relationships.base_token && p.relationships.base_token.data;
+      const base = link && tokens[link.id];
+      if (!base || !isWallet(base.address) || base.address === SOL_MINT || !poolAnchored(p, base.address)) continue;
+      const liquidity = marketNum(a.reserve_in_usd);
+      const price = marketNum(a.base_token_price_usd);
+      if (!(liquidity >= MOVERS_MIN_LIQUIDITY) || !(price > 0)) continue;
+      const windows = function (from) {
+        const out = {};
+        for (const w of Object.keys(MARKET_WINDOWS)) out[w] = marketNum(from && from[MARKET_WINDOWS[w]]);
+        return out;
+      };
+      const change = windows(a.price_change_percentage);
+      // Dollar coins are always among the busiest and never move.
+      if (Math.abs(price - 1) < 0.02 && Math.abs(change['24h'] || 0) < 1) continue;
+      const opened = Date.parse(a.pool_created_at || '');
+      const createdAt = isFinite(opened) ? opened : null;
+      const have = best[base.address];
+      // A token that moved to a new pool is not a new token.
+      const oldest = have && have.createdAt !== null && (createdAt === null || have.createdAt < createdAt)
+        ? have.createdAt : createdAt;
+      if (have && have.liquidity >= liquidity) { have.createdAt = oldest; continue; }
+      best[base.address] = {
+        mint: base.address,
+        symbol: String(base.symbol || '').slice(0, 16),
+        name: String(base.name || '').slice(0, 40),
+        icon: /^https:\/\//.test(base.image_url || '') && !/missing/.test(base.image_url) ? base.image_url : null,
+        pool: isWallet(a.address) ? a.address : null,
+        price: price, change: change, volume: windows(a.volume_usd),
+        liquidity: liquidity, createdAt: oldest
+      };
+    }
+  }
+  return Object.values(best);
+}
+
+async function fetchMovers(env) {
+  const bodies = [];
+  for (const path of MOVERS_PATHS) bodies.push(await gtFetch(env, path));
+  const list = moversFrom(bodies);
+  if (!list.length) throw new Error('no movers');
+  return list;
+}
+
 async function marketGet(env, key) {
   const row = await env.DB.prepare('SELECT body, fetched_at FROM market_cache WHERE k = ?').bind(key).first();
   return row ? { value: JSON.parse(row.body), at: row.fetched_at } : null;
+}
+
+async function marketPut(env, key, value) {
+  const at = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
+  ).bind(key, JSON.stringify(value), at).run();
+  return { value: value, at: at };
+}
+
+const CHART_FRESH_MS = 60 * 60000;
+const CHART_CRON_MS = 45 * 60000;               // so the cron renews SOL before a visitor has to
+const CHART_STALE_MS = 6 * 3600000;
+
+/// Hourly closing prices as [seconds, price], oldest first. A candle is stamped
+/// with its opening and priced at its close, so it is moved on to its close.
+function chartFrom(body, now) {
+  const list = body && body.data && body.data.attributes && body.data.attributes.ohlcv_list;
+  const sec = Math.floor(now / 1000);
+  return (Array.isArray(list) ? list : []).filter(function (c) {
+    return Array.isArray(c) && isFinite(c[0]) && c[0] <= sec && c[0] >= sec - 30 * 86400 && isFinite(c[4]) && c[4] > 0;
+  }).map(function (c) {
+    return [Math.min(c[0] + 3600, sec), Number(Number(c[4]).toPrecision(6))];
+  }).sort(function (a, b) { return a[0] - b[0]; });
+}
+
+/// A month of prices for one token, shared by everybody who looks at it. One
+/// call answers the day, the week and the month, at most once an hour. When
+/// the day's calls are spent the last copy is served, and then none.
+async function chartRead(env, mint, cron) {
+  let have = null;
+  try { have = await marketGet(env, 'chart:' + mint); } catch (e) { return null; }
+  if (have && Date.now() - have.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return have;
+  const kept = have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  const movers = await marketGet(env, 'movers');
+  const row = ((movers && movers.value) || []).find(function (t) { return t.mint === mint; });
+  const known = row || SWAP_TOKENS.some(function (t) { return t.mint === mint; });
+  const spent = async function () {
+    if (cron) return false;
+    return (!known && await rateLimited(null, env, 'market:stranger', null)) ||
+      await rateLimited(null, env, 'market:daily', null);
+  };
+  try {
+    let pool = row && row.pool;
+    if (!pool) {
+      const saved = await marketGet(env, 'pool:' + mint);
+      pool = saved && saved.value;
+      if (!saved) {
+        if (await spent()) return kept;
+        const found = await gtFetch(env, '/networks/solana/tokens/' + mint + '/pools?page=1');
+        const best = ((found && found.data) || []).filter(function (p) { return poolAnchored(p, mint); })
+          .map(function (p) { return p.attributes || {}; })
+          .sort(function (a, b) { return Number(b.reserve_in_usd || 0) - Number(a.reserve_in_usd || 0); })[0];
+        pool = best && isWallet(best.address) ? best.address : null;
+        await marketPut(env, 'pool:' + mint, pool);
+      }
+    }
+    if (!pool) return marketPut(env, 'chart:' + mint, []);
+    if (await spent()) return kept;
+    const body = await gtFetch(env, '/networks/solana/pools/' + pool +
+      '/ohlcv/hour?aggregate=1&limit=720&currency=usd&token=' + mint);
+    return await marketPut(env, 'chart:' + mint, chartFrom(body, Date.now()));
+  } catch (e) {
+    await logError(env, 'market', 'chart: ' + (e && e.message));
+    return kept;
+  }
 }
 
 async function refreshMarketKey(env, key) {
@@ -7125,27 +7294,36 @@ async function refreshMarketKey(env, key) {
       '?include_24hr_price_change=true&include_24hr_vol=true&include_market_cap=true'));
     // an empty price list is a broken answer, not a market with no prices
     if (!value.length) throw new Error('no token prices');
+  } else if (key === 'movers') {
+    value = await fetchMovers(env);
   } else {
     const window = key.slice('trending:'.length);
     if (!MARKET_WINDOWS[window]) throw new Error('unknown window');
     value = trendingFrom(await gtFetch(env, '/networks/solana/trending_pools?duration=' + window +
       '&include=base_token,quote_token,dex'), window);
   }
-  const at = Date.now();
-  await env.DB.prepare(
-    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
-    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
-  ).bind(key, JSON.stringify(value), at).run();
-  return { value: value, at: at };
+  return marketPut(env, key, value);
 }
 
-/// Every snapshot, one after another: four small calls every half hour.
+/// The snapshots the site reads, four small calls every half hour and SOL's
+/// chart every hour. The token
+/// and trending snapshots are only for pages opened before "What's moving"
+/// replaced them, so they are refreshed when one of those asks.
 async function refreshMarket(env) {
-  const keys = ['tokens'].concat(Object.keys(MARKET_WINDOWS).map(function (w) { return 'trending:' + w; }));
-  for (const key of keys) {
-    try { await refreshMarketKey(env, key); }
-    catch (e) { await logError(env, 'market', key + ': ' + (e && e.message)); }
-  }
+  try { await refreshMarketKey(env, 'movers'); }
+  catch (e) { await logError(env, 'market', 'movers: ' + (e && e.message)); }
+  // The pair the page opens on, so its chart never depends on the day's budget.
+  await chartRead(env, SOL_MINT, true);
+}
+
+/// "What's moving", from the cron alone: four calls a time is too many to let a
+/// page view retry while the provider is half down. Hours-old moves are not
+/// what is moving, so an old list is not served.
+async function moversRead(env) {
+  try {
+    const have = await marketGet(env, 'movers');
+    return have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  } catch (e) { return null; }
 }
 
 /// The snapshot, refreshed live only when it is missing or stale and the
@@ -7155,6 +7333,7 @@ async function marketRead(env, key) {
   try { have = await marketGet(env, key); } catch (e) { /* table missing or D1 down */ }
   if (have && Date.now() - have.at < MARKET_FRESH_MS) return have;
   if (await rateLimited(null, env, 'market:refresh', null)) return have;
+  if (await rateLimited(null, env, 'market:daily', null)) return have;
   try { return await refreshMarketKey(env, key); }
   catch (e) {
     await logError(env, 'market', key + ': ' + (e && e.message));
@@ -7162,7 +7341,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -7271,6 +7450,7 @@ export default {
           path === '/api/swap/history' || path === '/api/swap/token' ||
           path === '/api/swap/leaderboard' ||
           path === '/api/market/tokens' || path === '/api/market/trending' ||
+          path === '/api/market/movers' || path === '/api/market/chart' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
           // The prefix is deliberate: a new site route cannot be added
           // without a limit by forgetting a line here.
@@ -8205,8 +8385,9 @@ export default {
       // which is most of what was using up the rate limit that then took the
       // quotes down with it. Fifteen seconds is invisible on an estimate.
       // ── public: market data (GeckoTerminal snapshots, see MARKET DATA) ──
-      if ((path === '/api/market/tokens' || path === '/api/market/trending') && request.method === 'GET') {
-        let key = 'tokens';
+      if ((path === '/api/market/tokens' || path === '/api/market/trending' || path === '/api/market/movers') &&
+          request.method === 'GET') {
+        let key = path === '/api/market/movers' ? 'movers' : 'tokens';
         let window = null;
         if (path === '/api/market/trending') {
           window = String(url.searchParams.get('window') || '24h');
@@ -8218,13 +8399,32 @@ export default {
         const hit = await cache.match(cacheKey);
         if (hit) return json(request, env, await hit.json());
 
-        const snap = await marketRead(env, key);
+        const snap = key === 'movers' ? await moversRead(env) : await marketRead(env, key);
         if (!snap) return json(request, env, { error: 'market data is unavailable right now' }, 503);
         const body = window
           ? { window: window, pools: snap.value, at: snap.at, source: 'GeckoTerminal' }
-          : { tokens: snap.value, at: snap.at, source: 'GeckoTerminal' };
+          : key === 'movers'
+            ? { movers: snap.value, at: snap.at, source: 'GeckoTerminal' }
+            : { tokens: snap.value, at: snap.at, source: 'GeckoTerminal' };
         ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(body), {
           headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }
+        })));
+        return json(request, env, body);
+      }
+
+      if (path === '/api/market/chart' && request.method === 'GET') {
+        const mint = String(url.searchParams.get('mint') || '');
+        if (!isWallet(mint)) return json(request, env, { error: 'unknown token' }, 400);
+        const cache = caches.default;
+        const cacheKey = new Request('https://chart.cache/' + BUILD + '/' + mint);
+        const hit = await cache.match(cacheKey);
+        if (hit) return json(request, env, await hit.json());
+        const snap = await chartRead(env, mint);
+        // No chart is an answer too, held as long, so a token without one is
+        // not asked about again by every visitor.
+        const body = { points: snap ? snap.value : [], at: snap ? snap.at : null, source: 'GeckoTerminal' };
+        ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(body), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' }
         })));
         return json(request, env, body);
       }
@@ -10912,6 +11112,21 @@ export default {
         // an error on every visit. Only a real fault upstream is an error.
         if (r.ok || r.status === 404) return json(request, env, { apy: null, published: false });
         return json(request, env, { error: r.error }, r.status);
+      }
+
+      if (path === '/api/reflect/rates' && request.method === 'GET') {
+        const cache = caches.default;
+        const key = new Request('https://reflect-rates.cache/' + BUILD);
+        const hit = await cache.match(key);
+        if (hit) return json(request, env, await hit.json());
+        const r = await reflect(env, 'GET',
+          '/stablecoin/' + REFLECT_INDEX + '/apy/historical?days=' + SAVINGS_CHART_DAYS);
+        if (!r.ok) return json(request, env, { error: r.error }, r.status);
+        const body = { points: savingsRatesFromHistory(r.body.data, Date.now()) };
+        ctx.waitUntil(cache.put(key, new Response(JSON.stringify(body), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' }
+        })));
+        return json(request, env, body);
       }
 
       if (path === '/api/reflect/quote' && request.method === 'POST') {
