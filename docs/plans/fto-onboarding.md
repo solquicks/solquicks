@@ -192,12 +192,30 @@ Recorded in §4.0 and not optional: **nothing may charge a creator until §5c is
 live in full**, and the launch page has to disclose the setup fee, the 1% and the
 swap share **before** anyone is charged.
 
-Worth stating precisely, because the list overstates it slightly: `launch.html`
-does not claim the service is free. The word "free" on that page is about a
-domain being unclaimed in the registry. What it does is **mention no price at
-all** — no setup fee, no 1%, no swap share. That is still a page that will
-surprise people, and it is still the thing that must be fixed before a single
-creator is charged; it is simply an omission rather than a false claim.
+**The list is right and an earlier draft of this section was wrong twice over.**
+I had written that the page merely mentions no price, an omission rather than a
+false claim. That came from searching for words like fee, cost and price, which
+misses the way the page actually puts it. What it says, live today:
+
+- **"You keep the money it makes."** Line 366, in the opening pitch. That is a
+  claim, not an omission, and it is flatly at odds with a setup fee and a 1%
+  cut. §4.0's list names it as one of two lines that have to go.
+- **"Nothing passes through us on the way."** Line 469, in step 3. True of
+  bookings and the ad slot paying direct, and **untrue the moment the 1% split is
+  switched on** — which is now built and waiting. The other line §4.0 names.
+- **"an asset you own rather than a name you rent"**, of the domain. Noted here
+  because it bears on section 4 rather than on the fee: the live page already
+  promises creators own their domain.
+
+Where I was also wrong in the other direction: the page is not silent about the
+platform share. `paintSplit()` in `launch.js` draws a "Platform fee" row with the
+percentage in step 3, so that one per cent is disclosed, if late in the flow.
+What appears **nowhere at all**, in either file, is the setup fee or the swap
+share.
+
+So the accurate statement is: one claim that must be deleted, one that becomes
+false when the split goes on, the 1% disclosed but late, and two charges never
+mentioned. The gate stands exactly as §4.0 writes it.
 
 ---
 
