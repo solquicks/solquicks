@@ -1514,7 +1514,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-share-you-can-switch-on-and-give-back-2026-12-24';
+const BUILD = 'a-share-you-can-switch-on-and-give-back-exactly-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4444,7 +4444,11 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   // claim and saying "already used" would refuse it for ever. Every exit that
   // settles goes through here, so a new one cannot quietly skip the guard: a
   // split order used to claim inside the branch below and was never resumable.
-  const claim = async () => resuming || await recordPayment(env, signature, wallet || p.payer, purpose);
+  // The USDC owner first, then the caller's wallet: a basket paid by scanning
+  // the code owes its refund to the phone that paid, and the repair sweep has
+  // nothing but this row to learn that from.
+  const claim = async () => resuming ||
+    await recordPayment(env, signature, p.usdcPayer || wallet || p.payer, purpose);
 
   if (split) {
     const theirs = minUsdc - split.units;
@@ -6017,6 +6021,16 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
   const cartUnits = usdcUnits(cart.total_usd);
   if (!(cartUnits > 0)) return 0;
 
+  // Who the money actually came from. The basket may have been made on a
+  // laptop and paid by scanning the code with a phone, which is the whole
+  // point of the code -- so the wallet that signed in is not necessarily the
+  // one owed a refund. Recorded against the payment itself; the basket's own
+  // wallet is the fallback for a row from before that was written down.
+  const paidBy = await env.DB.prepare(
+    'SELECT wallet FROM payments WHERE signature = ?'
+  ).bind(signature).first();
+  const owedTo = (paidBy && paidBy.wallet) || cart.wallet;
+
   // What each refunded line cost, from its own table.
   const priced = [];
   for (const l of lines) {
@@ -6028,17 +6042,27 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
   }
   if (!priced.length) return 0;
 
-  // Is anything in this basket still standing? If not, the whole pot goes
-  // back, remainder and all -- the sum of floored shares would leave dust
-  // behind that belongs to nobody.
+  // Is anything in this basket still standing? Counted as "not refunded",
+  // NOT as "paid": the refund pass runs BEFORE the good lines are marked
+  // paid, so a line that is perfectly fine still reads 'expired' here. Read
+  // as paid-or-nothing, a basket of two with one good line looked empty and
+  // the refunded line was handed the creator's entire cut.
   const left = await env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM bookings WHERE group_ref = ? AND status IN ('paid','confirmed')) + " +
-    "(SELECT COUNT(*) FROM banner_bookings WHERE group_ref = ? AND status IN ('paid','confirmed')) AS n"
+    "SELECT (SELECT COUNT(*) FROM bookings WHERE group_ref = ? AND status != 'refund') + " +
+    "(SELECT COUNT(*) FROM banner_bookings WHERE group_ref = ? AND status != 'refund') AS n"
   ).bind(ref, ref).first();
   const nothingLeft = !left || left.n === 0;
 
+  // What this basket is already down for. A pass that started its tally at
+  // zero handed the rest of the pot to whatever it was looking at, so lines
+  // dealt with in two passes could total more than we ever took.
+  const already = await env.DB.prepare(
+    'SELECT COALESCE(SUM(usdc), 0) AS n FROM refunds_owed WHERE group_ref = ?'
+  ).bind(ref).first();
+
   const writes = [];
-  let handedBack = 0;
+  let handedBack = (already && already.n) || 0;
+  const before = handedBack;
   for (let i = 0; i < priced.length; i++) {
     const line = priced[i];
     let share = Math.floor((pot * line.units) / cartUnits);
@@ -6048,9 +6072,9 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
     handedBack += share;
     writes.push(env.DB.prepare(
       'INSERT OR IGNORE INTO refunds_owed ' +
-      '(ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(line.ref, line.kind, cart.site_slug || null, cart.wallet,
+      '(ref, kind, group_ref, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(line.ref, line.kind, ref, cart.site_slug || null, owedTo,
       cart.reference || null, share, cart.fee_to || null, signature, now));
   }
   if (!writes.length) return 0;
@@ -6065,7 +6089,29 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
   // reads subtracts it from there. Repeating this whole function changes
   // nothing, because every INSERT above is ignored the second time.
   await env.DB.batch(writes);
-  return handedBack;
+  return handedBack - before;
+}
+
+/// Debts for lines already sent back, which never got written.
+///
+/// The lines are set to 'refund' first and the ledger written after, so a
+/// failed write left a line refunded with nothing recorded -- and the retry
+/// only ever looked at 'expired' lines, so nothing saw it again. This finds a
+/// paid basket's refunded lines that have no debt and writes them, which is
+/// also why the apportioning above counts what is already there.
+async function oweMissingLineDebts(env, ref, signature) {
+  const rows = await env.DB.prepare(
+    "SELECT ref, 'booking' AS kind FROM bookings " +
+    "WHERE group_ref = ? AND status = 'refund' " +
+    'AND ref NOT IN (SELECT ref FROM refunds_owed) ' +
+    'UNION ALL ' +
+    "SELECT ref, 'banner' AS kind FROM banner_bookings " +
+    "WHERE group_ref = ? AND status = 'refund' " +
+    'AND ref NOT IN (SELECT ref FROM refunds_owed)'
+  ).bind(ref, ref).all();
+  const missing = (rows && rows.results) || [];
+  if (!missing.length) return 0;
+  return oweShareOfLines(env, ref, missing, signature, Date.now());
 }
 
 async function markCartPaid(env, ref, signature) {
@@ -6193,14 +6239,25 @@ async function repairPaidGroups(env) {
   const stuck = [
     [CHECKOUTS.cart, "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' AND (" +
       "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
-      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired'))) LIMIT 25"],
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
+      // A line sent back whose debt never got written. Without this the only
+      // record that we are holding the buyer's money was a line in an alert.
+      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed)) OR ' +
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed))) LIMIT 25'],
     [CHECKOUTS.bundle, "SELECT b.ref AS ref, b.signature AS signature FROM bundles b WHERE b.status = 'paid' AND " +
       "EXISTS (SELECT 1 FROM bookings WHERE bundle_ref = b.ref AND status IN ('held','expired')) LIMIT 25"],
   ];
   for (const [kind, sql] of stuck) {
     let rows;
     try { rows = await env.DB.prepare(sql).all(); } catch (e) { continue; }
-    for (const r of rows.results || []) await passPaymentOn(env, kind, r.ref, r.signature);
+    for (const r of rows.results || []) {
+      await passPaymentOn(env, kind, r.ref, r.signature);
+      // After the lines are dealt with, in case an earlier pass sent one back
+      // and then failed to write down what we owe for it.
+      if (kind === CHECKOUTS.cart) await oweMissingLineDebts(env, r.ref, r.signature);
+    }
   }
 }
 
@@ -10134,9 +10191,19 @@ export default {
         // could not be honoured, so its fee_taken still counts the whole
         // basket -- our share of the refunded lines has to come off, or this
         // figure claims money that is on its way back to the buyer.
+        // Only basket lines, and only baskets that still count as paid above.
+        // A single order that ends as 'refund' never entered the sums at all
+        // -- its fee_taken is not in them -- so taking its debt off as well
+        // charged the refund to the creator a second time.
+        //
+        // Dated by the BASKET's payment, not by when the debt was written: a
+        // basket paid at the end of one month and repaired in the next had its
+        // charge in one month and its credit in the other.
         const givenBack = await env.DB.prepare(
-          'SELECT COALESCE(SUM(usdc), 0) AS n FROM refunds_owed ' +
-          'WHERE site_slug = ? AND created_at >= ? AND created_at < ?'
+          'SELECT COALESCE(SUM(r.usdc), 0) AS n FROM refunds_owed r ' +
+          'JOIN cart_groups g ON g.ref = r.group_ref ' +
+          "WHERE r.group_ref IS NOT NULL AND g.site_slug = ? AND g.status IN ('paid', 'confirmed') " +
+          'AND g.paid_at IS NOT NULL AND g.paid_at >= ? AND g.paid_at < ?'
         ).bind(site, from, span.to).first();
         // Shown in dollars, floored at the cent the same way the charge is.
         // Never below zero: a debt recorded just after a month's edge would

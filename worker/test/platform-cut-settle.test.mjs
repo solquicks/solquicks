@@ -4,12 +4,17 @@
 // walks a whole order: what a creator's storefront quotes, what the customer's
 // wallet has to send, what settles, and what the books then say.
 import {
-  HOUR, advance, chain, pay, freshEnv, call, runScheduled, payments, wallet, signIn,
+  HOUR, MIN, advance, chain, pay, freshEnv, call, runScheduled, payments, wallet, signIn,
   TREASURY, ok, eq, section, finish
 } from './harness.mjs';
 
 const BUYER = wallet(77);
 const CREATOR = wallet(64);
+// A second wallet: the basket is made on one device and paid from another,
+// which is the whole point of handing somebody a code to scan.
+const PHONE = wallet(91);
+// Somebody else, who takes the hours while the basket sits unpaid.
+const OTHER = wallet(12);
 const who = { name: 'Test Guest', contact: '@guest' };
 
 const ADMIN = 'admin-test';
@@ -317,6 +322,246 @@ section('what we owe back when a refund is due');
     body: { ref: d.ref, signature: back },
   });
   eq('and only once', twice.status, 409);
+}
+
+section('a refunded order on its own is not taken off the figure twice');
+{
+  // A single order that ends as 'refund' is already left out of the sums the
+  // creator's figure is built from -- its fee_taken never counted. Taking its
+  // debt off as well charged the refund to them a second time, and with one
+  // order the floor at zero hid it completely.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+
+  // One good order: paid, settled, our 2 USDC kept.
+  const good = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const goodSig = pay({ from: BUYER, usdc: good.payeeUsdc, to: CREATOR, reference: good.reference,
+    also: { to: TREASURY, usdc: good.feeUsdc } });
+  await call(env, 'POST', '/api/booking/confirm', { token, body: { ref: good.ref, signature: goodSig } });
+  eq('the good one is paid', row(env, 'bookings', good.ref).status, 'paid');
+
+  // One that is paid too late to honour, so it is refunded on its own.
+  const late = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const lateSig = pay({ from: BUYER, usdc: late.payeeUsdc, to: CREATOR, reference: late.reference,
+    also: { to: TREASURY, usdc: late.feeUsdc } });
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  await call(env, 'POST', '/api/booking/confirm', { token, body: { ref: late.ref, signature: lateSig } });
+  eq('the late one is refunded', row(env, 'bookings', late.ref).status, 'refund');
+
+  const books = (await call(env, 'GET', '/api/site/earnings?site=nova',
+    { token: signIn(env, CREATOR) })).body;
+  // 2.00 from the good order. The refunded one contributed nothing either way.
+  eq('our cut is the good order alone', books.ourCut, 2);
+}
+
+section('a basket paid from another phone owes the wallet that paid');
+{
+  // The basket is made while signed in on a laptop and paid by scanning the
+  // code with a phone -- which is what the code is for. The debt has to name
+  // the wallet the money actually left, or the refund goes to somebody who
+  // never paid and the correct one is refused.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const two = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: one.ref }, { kind: 'booking', ref: two.ref }], ...who } })).body;
+
+  // Just past the hold, so the basket lapses but is still inside the window
+  // the poll looks back over. Both hours are then sold to somebody else, so
+  // neither line can be honoured when the basket is finally paid.
+  advance(25 * MIN);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const ot = signIn(env, OTHER);
+  for (const at of [slots[0].starts, slots[2].starts]) {
+    const mine = (await call(env, 'POST', '/api/booking/hold',
+      { token: ot, body: { type: 'coaching', startsAt: at, site: 'nova', ...who } })).body;
+    const s2 = pay({ from: OTHER, usdc: mine.payeeUsdc, to: CREATOR, reference: mine.reference,
+      also: { to: TREASURY, usdc: mine.feeUsdc } });
+    await call(env, 'POST', '/api/booking/confirm', { token: ot, body: { ref: mine.ref, signature: s2 } });
+  }
+
+  // PHONE pays, not BUYER -- and so it settles through the poll. Confirm
+  // checks the payment came from the signed-in wallet, which is precisely
+  // what paying from a second device is not.
+  pay({ from: PHONE, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  await call(env, 'GET', '/api/cart/watch?ref=' + cart.ref);
+
+  const debts = env._db.prepare(
+    'SELECT * FROM refunds_owed WHERE group_ref = ?'
+  ).all(cart.ref);
+  eq('both lines are owed back', debts.length, 2);
+  ok('owed to the wallet the money left, not the one signed in',
+    debts.every((d) => d.buyer === PHONE), debts.map((d) => d.buyer).join(','));
+  eq('for the whole basket share, since nothing stood',
+    debts.reduce((n, d) => n + d.usdc, 0), 4_000_000);
+}
+
+section('a debt that could not be written is written on the next pass, once');
+{
+  // The lines are set to 'refund' and the debts written after. If that write
+  // fails the lines are no longer 'expired', so nothing looked at them again
+  // and the debt was never written -- the same gap as a half-finished
+  // settlement. The repair must also not hand back more than we took: a pass
+  // that starts its tally from zero gives the whole pot to whatever is left.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const two = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: one.ref }, { kind: 'booking', ref: two.ref }], ...who } })).body;
+
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  env.DB.failBefore(/INSERT OR IGNORE INTO refunds_owed/);
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } })
+    .catch(() => {});
+
+  const refunded = env._db.prepare(
+    "SELECT ref FROM bookings WHERE group_ref = ? AND status = 'refund'"
+  ).all(cart.ref);
+  eq('the lines are refunded', refunded.length, 2);
+  const none = env._db.prepare(
+    'SELECT COUNT(*) AS n FROM refunds_owed WHERE ref IN (SELECT ref FROM bookings WHERE group_ref = ?)'
+  ).get(cart.ref);
+  eq('and the debt did not get written', none.n, 0);
+
+  await runScheduled(env);
+  const after = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE ref IN ' +
+    '(SELECT ref FROM bookings WHERE group_ref = ?)'
+  ).get(cart.ref);
+  eq('the next pass writes it', after.n, 2);
+  eq('for exactly what we took, no more', after.t, 4_000_000);
+
+  // And again, to be sure the repair is not itself repeatable upwards.
+  await runScheduled(env);
+  const twice = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE ref IN ' +
+    '(SELECT ref FROM bookings WHERE group_ref = ?)'
+  ).get(cart.ref);
+  eq('a third pass adds nothing', twice.n, 2);
+  eq('and still totals what we took', twice.t, 4_000_000);
+}
+
+section('a basket with one line good and one refunded owes only that line');
+{
+  // The refund pass runs before the good lines are marked paid, so a line
+  // that is perfectly fine still reads 'expired' while the debt is worked out.
+  // Read as "nothing is left standing", the refunded line was handed the WHOLE
+  // basket share: the creator's entire cut given back over one line of two.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const keep = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const lose = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: keep.ref }, { kind: 'booking', ref: lose.ref }], ...who } })).body;
+  eq('our share of the basket', cart.feeUsdc, 4_000_000);
+
+  // The hold lapses, and only the SECOND hour is sold to somebody else. The
+  // first is still free when the basket is finally paid.
+  advance(25 * MIN);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const ot = signIn(env, OTHER);
+  const theirs = (await call(env, 'POST', '/api/booking/hold',
+    { token: ot, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const s2 = pay({ from: OTHER, usdc: theirs.payeeUsdc, to: CREATOR, reference: theirs.reference,
+    also: { to: TREASURY, usdc: theirs.feeUsdc } });
+  await call(env, 'POST', '/api/booking/confirm', { token: ot, body: { ref: theirs.ref, signature: s2 } });
+
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } });
+
+  eq('the free hour is booked', row(env, 'bookings', keep.ref).status, 'paid');
+  eq('and the sold one is refunded', row(env, 'bookings', lose.ref).status, 'refund');
+
+  const debts = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?'
+  ).get(cart.ref);
+  eq('one debt, for the refunded line alone', debts.n, 1);
+  eq("and only that line's share of our cut", debts.t, 2_000_000);
+
+  // 4.00 taken on the basket, less the 2.00 we are holding for the refunded
+  // line, plus 2.00 on the hour the storefront then sold to somebody else --
+  // a real sale of theirs, earning a share like any other.
+  const books = (await call(env, 'GET', '/api/site/earnings?site=nova',
+    { token: signIn(env, CREATOR) })).body;
+  eq('so the figure counts what stood and not what is owed back', books.ourCut, 4);
+}
+
+section('a repair with one debt already written adds only the rest');
+{
+  // One line's debt recorded and another's missing is the state the repair
+  // exists for. The natural way in is a hold landing between the two passes,
+  // which leaves a line 'expired' for the next sweep to refund -- a race, so
+  // the state is set up directly here rather than raced for.
+  //
+  // What matters is the arithmetic: a pass that starts its tally at zero hands
+  // the rest of the pot to whatever it is looking at, so the two together came
+  // to more than we ever took.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const two = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: one.ref }, { kind: 'booking', ref: two.ref }], ...who } })).body;
+
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } });
+  const both = env._db.prepare('SELECT COUNT(*) AS n FROM refunds_owed WHERE group_ref = ?').get(cart.ref);
+  eq('both debts are there to begin with', both.n, 2);
+
+  // Take one away: a line sent back with nothing recorded against it.
+  env._db.prepare('DELETE FROM refunds_owed WHERE ref = ?').run(two.ref);
+  const half = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?'
+  ).get(cart.ref);
+  eq('one debt left', half.n, 1);
+  eq('for half the pot', half.t, 2_000_000);
+
+  await runScheduled(env);
+  const fixed = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?'
+  ).get(cart.ref);
+  eq('the missing one is written', fixed.n, 2);
+  eq('and the two together are still exactly what we took', fixed.t, 4_000_000);
 }
 
 finish();
