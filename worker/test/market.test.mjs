@@ -208,6 +208,13 @@ section('an empty answer from the provider does not stick');
   advance(61 * MIN);
   await runScheduled(env2);
   eq('nor does an answer with no prices wipe it', await points(env2, SOL), 1);
+  chain.gtCalls = [];
+  for (let i = 0; i < 5; i++) await points(env2, SOL);
+  eq('and the next visitors do not each ask again', asked(), 0);
+  chain.gt = answers(() => found(SOL), candle);
+  advance(61 * MIN);
+  await points(env2, SOL);
+  eq('one does an hour later', asked(), 1);
 
   const env3 = freshEnv(), odd = wallet(4242);
   chain.gt = answers(none, candle);

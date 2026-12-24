@@ -7253,6 +7253,9 @@ async function chartRead(env, mint, cron) {
   try { have = await marketGet(env, 'chart:' + mint); } catch (e) { return null; }
   if (have && Date.now() - have.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return have;
   const kept = have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  // An answer with no prices leaves the old chart up; do not ask again for every visitor.
+  const tried = kept && await marketGet(env, 'chart:tried:' + mint);
+  if (tried && Date.now() - tried.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return kept;
   const movers = await marketGet(env, 'movers');
   const row = ((movers && movers.value) || []).find(function (t) { return t.mint === mint; });
   const known = row || SWAP_TOKENS.some(function (t) { return t.mint === mint; });
@@ -7285,7 +7288,9 @@ async function chartRead(env, mint, cron) {
     const body = await gtFetch(env, '/networks/solana/pools/' + pool +
       '/ohlcv/hour?aggregate=1&limit=720&currency=usd&token=' + mint);
     const points = chartFrom(body, Date.now());
-    return !points.length && drawn ? drawn : await marketPut(env, 'chart:' + mint, points);
+    if (points.length || !drawn) return await marketPut(env, 'chart:' + mint, points);
+    await marketPut(env, 'chart:tried:' + mint, 1);
+    return drawn;
   } catch (e) {
     await logError(env, 'market', 'chart: ' + (e && e.message));
     return kept;
