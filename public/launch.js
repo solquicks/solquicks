@@ -63,12 +63,11 @@
   }
 
   // ── the pitch ──────────────────────────────────────────────────────────
-  function paintEarns() {
-    // Not sliced. It was capped at six, which quietly dropped whichever
-    // features were added last — Mine Bitcoin, Travel and Games were all
-    // missing from the pitch while being the newest things to show off.
-    $('earns').innerHTML = FEATURES.filter((f) => f.earns).map((f) =>
-      '<div class="earn"><b>' + esc(f.name) + '</b><span>' + esc(f.blurb) + '</span></div>').join('');
+  function paintFeatures() {
+    const live = FEATURES.filter((f) => f.live).map((f) => f.name);
+    const soon = FEATURES.filter((f) => !f.live).map((f) => f.name);
+    $('feats-live').innerHTML = live.map((n) => '<li>' + esc(n) + '</li>').join('');
+    $('feats-soon').textContent = soon.length ? 'On the way: ' + soon.join(', ') + '.' : '';
   }
 
   async function checkCode() {
@@ -1339,7 +1338,7 @@
     TOKENS_LIVE = !!(r.body && r.body.tokensLive);
     TOKEN_MAX = (r.body && r.body.tokenMaxPct) || TOKEN_MAX;
     PLATFORM = (r.body && r.body.platformPct) || PLATFORM;
-    paintEarns();
+    paintFeatures();
     paintSocials();
     bindLook();
     paintFeats();
