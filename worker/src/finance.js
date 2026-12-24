@@ -273,13 +273,16 @@ async function walletHistory(d, env, wallet, before) {
 // ── token safety ────────────────────────────────────────────────────────────
 // Token-2022 extensions that let someone other than the holder act on the
 // holder's tokens, or that change what a transfer does.
+// `issuer` marks a power a regulated issuer is expected to hold. The swap page
+// tucks those behind a line that says so, and shows everything else, so a check
+// nobody marked is always seen.
 const RISKY_EXTENSIONS = {
-  permanentDelegate: { level: 'high', text: 'Someone can move or burn tokens out of any wallet (permanent delegate)' },
-  transferHook: { level: 'medium', text: 'Every transfer runs a program the team controls (transfer hook)' },
-  pausableConfig: { level: 'medium', text: 'The team can pause all transfers' },
-  defaultAccountState: { level: 'medium', text: 'New token accounts can start frozen' },
+  permanentDelegate: { level: 'high', issuer: true, text: 'Someone can move or burn tokens out of any wallet (permanent delegate)' },
+  transferHook: { level: 'medium', issuer: true, text: 'Every transfer runs a program the team controls (transfer hook)' },
+  pausableConfig: { level: 'medium', issuer: true, text: 'The team can pause all transfers' },
+  defaultAccountState: { level: 'medium', issuer: true, text: 'New token accounts can start frozen' },
   nonTransferable: { level: 'medium', text: 'This token cannot be transferred at all' },
-  mintCloseAuthority: { level: 'low', text: 'The mint can be closed by its authority' },
+  mintCloseAuthority: { level: 'low', issuer: true, text: 'The mint can be closed by its authority' },
 };
 
 async function tokenSafety(d, env, mint) {
@@ -293,11 +296,13 @@ async function tokenSafety(d, env, mint) {
   if (!parsed || parsed.type !== 'mint') return null;
   const m = parsed.info;
   const checks = [];
-  const flag = function (level, text) { checks.push({ level: level, text: text }); };
+  const flag = function (level, text, issuer) {
+    checks.push(issuer ? { level: level, text: text, issuer: true } : { level: level, text: text });
+  };
 
-  if (m.mintAuthority) flag('medium', 'The team can still mint more');
+  if (m.mintAuthority) flag('medium', 'The team can still mint more', true);
   else checks.push({ level: 'ok', text: 'No one can mint more' });
-  if (m.freezeAuthority) flag('medium', 'The team can freeze your tokens');
+  if (m.freezeAuthority) flag('medium', 'The team can freeze your tokens', true);
   else checks.push({ level: 'ok', text: 'No one can freeze your tokens' });
 
   const extensions = [];
@@ -318,7 +323,7 @@ async function tokenSafety(d, env, mint) {
       continue;
     }
     const risk = RISKY_EXTENSIONS[name];
-    if (risk) flag(risk.level, risk.text);
+    if (risk) flag(risk.level, risk.text, risk.issuer);
   }
 
   const t = infoMap[mint];

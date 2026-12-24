@@ -1094,11 +1094,11 @@ const RATE_RULES = [
   // Live GeckoTerminal calls from a route, site-wide: its free tier counts per
   // IP, and a Worker's IPs are shared, so the cron is meant to do the fetching.
   { match: ['market:refresh'], name: 'marketrefresh', by: 'global', limit: 4, windowMs: 60000 },
-  // The key allows 10,000 calls a month and the cron spends about 6,000 of them.
+  // The key allows 10,000 calls a month and the cron spends about 6,700 of them.
   // Everything a page view can set off shares what is left, and a token nobody
   // has heard of can only use half of it.
-  { match: ['market:daily'], name: 'marketdaily', by: 'global', limit: 120, windowMs: 86400000 },
-  { match: ['market:stranger'], name: 'marketstranger', by: 'global', limit: 60, windowMs: 86400000 },
+  { match: ['market:daily'], name: 'marketdaily', by: 'global', limit: 100, windowMs: 86400000 },
+  { match: ['market:stranger'], name: 'marketstranger', by: 'global', limit: 50, windowMs: 86400000 },
   { match: ['/api/market/chart'], name: 'chartread', by: 'ip', limit: 40, windowMs: 60000 },
   { match: ['/api/booking/watch', '/api/banner/watch', '/api/bundle/watch'], name: 'paywatch', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/quote'], name: 'swapquote', by: 'ip', limit: 90, windowMs: 60000 },
@@ -7212,6 +7212,7 @@ async function marketPut(env, key, value) {
 }
 
 const CHART_FRESH_MS = 60 * 60000;
+const CHART_CRON_MS = 45 * 60000;               // so the cron renews SOL before a visitor has to
 const CHART_STALE_MS = 6 * 3600000;
 
 /// Hourly closing prices as [seconds, price], oldest first. A candle is stamped
@@ -7229,15 +7230,16 @@ function chartFrom(body, now) {
 /// A month of prices for one token, shared by everybody who looks at it. One
 /// call answers the day, the week and the month, at most once an hour. When
 /// the day's calls are spent the last copy is served, and then none.
-async function chartRead(env, mint) {
+async function chartRead(env, mint, cron) {
   let have = null;
   try { have = await marketGet(env, 'chart:' + mint); } catch (e) { return null; }
-  if (have && Date.now() - have.at < CHART_FRESH_MS) return have;
+  if (have && Date.now() - have.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return have;
   const kept = have && Date.now() - have.at < CHART_STALE_MS ? have : null;
   const movers = await marketGet(env, 'movers');
   const row = ((movers && movers.value) || []).find(function (t) { return t.mint === mint; });
   const known = row || SWAP_TOKENS.some(function (t) { return t.mint === mint; });
   const spent = async function () {
+    if (cron) return false;
     return (!known && await rateLimited(null, env, 'market:stranger', null)) ||
       await rateLimited(null, env, 'market:daily', null);
   };
@@ -7286,12 +7288,25 @@ async function refreshMarketKey(env, key) {
   return marketPut(env, key, value);
 }
 
-/// The snapshot the site reads, four small calls every half hour. The token
+/// The snapshots the site reads, four small calls every half hour and SOL's
+/// chart every hour. The token
 /// and trending snapshots are only for pages opened before "What's moving"
 /// replaced them, so they are refreshed when one of those asks.
 async function refreshMarket(env) {
   try { await refreshMarketKey(env, 'movers'); }
   catch (e) { await logError(env, 'market', 'movers: ' + (e && e.message)); }
+  // The pair the page opens on, so its chart never depends on the day's budget.
+  await chartRead(env, SOL_MINT, true);
+}
+
+/// "What's moving", from the cron alone: four calls a time is too many to let a
+/// page view retry while the provider is half down. Hours-old moves are not
+/// what is moving, so an old list is not served.
+async function moversRead(env) {
+  try {
+    const have = await marketGet(env, 'movers');
+    return have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  } catch (e) { return null; }
 }
 
 /// The snapshot, refreshed live only when it is missing or stale and the
@@ -7301,7 +7316,7 @@ async function marketRead(env, key) {
   try { have = await marketGet(env, key); } catch (e) { /* table missing or D1 down */ }
   if (have && Date.now() - have.at < MARKET_FRESH_MS) return have;
   if (await rateLimited(null, env, 'market:refresh', null)) return have;
-  if (key !== 'movers' && await rateLimited(null, env, 'market:daily', null)) return have;
+  if (await rateLimited(null, env, 'market:daily', null)) return have;
   try { return await refreshMarketKey(env, key); }
   catch (e) {
     await logError(env, 'market', key + ': ' + (e && e.message));
@@ -8367,7 +8382,7 @@ export default {
         const hit = await cache.match(cacheKey);
         if (hit) return json(request, env, await hit.json());
 
-        const snap = await marketRead(env, key);
+        const snap = key === 'movers' ? await moversRead(env) : await marketRead(env, key);
         if (!snap) return json(request, env, { error: 'market data is unavailable right now' }, 503);
         const body = window
           ? { window: window, pools: snap.value, at: snap.at, source: 'GeckoTerminal' }

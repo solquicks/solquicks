@@ -42,7 +42,12 @@ export interface HistoryTx {
 }
 export interface HistoryAnswer { wallet: string; transactions: HistoryTx[]; next: string | null }
 
-export interface SafetyCheck { level: 'ok' | 'low' | 'medium' | 'high'; text: string }
+export interface SafetyCheck {
+  level: 'ok' | 'low' | 'medium' | 'high';
+  text: string;
+  /** A power a regulated issuer is expected to hold. */
+  issuer?: boolean;
+}
 export interface SafetyAnswer {
   mint: string; program: string; decimals: number; supply: string;
   mintAuthority: string | null; freezeAuthority: string | null; extensions: string[]; xstock: boolean;

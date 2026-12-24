@@ -27,9 +27,9 @@ const CAUTION = { tier: 'caution', label: 'Be careful', note: null, warnings: ['
 // itself in two places at once.
 const SAFETY = {
   stablecoin: { mint: USDC.mint, summary: 'issuer', issuerKind: 'stablecoin',
-    checks: [{ level: 'medium', text: 'The team can still mint more' }, { level: 'medium', text: 'The team can freeze your tokens' }] },
+    checks: [{ level: 'medium', issuer: true, text: 'The team can still mint more' }, { level: 'medium', issuer: true, text: 'The team can freeze your tokens' }] },
   memecoin: { mint: USDC.mint, summary: 'caution', issuerKind: null,
-    checks: [{ level: 'medium', text: 'The team can still mint more' }, { level: 'medium', text: 'The team can freeze your tokens' }] },
+    checks: [{ level: 'medium', issuer: true, text: 'The team can still mint more' }, { level: 'medium', issuer: true, text: 'The team can freeze your tokens' }] },
 };
 
 const worker = (safety, verdict) => (p) => {
@@ -123,6 +123,21 @@ const load = async (safety, verdict) => {
   ok('and still says to be careful', /be careful/i.test(v.text));
   ok('listing the powers that are on without a tap', /mint more/i.test(v.text) && /freeze/i.test(v.text));
   eq('no page errors', b.errors.length, 0);
+  await b.close();
+}
+
+// An issuer's usual powers fold; anything else about the token never does.
+for (const [name, issuerKind, level, text] of [
+  ['a paused stock', 'xstock', 'high', 'Transfers are paused right now'],
+  ['a stock with thin liquidity', 'xstock', 'medium', 'Thin liquidity — selling may move the price a lot'],
+  ['a dollar with a fee', 'stablecoin', 'high', 'Every transfer pays a 6% fee to the team'],
+  ['a check nobody marked', 'stablecoin', 'low', 'Something new'],
+]) {
+  const b = await load(ISSUER, { mint: USDC.mint, summary: 'issuer', issuerKind, extensions: ['permanentDelegate'],
+    checks: [{ level: 'medium', issuer: true, text: 'The team can freeze your tokens' }, { level, text }] });
+  const t = await b.page.$eval('#sw-safety', (e) => e.innerText);
+  ok(name + ' says so without a tap', t.includes(text) && !t.includes('The team can freeze your tokens'), t);
+  ok(name + ': and that it can be taken back', /freeze or take back/.test(t), t);
   await b.close();
 }
 

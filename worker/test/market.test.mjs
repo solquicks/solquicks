@@ -149,9 +149,25 @@ section('a token\'s chart: one call, shared, inside a budget');
   chain.gt = (url) => /\/tokens\//.test(url.pathname) ? { data: [] } : trendingBody(standardPools());
   chain.gtCalls = [];
   for (let i = 0; i < 70; i++) { if (i % 30 === 29) advance(MIN); await call(env, 'GET', '/api/market/chart?mint=' + wallet(1000 + i)); }
-  eq('unknown tokens can only spend half the day\'s calls', chain.gtCalls.length, 60);
-  await call(env, 'GET', '/api/market/chart?mint=' + SOL);
-  eq('so SOL still gets its chart', chain.gtCalls.length, 61);
+  eq('unknown tokens can only spend half the day\'s calls', chain.gtCalls.length, 50);
+  await call(env, 'GET', '/api/market/chart?mint=' + USDC);
+  eq('so a listed token still gets its chart', chain.gtCalls.length, 51);
+}
+{
+  // The day's calls all gone: the pair the page opens on still has its chart.
+  const env = freshEnv();
+  chain.gt = (url) => /\/ohlcv\//.test(url.pathname) ? { data: { attributes: { ohlcv_list: [[Math.floor(Date.now() / 1000) - 3600, 1, 1, 1, 60, 1]] } } }
+    : /\/tokens\//.test(url.pathname) ? { data: [{ attributes: { address: wallet(801), reserve_in_usd: '5' }, relationships: { base_token: { data: { id: 'solana_' + SOL } }, quote_token: { data: { id: 'solana_' + USDC } } } }] }
+      : trendingBody(standardPools());
+  const day = Math.floor(Date.now() / 86400000);
+  await env.DB.prepare('INSERT INTO rate_limits (k, n, expires) VALUES (?, 500, ?)').bind('marketdaily:all:' + day, (day + 1) * 86400000).run();
+  await runScheduled(env);
+  chain.gtCalls = [];
+  eq('SOL\'s chart is kept by the cron, outside the visitors\' budget',
+    (await call(env, 'GET', '/api/market/chart?mint=' + SOL)).body.points.length, 1);
+  await call(env, 'GET', '/api/market/tokens');
+  await call(env, 'GET', '/api/market/chart?mint=' + USDC);
+  eq('and nothing else is asked for', chain.gtCalls.length, 0);
 }
 
 section('the cron writes the snapshot; page views read it');
@@ -160,7 +176,7 @@ section('the cron writes the snapshot; page views read it');
   geckoUp();
   chain.gtCalls = [];
   await runScheduled(env);
-  eq('four calls per run', chain.gtCalls.length, 4);
+  eq('four calls per run, and SOL\'s chart', chain.gtCalls.filter((u) => /pools\?/.test(u) && !/tokens/.test(u)).length + '+' + chain.gtCalls.filter((u) => /tokens\/|ohlcv/.test(u)).length, '4+1');
   eq('three of them the busiest pools', chain.gtCalls.filter((u) => /pools\?sort=h24_volume_usd_desc&page=[123]&/.test(u)).length, 3);
 
   chain.gtCalls = [];
@@ -189,6 +205,24 @@ section('the cron writes the snapshot; page views read it');
 
   const bad = await call(env, 'GET', '/api/market/trending?window=7d');
   eq('an unknown window is refused', bad.status, 400);
+}
+
+section('a half-broken provider cannot spend the month');
+for (const [name, gt] of [
+  ['one page refused', (url) => /trending/.test(url.pathname) ? new Response('', { status: 429 }) : trendingBody([pool(1)])],
+  ['nothing qualifies', () => trendingBody([])]
+]) {
+  const env = freshEnv();
+  geckoUp();
+  await runScheduled(env);
+  advance(41 * MIN);
+  chain.gt = gt;
+  chain.gtCalls = [];
+  for (let i = 0; i < 60; i++) { env._cache = freshEnv()._cache; advance(MIN / 2); await call(env, 'GET', '/api/market/movers'); }
+  eq(name + ': half an hour of visitors makes no calls', chain.gtCalls.length, 0);
+  advance(6 * 60 * MIN);
+  env._cache = freshEnv()._cache;
+  eq(name + ': and a list hours old is not called moving', (await call(env, 'GET', '/api/market/movers')).status, 503);
 }
 
 section('one page failing keeps the last good list');
@@ -243,7 +277,7 @@ section('with a CoinGecko Demo key, the same calls go to CoinGecko under that ke
   geckoUp();
   chain.gtCalls = []; chain.gtKeys = [];
   await runScheduled(env);
-  eq('still four calls per run', chain.gtCalls.length, 4);
+  eq('still four calls per run, and a try at SOL\'s chart', chain.gtCalls.length, 5);
   ok('all to CoinGecko onchain', chain.gtCalls.every((u) => u.startsWith('https://api.coingecko.com/api/v3/onchain/')), chain.gtCalls[0]);
   ok('each with the key header', chain.gtKeys.every((k) => k === 'demo-test-key'));
   ok('same paths as GeckoTerminal', /\/onchain\/networks\/solana\/trending_pools\?duration=24h/.test(chain.gtCalls.join(' ')));
