@@ -299,14 +299,19 @@ off, no monthly. The name of each is the user's own choice.
 | Fox | $200 | $400 | $500 |
 | Founder | $500 | $1,000 | $1,200 |
 
-- **Scout** — free. A `<slug>.solquicks.com` subdomain, **all nine features**,
-  and **we take 50% of everything the site earns**. The user confirmed
+- **Scout** — free. A `<slug>.solquicks.com` subdomain, **every feature**, and
+  **we take 50% of everything the site earns**. The user confirmed
   "everything": swaps, bookings, merch and ads alike.
-- **Pro** — own domain, **Swap free of charge** plus **any three** of the other
-  eight features.
-- **Fox** — own domain, all nine features.
-- **Founder** — all nine, plus **three years of domain renewal included in the
-  price**; renewals start being charged again after those three years.
+- **Pro** — own domain, **Swap free of charge** plus **any three** of the rest.
+- **Fox** — own domain, every feature.
+- **Founder** — every feature, plus **three years of domain renewal included
+  in the price**; renewals start being charged again after those three years.
+
+> **Do not hard-code how many features there are.** It is eleven today and the
+> list grows as partner projects join, so "all nine" in an earlier draft of
+> this section was already wrong. Count `LAUNCH_FEATURES`, and write the page
+> copy so a new feature needs no edit to it. Pro's **three** is a real number
+> and stays; the size of the set it is chosen from is not.
 - **Paid tiers are 1% of revenue**, as §4.0 already said.
 - Batch sizes are **per tier**: 100 of each at batch 1 prices, then 300 of each,
   then open. Counted server-side, like the "first 100" above, because a
@@ -316,6 +321,15 @@ off, no monthly. The name of each is the user's own choice.
 > follow that rule (Fox and Founder double at batch 2). The figures above are
 > what they confirmed explicitly, including Fox at $500 for batch 3, which they
 > corrected from $600. Use the table, not the rule.
+
+**Invite codes — changed 2026-12-24.** Signing up needs **no code at all**.
+Codes become **discounts entered at checkout**: either waiving the setup fee or
+a few dollars off, handed out by QR at events. A code **never** discounts a
+domain or a renewal, because those cost us real money. The code system itself
+is designed later. Removing the requirement needs the safety work that goes
+with it — limits per wallet and per IP, a takedown switch, a longer reserved
+names list, and the chosen plan and revenue share written **server-side**, not
+sent by the page. Agree with the tracking session who builds that.
 
 **Open, and blocking any code:**
 
