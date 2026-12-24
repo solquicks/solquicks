@@ -114,6 +114,15 @@ section('how many plushies are left');
   chain.store = () => feed(100, 100);
   const done = await call(freshEnv(), 'GET', '/api/store');
   eq('a finished run reads as sold out', done.body.product.soldOut + ' ' + done.body.product.available, 'true 0');
+  ok('and sold out is not called a closed sale', done.body.product.saleEnded === false);
+
+  // The two are different claims and the page words them differently: a run
+  // the seller closed can have most of itself unsold.
+  chain.store = () => feed(8, 100, true);
+  const shut = await call(freshEnv(), 'GET', '/api/store');
+  eq('a closed run says so', shut.body.product.saleEnded, true);
+  eq('and cannot be bought', shut.body.product.soldOut, true);
+  eq('while still reporting what is left, not zero', shut.body.product.available, 92);
 
   // store.fun locked their API to browser requests on 2026-10-17 — a Worker gets
   // 403 whatever headers it sends — and the shop went to "stock unavailable"
@@ -124,7 +133,13 @@ section('how many plushies are left');
   eq('an outage still shows the plushie', down.status, 200);
   ok('rather than reporting nothing', !down.body.unavailable, JSON.stringify(down.body).slice(0, 80));
   eq('with the hand-kept numbers', down.body.product.sold + ' sold, ' + down.body.product.available + ' left', '8 sold, 92 left');
-  eq('and it is not sold out', down.body.product.soldOut, false);
+  // Checked against store.fun's own product page on 2026-12-24: the run is
+  // closed with 92 of 100 unsold. This assertion used to read "not sold out",
+  // which is how the site came to offer a plushie nobody could buy for two
+  // months -- the test agreed with the code and both were wrong about the
+  // shop. If the run reopens, change the fallback and this line together.
+  eq('and says the run is closed, because it is', down.body.product.saleEnded, true);
+  eq('so nothing offers it for sale', down.body.product.soldOut, true);
   eq('the price is still shown', down.body.product.priceUsdc, 40);
   ok('and it is marked as not live, so the log can say so', down.body.product.live === false);
 
@@ -133,12 +148,14 @@ section('how many plushies are left');
   chain.store = () => new Response('{"success":false,"error":{"code":"FORBIDDEN"}}', { status: 403 });
   const forbidden = await call(freshEnv(), 'GET', '/api/store');
   eq('a 403 from the feed shows the plushie too', forbidden.body.product.available, 92);
+  eq('and still says the run is closed', forbidden.body.product.saleEnded, true);
 
   // And when the feed comes back, the real numbers beat the fallback.
   chain.store = () => feed(31, 100);
   const back = await call(freshEnv(), 'GET', '/api/store');
   eq('a working feed is preferred', back.body.product.sold + ' sold', '31 sold');
   ok('and is marked live', back.body.product.live === true);
+  ok('and an open run is not called closed', back.body.product.saleEnded === false);
   chain.store = null;
 }
 

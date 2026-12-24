@@ -142,11 +142,13 @@ export default function Home({ onOpen, contact }: { onOpen: (tab: string) => voi
         if (!live || !p) return;
         setPlush({
           usdc: typeof p.priceUsdc === 'number' ? p.priceUsdc : PLUSHIE_USDC,
-          // Only "Sold out", and only when the store says so outright. A
-          // count of what is left is not on the page the user approved, and
-          // it would be stated with confidence at exactly the moments the
-          // store is not answering properly.
-          stock: p.soldOut === true ? 'Sold out' : null,
+          // Only a closed shop is named here, and only when the store says so
+          // outright. A count of what is left is not on the page the user
+          // approved, and it would be stated with confidence at exactly the
+          // moments the store is not answering properly. "Sale ended" and
+          // "Sold out" are not the same claim: this run is closed with most of
+          // it unsold, so saying sold out would be wrong about the stock.
+          stock: p.saleEnded === true ? 'Sale ended' : p.soldOut === true ? 'Sold out' : null,
         });
       } catch { /* the price above stands */ }
     })();

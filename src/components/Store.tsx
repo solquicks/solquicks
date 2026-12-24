@@ -17,10 +17,14 @@ const SLIDES = [
   { src: '/img/plushie-3.jpg', alt: 'quicks plushie back' },
 ];
 
-type Stock = { stock: string; progress: string; fill: string };
+type Stock = { stock: string; progress: string; fill: string; ended?: boolean };
 const PLACEHOLDER: Stock = {
-  stock: '93 available',
-  progress: '7 / 100',
+  // Shown for the moment before the shop answers. It says nothing about
+  // whether one can be bought, because that is the fact it would most likely
+  // be wrong about -- it used to read "93 available" for a run that has been
+  // closed since before this was written.
+  stock: '',
+  progress: '—',
   fill: '',
 };
 // Not a fallback: leaving the typed-in numbers up when the shop can't be
@@ -35,7 +39,11 @@ async function loadStock(): Promise<Stock> {
   const p = await loadShopProduct();
   if (!p || !p.quantity) return UNKNOWN;
   stockCache = {
-    stock: p.soldOut ? 'Sold out' : p.available + ' available',
+    // A closed run is not a sold-out one: most of this run is still unsold.
+    // "Sold out" would be wrong about the stock and "92 available" wrong about
+    // whether anybody can have one, so each case gets its own words.
+    stock: p.saleEnded ? 'Sale ended' : p.soldOut ? 'Sold out' : p.available + ' available',
+    ended: p.saleEnded === true || p.soldOut === true,
     progress: p.sold + ' / ' + p.quantity,
     fill: Math.min(100, ((p.sold || 0) / p.quantity) * 100) + '%',
   };
@@ -93,7 +101,7 @@ function Plushie({ active }: { active: boolean }) {
           </div>
         </div>
         <a href="https://store.fun/quicks/quicks-plushie" target="_blank" rel="noopener" className="buy-btn">
-          Buy Now →
+          {stock.ended ? 'See on store.fun →' : 'Buy Now →'}
         </a>
         <div className="run-by">
           <span className="run-by-mark">
