@@ -2982,4 +2982,52 @@ section('an unproved domain is not shown as the site address');
   eq('once proved, it is', (await call(env, 'GET', '/api/site?slug=ripple')).body.site.domain, 'theirs.com');
 }
 
+section('an older domain, stored before proofs existed');
+{
+  // Migration 027 leaves domain_proof null on rows that already carried a
+  // domain, and the check route then told their creator to publish the word
+  // "null". It issues one instead of making them disconnect and re-claim.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: 'theirs.com' });
+  env._db.prepare('UPDATE sites SET domain_proof = NULL WHERE slug = ?').run('ripple');
+
+  chain.dns = () => [];
+  const first = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  const issued = env._db.prepare('SELECT domain_proof FROM sites WHERE slug = ?').get('ripple').domain_proof;
+  ok('a token is issued on the spot', /^[0-9a-f]{32}$/.test(issued || ''), String(issued));
+  eq('and the record asks for that token', first.body.record.value, 'solquicks-site-verification=' + issued);
+  ok('never for the word null', !/null/.test(first.body.record.value), first.body.record.value);
+
+  chain.dns = () => ['solquicks-site-verification=' + issued];
+  eq('which then proves it',
+    (await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token })).body.verified, true);
+}
+
+section('a record that has gone is noticed in a day, not a fortnight');
+{
+  // The second look used to be a week after the first, so a record removed on
+  // day one went on serving until day sixteen.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+  const claim = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'ripple', domain: 'theirs.com' }, token });
+  chain.dns = () => [claim.body.record.value];
+  await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+
+  advance(8 * 24 * HOUR);
+  chain.dns = () => [];
+  await runScheduled(env);
+  const afterFirst = (await call(env, 'GET', '/api/site?host=theirs.com')).body.site;
+  eq('one miss still leaves it serving', afterFirst && afterFirst.slug, 'ripple');
+
+  // A day later, not a week.
+  advance(25 * HOUR);
+  await runScheduled(env);
+  eq('and the next day it stops', (await call(env, 'GET', '/api/site?host=theirs.com')).body.site, null);
+}
+
 finish();

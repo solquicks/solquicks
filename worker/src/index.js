@@ -3574,6 +3574,11 @@ const DOMAIN_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
 /// Two looks in a row with no record before a live domain is taken down. One
 /// is not enough: a single bad answer should never cost somebody their address.
 const DOMAIN_MISSES_ALLOWED = 2;
+/// How soon to look again once a look has already come back empty. A week
+/// between the two means a record taken out on day 1 goes on serving until
+/// day 16, which is far too long -- and longer still if proof ever grants
+/// sign-in as well as routing.
+const DOMAIN_MISS_RECHECK_MS = 24 * 60 * 60 * 1000;
 /// How long a domain may go on being unanswerable before we stop serving it.
 /// Dead nameservers answer "could not tell" for ever, so without a limit such a
 /// domain is proved for good by never replying. Warned about well before.
@@ -3597,9 +3602,10 @@ async function recheckDomains(env) {
   const rows = await env.DB.prepare(
     'SELECT slug, domain, domain_proof, domain_misses, domain_unknown_since FROM sites ' +
     'WHERE domain IS NOT NULL AND domain_verified_at IS NOT NULL ' +
-    'AND COALESCE(domain_checked_at, domain_verified_at) < ? ' +
+    'AND COALESCE(domain_checked_at, domain_verified_at) < ' +
+    'CASE WHEN domain_misses > 0 THEN ? ELSE ? END ' +
     'ORDER BY COALESCE(domain_checked_at, domain_verified_at) ASC LIMIT 5'
-  ).bind(now - DOMAIN_RECHECK_MS).all();
+  ).bind(now - DOMAIN_MISS_RECHECK_MS, now - DOMAIN_RECHECK_MS).all();
 
   let dropped = 0;
   for (const row of (rows.results || [])) {
@@ -10516,6 +10522,25 @@ export default {
         ).bind(site).first();
         if (!row || !row.domain) return json(request, env, { error: 'no domain to check' }, 400);
         if (row.domain_verified_at) return json(request, env, { ok: true, domain: row.domain, verified: true });
+
+        // A domain stored before proofs existed has none, and this route would
+        // otherwise tell its creator to publish the word "null". Issue one now
+        // rather than making them disconnect and claim the same name again.
+        if (!row.domain_proof) {
+          const fresh = newDomainProof();
+          const got = await env.DB.prepare(
+            'UPDATE sites SET domain_proof = ? WHERE slug = ? AND domain = ? AND domain_proof IS NULL'
+          ).bind(fresh, site, row.domain).run();
+          if ((got.meta && got.meta.changes) !== 1) {
+            return json(request, env, { ok: false, verified: false, status: 'changed',
+              reason: 'that domain changed while we were checking it — try again' });
+          }
+          row.domain_proof = fresh;
+          return json(request, env, { ok: false, verified: false, status: 'missing',
+            reason: 'here is the record to add — DNS can take a while',
+            record: { type: 'TXT', host: DOMAIN_PROOF_HOST + '.' + row.domain,
+              value: DOMAIN_PROOF_PREFIX + fresh } });
+        }
 
         const proved = await domainProved(row.domain, row.domain_proof);
         // Could not tell is its own answer. Telling a creator their domain is
