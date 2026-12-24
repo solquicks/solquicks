@@ -224,7 +224,13 @@ section('the domain, asked of the registry rather than guessed');
   chain.rdap = registries;
 
   await create(env, {});
-  eq('a domain already claimed here is taken', (await domain(env, 'ripple.io')).body.status, 'taken');
+  // An unproved claim used to reserve the name here. It no longer does: the
+  // unique index covers proved domains only, so somebody typing a name into
+  // the form cannot stop its real owner connecting it (migration 027).
+  eq('a claim nobody has proved reserves nothing', (await domain(env, 'ripple.io')).body.status, 'free');
+  env._db.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?').run(Date.now(), 'ripple');
+  eq('a domain a site has proved is taken', (await domain(env, 'ripple.io')).body.status, 'taken');
+  env._db.prepare('UPDATE sites SET domain_verified_at = NULL WHERE slug = ?').run('ripple');
 
   // .com is most of what anyone would type, and it used to come back unknown:
   // the old lookup went through a service that only ever answered with a
@@ -2622,6 +2628,116 @@ section('a month that loses an hour to the clocks still has every payment in it'
   eq('the first half-hour of March is in March', mar.body.total, 100);
   eq('the last half-hour of February is in February', feb.body.total, 100);
   eq('and neither month claims the other\'s', mar.body.payments + feb.body.payments, 2);
+}
+
+section('a domain the creator already owns');
+{
+  // The flow used to accept only an UNREGISTERED domain, which is the one
+  // thing a creator's own domain never is: it told them their own name
+  // belonged to somebody else and left Next disabled. `own=1` asks the
+  // question the creator is actually answering.
+  const env = freshEnv();
+  chain.rdap = registries;
+  const own = (n) => call(env, 'GET', '/api/launch/domain?own=1&name=' + encodeURIComponent(n));
+
+  eq('a domain they own reads as registered, not as a problem',
+    (await own('taken.com')).body.status, 'registered');
+  eq('and that is not an error to the page', (await own('taken.com')).body.reason, null);
+  const free = await own('zzq-fox-9183.com');
+  eq('one nobody owns cannot be theirs to connect', free.body.status, 'unregistered');
+  ok('and it says why', /nobody owns that yet/.test(free.body.reason || ''), free.body.reason);
+  // A registry that does not answer must stay "unknown" in both modes: told a
+  // domain is unregistered, a creator would think they had lost it.
+  chain.rdap = () => new Response('', { status: 500 });
+  eq('a registry that will not answer is unknown, not unregistered',
+    (await own('whatever.com')).body.status, 'unknown');
+}
+
+section('proving a domain, and what happens before it is proved');
+{
+  const env = freshEnv();
+  chain.rdap = registries;
+  const token = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+
+  const claim = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'ripple', domain: 'Shop.Ripple.IO' }, token });
+  eq('the claim is accepted', claim.body.ok, true);
+  eq('and the name is stored lower case', claim.body.domain, 'shop.ripple.io');
+  eq('but nothing is proved yet', claim.body.verified, false);
+  eq('and the record to add is spelled out', claim.body.record.host, '_solquicks.shop.ripple.io');
+  ok('with a token in its value', /^solquicks-site-verification=[0-9a-f]{32}$/.test(claim.body.record.value),
+    claim.body.record.value);
+
+  // The whole point of the proof: until it is there, the domain serves nothing.
+  const before = await call(env, 'GET', '/api/site?host=shop.ripple.io');
+  eq('an unproved domain serves no site at all', before.body.site, null);
+
+  // A resolver that will not answer is not the same as no record.
+  chain.dns = () => null;
+  const flaky = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  eq('a lookup that failed is unknown', flaky.body.status, 'unknown');
+  eq('and it does not count as proved', flaky.body.verified, false);
+
+  // A record that genuinely is not there yet.
+  chain.dns = () => [];
+  const missing = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  eq('no record yet is its own answer', missing.body.status, 'missing');
+  ok('and the record is repeated so they can fix it',
+    missing.body.record.value === claim.body.record.value, 'record not echoed');
+
+  // Somebody else's token on the domain proves nothing.
+  chain.dns = () => ['solquicks-site-verification=' + 'f'.repeat(32)];
+  const wrong = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  eq('a token we did not issue is not proof', wrong.body.verified, false);
+
+  // The real thing.
+  chain.dns = () => ['v=spf1 -all', claim.body.record.value];
+  const proved = await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token });
+  eq('the right record proves it', proved.body.verified, true);
+  eq('and it was read at the right name', chain.dnsCalls[chain.dnsCalls.length - 1], '_solquicks.shop.ripple.io');
+
+  const after = await call(env, 'GET', '/api/site?host=shop.ripple.io');
+  eq('now the domain serves the site', after.body.site && after.body.site.slug, 'ripple');
+  const www = await call(env, 'GET', '/api/site?host=www.shop.ripple.io');
+  eq('and www does too', www.body.site && www.body.site.slug, 'ripple');
+}
+
+section('a domain is not a way into somebody else\'s site');
+{
+  const env = freshEnv();
+  chain.rdap = registries;
+  chain.dns = () => [];
+  const mine = signIn(env, CREATOR);
+  await create(env, { domain: '' });
+
+  const other = wallet(9);
+  const theirs = signIn(env, other);
+  eq('somebody else cannot claim a domain for my site',
+    (await call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: 'x.com' }, token: theirs })).status, 403);
+  eq('nor check one', (await call(env, 'POST', '/api/site/domain/check', { body: { site: 'ripple' }, token: theirs })).status, 403);
+  eq('and signed out is not allowed either',
+    (await call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: 'x.com' } })).status, 401);
+
+  eq('nonsense is refused',
+    (await call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: 'not a domain' }, token: mine })).status, 400);
+
+  // Two sites cannot both prove the same name.
+  await call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: 'shared.com' }, token: mine });
+  env._db.prepare('UPDATE sites SET domain_verified_at = ? WHERE slug = ?').run(Date.now(), 'ripple');
+  await env._db.prepare(
+    "INSERT INTO sites (slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, invite_code, status, usdc_pct, token_pct, platform_pct, created_at) " +
+    "VALUES ('second', ?, 'Second', '@second', 't', '', '[]', '[]', '[]', 'INV-SECOND', 'live', 100, 0, 1, ?)"
+  ).run(other, Date.now());
+  const clash = await call(env, 'POST', '/api/site/domain',
+    { body: { site: 'second', domain: 'shared.com' }, token: theirs });
+  eq('the second site is turned away', clash.status, 409);
+
+  // Letting go of a domain is always allowed: a creator who has lost one must
+  // not be stuck pointing at it.
+  const drop = await call(env, 'POST', '/api/site/domain', { body: { site: 'ripple', domain: '' }, token: mine });
+  eq('a domain can be disconnected', drop.body.domain, null);
+  eq('and then it serves nothing', (await call(env, 'GET', '/api/site?host=shared.com')).body.site, null);
 }
 
 finish();

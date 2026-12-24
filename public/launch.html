@@ -283,6 +283,9 @@
     /* ── their look: four colours and a typeface ── */
     .looks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .looks .go { font-size: 0.86rem; padding: 8px 15px; }
+    /* Which address the creator picked, and which choice is not ready yet. */
+    .looks .go.on { background: var(--orange-soft); color: var(--ink); border-color: var(--orange); }
+    .looks .go[disabled] { opacity: 0.5; cursor: not-allowed; }
     .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
     .swatch span { display: block; font-size: 0.78rem; font-weight: 800; color: var(--ink-soft); margin-bottom: 5px; }
     .swatch input[type=color] {
@@ -625,9 +628,8 @@
       <!-- ── 4. domain ── -->
       <div class="card" id="s-domain" hidden>
         <div class="step-head"><span class="step-no">4</span><span class="step-title">Your address</span></div>
-        <p class="step-sub">Your site goes live straight away on a solquicks.com address. The domain
-           below is yours to tokenize on Solana with D3 — we check it against the registry now so you
-           know it is really free.</p>
+        <p class="step-sub">Every site gets a solquicks.com address, free, and it works the moment
+           you launch. If you already own a domain you can point it here as well.</p>
         <label class="fld">
           <span>Site address</span>
           <div class="row">
@@ -635,12 +637,24 @@
           </div>
         </label>
         <div class="msg" id="slug-msg"></div>
-        <label class="fld" style="margin-top:14px">
-          <span>Domain to tokenize</span>
-          <div class="row">
-            <input type="text" id="f-domain" placeholder="yourname.io" spellcheck="false" autocomplete="off"/>
-          </div>
-        </label>
+
+        <div class="step-title" style="font-size:1rem;margin-top:18px">Your own domain</div>
+        <div class="looks">
+          <button type="button" class="go ghost" id="dom-none" data-click="domainMode('none')">Just the solquicks.com address</button>
+          <button type="button" class="go ghost" id="dom-own" data-click="domainMode('own')">I already own one</button>
+          <button type="button" class="go ghost" id="dom-buy" disabled title="Not yet — we need a registrar account first">Buy one through us · soon</button>
+        </div>
+        <div id="dom-own-box" hidden>
+          <label class="fld" style="margin-top:12px">
+            <span>Your domain</span>
+            <div class="row">
+              <input type="text" id="f-domain" placeholder="yourname.com" spellcheck="false" autocomplete="off"/>
+            </div>
+          </label>
+          <p class="step-sub" style="margin-top:8px">You keep it where it is and you stay the owner. After
+             you launch we give you one DNS record to add, and your site answers on it once that record
+             is live. Nothing changes about your site until then.</p>
+        </div>
         <div class="msg" id="domain-msg"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('wallet')">Back</button>

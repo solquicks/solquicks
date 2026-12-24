@@ -257,6 +257,10 @@ CREATE TABLE IF NOT EXISTS sites (
   -- Null is the house look.
   brand TEXT,
   domain TEXT,
+  -- The creator's own domain is a claim until a TXT record proves it. An
+  -- unverified claim routes nothing and reserves nothing: see migration 027.
+  domain_proof TEXT,
+  domain_verified_at INTEGER,
   -- Their own opening hours. Null hours_tz means not set up, and a service
   -- that needs a time then offers none rather than offering mine.
   -- hours_days is a JSON array of weekday numbers, Sunday 0 to Saturday 6.
@@ -284,7 +288,9 @@ CREATE TABLE IF NOT EXISTS sites (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sites_wallet ON sites(wallet);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_domain ON sites(domain) WHERE domain IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_domain_verified
+  ON sites(domain) WHERE domain IS NOT NULL AND domain_verified_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_sites_domain_any ON sites(domain) WHERE domain IS NOT NULL;
 
 -- A bundle of sessions, bought at once and cheaper per session. The money
 -- lives here; each session redeemed from it is an ordinary row in `bookings`

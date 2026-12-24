@@ -1153,6 +1153,9 @@ const RATE_RULES = [
   { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
   // Tighter than the rest of the dashboard: this one moves where money goes.
   { match: ['/api/site/payout', '/api/site/payout/start', '/api/site/payee', '/api/site/payee/start', '/api/site/payee/cancel', '/api/site/pause'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
+  // Each check is a DNS lookup out to a resolver, and the button invites
+  // impatient clicking while a record propagates.
+  { match: ['/api/site/domain', '/api/site/domain/check'], name: 'sitedomain', by: 'ip', limit: 20, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
@@ -1522,7 +1525,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'merch-link-and-travel-wording-2026-12-24';
+const BUILD = 'your-own-domain-can-point-here-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3161,6 +3164,11 @@ const INVITE_CLAIM_MIN_USD = 10;
 const LAUNCH_TOKENS_LIVE = false;
 const LAUNCH_TOKEN_MAX_PCT = 49;
 const LAUNCH_DOMAIN_RE = /^[a-z0-9-]{2,63}\.[a-z]{2,24}$/;
+// A host a creator can point here, which is not the same thing. You register
+// an apex domain, so the check above stays apex-only; but you CONNECT any host
+// you control, and keeping the apex for an existing site while pointing
+// shop.example.com here is the ordinary case, not the exception.
+const SITE_HOST_RE = /^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,24}$/;
 const LAUNCH_PLATFORM_PCT = 1;
 // Names that must never become somebody's subdomain: they are either already
 // something here, or they are the kind of thing used to impersonate it.
@@ -3485,6 +3493,61 @@ async function domainTaken(env, name) {
   // can reach. Only reached when a registry we know of did not answer, so a
   // working direct route is never replaced by a slower indirect one.
   return await rdapAsk('https://rdap.org/domain/' + encodeURIComponent(name));
+}
+
+// ── a creator's own domain ────────────────────────────────────────────────
+//
+// Three ways a site gets an address, and only the first is built:
+//
+//   1. <slug>.solquicks.com, which every site gets and which needs nothing.
+//   2. A domain the creator already owns, pointed here and proved by a TXT
+//      record. Built below.
+//   3. A domain bought through us, with our markup. NOT built: it means a
+//      registrar account, money leaving our account before theirs arrives,
+//      and a renewal date per creator. Designed in docs/plans, switched off
+//      until there is a reseller account behind it.
+//
+// The proof is a token the creator puts in DNS. Until it checks out the claim
+// routes nothing and reserves nothing, because a claim is not ownership and
+// the old unique index let an unproven claim block the real owner.
+const DOMAIN_PROOF_PREFIX = 'solquicks-site-verification=';
+const DOMAIN_PROOF_HOST = '_solquicks';
+
+/// A fresh proof token. Long enough that nobody guesses it, and tied to
+/// nothing else we sign so it cannot stand in for another permission.
+function newDomainProof() {
+  return crypto.randomUUID().replace(/-/g, '');
+}
+
+/// The TXT records at _solquicks.<domain>, over DNS-over-HTTPS.
+///
+/// Returns null when the lookup itself failed, which is NOT the same as "no
+/// record": a creator whose DNS is slow must be told to try again, never told
+/// their domain is not theirs.
+async function domainTxt(name) {
+  const url = 'https://cloudflare-dns.com/dns-query?type=TXT&name=' +
+    encodeURIComponent(DOMAIN_PROOF_HOST + '.' + name);
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/dns-json' } });
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!body || typeof body.Status !== 'number') return null;
+    // NXDOMAIN is a real answer meaning no record, not a failed lookup.
+    if (body.Status === 3) return [];
+    if (body.Status !== 0) return null;
+    return (body.Answer || [])
+      .map(function (a) { return String(a.data || '').replace(/^"|"$/g, ''); });
+  } catch (e) {
+    return null;
+  }
+}
+
+/// Does this domain carry the proof we issued? null means we could not tell.
+async function domainProved(name, proof) {
+  if (!name || !proof) return false;
+  const txt = await domainTxt(name);
+  if (txt === null) return null;
+  return txt.some(function (t) { return t.trim() === DOMAIN_PROOF_PREFIX + proof; });
 }
 
 const SWAP_POINTS_PER_USD = 1;
@@ -9869,14 +9932,27 @@ export default {
         if (!LAUNCH_DOMAIN_RE.test(name)) {
           return json(request, env, { name: name, status: 'invalid', reason: 'that is not a domain name' });
         }
-        const mine = await env.DB.prepare('SELECT slug FROM sites WHERE domain = ?').bind(name).first();
-        if (mine) return json(request, env, { name: name, status: 'taken', reason: 'already claimed here' });
+        // `own` means the creator says this domain is already theirs, which is
+        // the ordinary case now that a site can bring one. Registered is then
+        // the GOOD answer, and the old wording -- "somebody already owns that
+        // one" -- was telling a creator their own domain was a problem.
+        const own = url.searchParams.get('own') === '1';
+        const mine = await env.DB.prepare(
+          'SELECT slug FROM sites WHERE domain = ? AND domain_verified_at IS NOT NULL'
+        ).bind(name).first();
+        if (mine) return json(request, env, { name: name, status: 'taken', reason: 'already connected to a site here' });
         const taken = await domainTaken(env, name);
-        return json(request, env, {
-          name: name,
-          status: taken === null ? 'unknown' : taken ? 'taken' : 'free',
-          reason: taken === null ? 'the registry did not answer — try again in a moment' : null
-        });
+        if (taken === null) {
+          return json(request, env, { name: name, status: 'unknown',
+            reason: 'the registry did not answer — try again in a moment' });
+        }
+        if (own) {
+          // Not proof of anything: the registry only says the name exists.
+          // Ownership is settled by the TXT record, later.
+          return json(request, env, { name: name, status: taken ? 'registered' : 'unregistered',
+            reason: taken ? null : 'nobody owns that yet, so it cannot be yours to connect' });
+        }
+        return json(request, env, { name: name, status: taken ? 'taken' : 'free', reason: null });
       }
 
       if (path === '/api/launch/create' && request.method === 'POST') {
@@ -9985,11 +10061,21 @@ export default {
       // site itself, so it carries nothing the public should not see.
       if (path === '/api/site' && request.method === 'GET') {
         const slug = String(url.searchParams.get('slug') || '').trim().toLowerCase();
-        if (!slug) return json(request, env, { site: null });
-        const row = await env.DB.prepare(
-          "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
-          "WHERE slug = ? AND status = 'live'"
-        ).bind(slug).first();
+        // A creator's own domain resolves here too. Only a PROVED domain does:
+        // an unverified claim must never serve somebody else's site at a name
+        // they typed into a form.
+        const host = String(url.searchParams.get('host') || '').trim().toLowerCase()
+          .replace(/^www\./, '');
+        if (!slug && !host) return json(request, env, { site: null });
+        const row = slug
+          ? await env.DB.prepare(
+              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
+              "WHERE slug = ? AND status = 'live'"
+            ).bind(slug).first()
+          : await env.DB.prepare(
+              "SELECT slug, wallet, name, handle, tagline, avatar, top_tabs, more_tabs, socials, domain, brand FROM sites " +
+              "WHERE domain = ? AND domain_verified_at IS NOT NULL AND status = 'live'"
+            ).bind(host).first();
         if (!row) return json(request, env, { site: null });
         return json(request, env, {
           site: {
@@ -10233,6 +10319,85 @@ export default {
           needsPayoutSignature: next !== null,
           message: payeeChangeMessage(site, wallet, next, nonce, expires)
         });
+      }
+
+      // A creator connects a domain they already own. Two steps, because DNS
+      // is not instant: claim it and get a token, then come back once the TXT
+      // record is up. Nothing routes until the second step passes.
+      if (path === '/api/site/domain' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = String(body.site || '').trim().toLowerCase();
+        const name = String(body.domain || '').trim().toLowerCase().replace(/^www\./, '');
+        if (!(await ownsSite(env, site, wallet))) {
+          return json(request, env, { error: 'that is not your site' }, 403);
+        }
+        // Disconnecting is always allowed: a creator who has lost a domain
+        // must not be stuck pointing at it.
+        if (!name) {
+          await env.DB.prepare(
+            'UPDATE sites SET domain = NULL, domain_proof = NULL, domain_verified_at = NULL WHERE slug = ?'
+          ).bind(site).run();
+          return json(request, env, { ok: true, domain: null });
+        }
+        if (!SITE_HOST_RE.test(name)) return json(request, env, { error: 'that is not a domain name' }, 400);
+        const held = await env.DB.prepare(
+          'SELECT slug FROM sites WHERE domain = ? AND domain_verified_at IS NOT NULL AND slug != ?'
+        ).bind(name, site).first();
+        if (held) return json(request, env, { error: 'another site here has already proved that domain' }, 409);
+
+        // A new token every time it is claimed, so an old record left in DNS
+        // from a previous owner of the name cannot prove it for the new one.
+        const proof = newDomainProof();
+        await env.DB.prepare(
+          'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL WHERE slug = ?'
+        ).bind(name, proof, site).run();
+        return json(request, env, {
+          ok: true, domain: name, verified: false,
+          record: { type: 'TXT', host: DOMAIN_PROOF_HOST + '.' + name, value: DOMAIN_PROOF_PREFIX + proof },
+          then: 'add that record at your registrar, then come back and check it'
+        });
+      }
+
+      if (path === '/api/site/domain/check' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = String(body.site || '').trim().toLowerCase();
+        if (!(await ownsSite(env, site, wallet))) {
+          return json(request, env, { error: 'that is not your site' }, 403);
+        }
+        const row = await env.DB.prepare(
+          'SELECT domain, domain_proof, domain_verified_at FROM sites WHERE slug = ?'
+        ).bind(site).first();
+        if (!row || !row.domain) return json(request, env, { error: 'no domain to check' }, 400);
+        if (row.domain_verified_at) return json(request, env, { ok: true, domain: row.domain, verified: true });
+
+        const proved = await domainProved(row.domain, row.domain_proof);
+        // Could not tell is its own answer. Telling a creator their domain is
+        // not theirs because a resolver was slow is the one mistake here that
+        // would make somebody think they had lost it.
+        if (proved === null) {
+          return json(request, env, { ok: false, verified: false, status: 'unknown',
+            reason: 'could not read that domain just now — try again in a moment' });
+        }
+        if (!proved) {
+          return json(request, env, { ok: false, verified: false, status: 'missing',
+            reason: 'that record is not there yet. DNS can take a while',
+            record: { type: 'TXT', host: DOMAIN_PROOF_HOST + '.' + row.domain,
+              value: DOMAIN_PROOF_PREFIX + row.domain_proof } });
+        }
+        // Last guard at the moment of writing: another site may have proved
+        // the same name while this one was waiting for DNS.
+        const taken = await env.DB.prepare(
+          'SELECT slug FROM sites WHERE domain = ? AND domain_verified_at IS NOT NULL AND slug != ?'
+        ).bind(row.domain, site).first();
+        if (taken) return json(request, env, { error: 'another site here has already proved that domain' }, 409);
+        await env.DB.prepare(
+          'UPDATE sites SET domain_verified_at = ? WHERE slug = ? AND domain = ?'
+        ).bind(Date.now(), site, row.domain).run();
+        return json(request, env, { ok: true, domain: row.domain, verified: true });
       }
 
       if (path === '/api/site/payee' && request.method === 'POST') {

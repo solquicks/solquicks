@@ -5,6 +5,9 @@
   const draft = {
     code: null, name: '', handle: '', tagline: '', avatar: '', socials: {},
     picked: [], wallet: null, slug: '', domain: '', slugOk: false, domainOk: false,
+    // Which kind of address: 'none' is a solquicks.com address only, 'own' is
+    // a domain the creator already has. Buying one through us is not built.
+    domainMode: 'none',
     brand: null
   };
   let FEATURES = [];
@@ -1143,13 +1146,15 @@
       note('slug-msg', 'Checking…', '');
       slugTimer = setTimeout(checkSlug, 350);
     });
+    // Shows the chosen state from the first paint rather than after a click.
+    domainMode(draft.domainMode);
     $('f-domain').addEventListener('input', function () {
       draft.domain = this.value.trim().toLowerCase();
       touchDraft();
       draft.domainOk = false;
       paintPreview();
       clearTimeout(domainTimer);
-      if (!draft.domain) { note('domain-msg', 'Optional — you can add one later.', ''); readyToLaunch(); return; }
+      if (!draft.domain) { note('domain-msg', 'You can add one later from your dashboard.', ''); readyToLaunch(); return; }
       note('domain-msg', 'Asking the registry…', '');
       domainTimer = setTimeout(checkDomain, 500);
     });
@@ -1165,24 +1170,55 @@
     readyToLaunch();
   }
 
+  // A domain the creator already owns IS registered, so "registered" is the
+  // answer we want here. The old check accepted only an unregistered name and
+  // told a creator their own domain belonged to somebody else, which made
+  // bringing one impossible.
   async function checkDomain() {
     const asked = draft.domain;
-    const r = await api('/api/launch/domain?name=' + encodeURIComponent(asked));
+    const r = await api('/api/launch/domain?own=1&name=' + encodeURIComponent(asked));
     if (asked !== draft.domain) return;
     const s = r.body.status;
-    draft.domainOk = s === 'free';
+    draft.domainOk = s === 'registered';
     note('domain-msg',
-      s === 'free' ? asked + ' is free — yours to tokenize with D3'
-        : s === 'taken' ? 'somebody already owns that one'
+      s === 'registered' ? asked + ' — we will give you a DNS record for it after you launch'
+        : s === 'unregistered' ? 'nobody owns that yet, so it cannot be yours to connect'
+        : s === 'taken' ? 'another site here has already proved that domain'
         : s === 'invalid' ? 'that is not a domain name'
         : (r.body.reason || 'could not check that just now'),
-      s === 'free' ? 'ok' : 'bad');
+      s === 'registered' ? 'ok' : 'bad');
     readyToLaunch();
   }
 
-  // A domain is optional; an address is not.
+  /// Which address the creator wants. 'none' is the ordinary case and the one
+  /// the free tier ends on; 'own' reveals the field. Buying through us is on
+  /// the page but switched off, because it needs a registrar account first.
+  function domainMode(mode) {
+    draft.domainMode = mode;
+    const own = mode === 'own';
+    $('dom-own-box').hidden = !own;
+    $('dom-none').classList.toggle('on', !own);
+    $('dom-own').classList.toggle('on', own);
+    if (!own) {
+      draft.domain = '';
+      draft.domainOk = false;
+      $('f-domain').value = '';
+      note('domain-msg', '', '');
+    } else {
+      $('f-domain').focus();
+    }
+    touchDraft();
+    paintPreview();
+    readyToLaunch();
+  }
+
+  // A domain is optional; an address is not. Choosing "I already own one" and
+  // then typing nothing is not ready either -- that is a creator half way
+  // through a thought, not a creator who wants no domain.
   function readyToLaunch() {
-    $('domain-go').disabled = !(draft.slugOk && (!draft.domain || draft.domainOk));
+    const wantsOwn = draft.domainMode === 'own';
+    const domainSettled = wantsOwn ? !!(draft.domain && draft.domainOk) : true;
+    $('domain-go').disabled = !(draft.slugOk && domainSettled);
   }
 
   // ── review and launch ──────────────────────────────────────────────────
@@ -1191,7 +1227,7 @@
     $('review').innerHTML =
       '<div class="split-row"><span>Site</span><b>' + esc(draft.name) + '</b></div>' +
       '<div class="split-row"><span>Address</span><b>' + esc(draft.slug) + '.' + esc(ROOT) + '</b></div>' +
-      (draft.domain ? '<div class="split-row"><span>Domain to tokenize</span><b>' + esc(draft.domain) + '</b></div>' : '') +
+      (draft.domain ? '<div class="split-row"><span>Your domain</span><b>' + esc(draft.domain) + '</b></div>' : '') +
       '<div class="split-row"><span>Top bar</span><b>' + esc(draft.picked.slice(0, 3).map(nameOf).join(', ')) + '</b></div>' +
       (draft.picked.length > 3 ? '<div class="split-row"><span>In the menu</span><b>' +
         esc(draft.picked.slice(3).map(nameOf).join(', ')) + '</b></div>' : '') +
