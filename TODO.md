@@ -21,8 +21,8 @@ whatever order they are numbered in below.
 
 Then, in this order, after all four are done:
 
-5. **Creator merch checkout** — §5c.4 — decided 2026-12-23: *"links first then
-   directly into checkout"*
+5. ~~**Creator merch checkout**~~ — §5c.4 — **cancelled 2026-12-24**: merch is
+   store.fun only, so there is no checkout of ours to build
 6. **Brand kit tool** — §4.1b
 7. **Swap and savings graphs, trending filters** — §2b and §5d —
    **shipped and live 2026-12-24** (PR 144): charts, What's moving, less text
@@ -277,8 +277,10 @@ tightening; this is what the business sells.
   with a number in it yet.
 - **1% of every revenue transaction** on a creator's site, **except token
   swaps**.
-- **Token swaps keep their own split:** 25% of the swap fee to us, 75% to the
-  creator (§1). The 1% does not apply on top.
+- **Token swaps keep their own split on the PAID plans:** 25% of the swap fee
+  to us, 75% to the creator (§1). The 1% does not apply on top. **Corrected
+  2026-12-24:** this is not universal. Scout takes 50% of everything the site
+  earns, swaps included, so the 75/25 split is a paid-plan rule only.
 
 **Superseded in part on 2026-12-24 — see §4.0a.** The $299/$499 setup fee and
 the single 1% rate above are replaced by a four-tier model. The swap split and
@@ -330,6 +332,62 @@ is designed later. Removing the requirement needs the safety work that goes
 with it — limits per wallet and per IP, a takedown switch, a longer reserved
 names list, and the chosen plan and revenue share written **server-side**, not
 sent by the page. Agree with the tracking session who builds that.
+
+**Decided 2026-12-24, all of it the user's own call:**
+
+- **Scout's 50% includes swaps.** Paid plans keep 75% of the swap fee and pay
+  1% on everything else. This is why §4.0 above carries a correction.
+- **Setup fee refunds:** full refund **until the site goes live**, none after.
+  **A domain already bought is never refundable**, on any plan — we have
+  already paid for it and it cannot be unbought.
+- **A domain bought through us is the creator's**, held in our account. Those
+  are not opposites: a reseller account has a registrant field, so they are
+  the legal owner while we handle renewals. See §4.4b.
+- **Renewals cost our price plus $10 a year.** The user's words: *"make it
+  only $10 instead of $15"*.
+- **Founder's three included years cover names costing us up to $30 a year.**
+  Above that the creator pays the difference, which has to be shown at the
+  moment they pick the name, not billed later.
+- **Checkout codes** waive the setup fee or take $5/$10 off. They **never**
+  cover a domain or a renewal, because those cost us real money. An earlier
+  note here said 50% off any tier; that is superseded.
+- **Burning 2 Moon Rangers gives Founder free**, one burn per account. After
+  the three years they pay renewals plus our fee like anybody else. A second
+  Founder needs a second account and a second burn.
+- **A closed site's personal details are deleted after 90 days**; payment
+  records and signed agreements are kept **7 years**. *A lawyer still has to
+  confirm this* — do not build to it as settled law.
+- **Wallet sign-in is wanted before launch.** The user's words, relayed:
+  *"work on the first 2 ( the page plans etc and wallet sign in). get those
+  built and live first"*.
+
+> ⚠️ **Two sessions report different things here, so treat it as open.** The
+> tracking session says the user chose sign-in **on a creator's proved
+> domain**; the security session says the user has **not yet answered** their
+> question, which was whether sign-in should happen on the creator's domain at
+> all or whether visitors should be sent to solquicks.com to sign in and pay.
+> Those are different builds — the first needs a session model change, a
+> migration, a signing change and a route-by-route audit; the second needs
+> almost none of it. **Do not start either until the security session relays
+> the answer.** `docs/plans/creator-domain-sign-in.md` has both designs.
+
+**Handover — the user's words, 2026-12-24:**
+
+- **Takeover:** *"everything goes to the profile of the account that made the
+  proposal and they will get full control of the site and we would then
+  communicate with them for their yearly renewal"*. The domain keeps working,
+  so a proof must **not** be cleared by a takeover.
+- **The domain itself is sold:** *"all holders will receive usdc for the
+  tokens they old and then once the sale is complete the domain should switch
+  off and the new owner has full control of the domain but will have to go
+  through the sign up process with us"*. So this one **does** stop the site.
+- **Moving a domain away from us:** offered *"for a small fee"*, amount not
+  set.
+
+> **A gap nobody has solved.** If a creator brought a domain they hold at
+> their own registrar, a takeover cannot move it — we have no access to it.
+> The new owner gets the site and not the address. This has to be in the
+> agreement rather than discovered by the first person it happens to.
 
 **Open, and blocking any code:**
 
@@ -466,8 +524,32 @@ it**, and that needs the user's own yes.
 
 ### 4.4b Buying a domain through us — not built
 
-What it would take, researched 2026-12-24. Verify against each provider's own
-pages before committing; the figures below come from mixed-date sources.
+**Registrar decided 2026-12-24: Vercel.** The user's word: *"Use Vercel"*.
+Creators' domains are bought through and held in the user's **Vercel**
+account, kept apart from their GoDaddy account. Doma can come later, once its
+terms are known.
+
+From Vercel's registrar API documentation, relayed and **not yet verified by
+this session**: buying works by API with an access token, and there is an
+endpoint for the contact details each ending requires. **The registrant can be
+someone other than the account owner** — which is exactly what "the creator
+owns it, we hold it" needs — **but if their email differs they have 15
+calendar days to confirm it or the domain goes to `clientHold`.** So the flow
+has to collect registrant details, warn the creator that the email is coming,
+and notice when it has not been confirmed. A domain silently suspended on day
+16 is the worst version of this feature.
+
+**Check before designing the buy step** (none of these are known yet):
+transferring a domain out, renewal by API, prices per ending, and whether a
+purchase can be capped so a mistake cannot spend without limit.
+
+The token is a Worker secret **the user sets themselves**. **No domain is
+bought, even as a test, without the user's yes on that name and that price.**
+Take the creator's payment first, as below.
+
+The alternatives that were researched before the user chose, kept in case
+Vercel's terms do not work out. Verify against each provider's own pages;
+these come from mixed-date sources.
 
 - **Namecheap** is the lowest bar: API access needs 20 domains **or $50 on the
   account**, no API fee, plus an allowlisted IP. They say they run **no formal
@@ -779,15 +861,28 @@ stock and a count would misstate whether anyone can have one.
   with the code and both were wrong about the outside world. Green tests are
   weak evidence wherever we mirror a service we do not control.
 
-### 5c.4 Creator merch checkout — decided 2026-12-23, built last
+### 5c.4 Creator merch — ~~checkout~~ **cancelled 2026-12-24**
 
-The user's words: *"links first then directly into checkout"*. Listings now,
-the real checkout straight after the homepage.
+> **Do not build the creator checkout.** Merch is **store.fun only**. Their
+> terms have store.fun handling payment, shipping and refunds, so the sale
+> never passes through us and **our 1% cannot reach it** unless store.fun
+> agrees to share, which nobody has asked them. The page must not claim
+> otherwise. This replaces the 2026-12-23 decision below.
+>
+> **Consequence that is still in the product:** the approved dashboard shows
+> **merch income**, **"14 orders"** and **"2 orders to ship"**, and none of
+> those has a data source now or can have one. They have to come out of the
+> dashboard rather than keep showing invented numbers. **Owner not yet
+> agreed** between this session and the tracking session — settle it before
+> either touches `Dashboard.tsx`.
 
-**Why it cannot be skipped.** The approved dashboard shows merch income,
-"14 orders" and "2 orders to ship", and the rule is 1% of all revenue except
-swaps. None of that can be true while the sale happens on somebody else's
-site — we never learn that it happened.
+The 2026-12-23 decision, kept for the record: *"links first then directly
+into checkout"*. Listings now, the real checkout straight after the homepage.
+
+**Why it was thought unskippable at the time.** The approved dashboard shows
+merch income, "14 orders" and "2 orders to ship", and the rule is 1% of all
+revenue except swaps. None of that can be true while the sale happens on
+somebody else's site — we never learn that it happened.
 
 **Until the checkout exists:**
 
