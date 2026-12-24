@@ -312,7 +312,10 @@ export function solanaPayUrl(d: Any, label: string, message: string, kind?: stri
   const split = d.feeTo && d.feeUsdc > 0;
   const route = kind && PAY_KIND[kind];
   if (split && route && d.ref) {
-    return 'solana:' + encodeURIComponent(POINTS_API + '/api/pay/' + route + '/' + d.ref);
+    // Not percent-encoded: the Solana Pay spec says to encode the link only
+    // when it carries a query string, and ours is a plain path. Encoding it
+    // anyway gave wallets that read the spec strictly a different address.
+    return 'solana:' + POINTS_API + '/api/pay/' + route + '/' + d.ref;
   }
   return (
     'solana:' +

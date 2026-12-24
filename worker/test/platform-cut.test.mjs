@@ -17,10 +17,10 @@ const fn = (name) => {
 };
 const PCT = Number(/const PLATFORM_CUT_PCT = (\d+);/.exec(src)[1]);
 const made = new Function('PLATFORM_CUT_PCT', 'isWallet', 'payeeFor',
-  fn('platformCutUnits') + '\n' + fn('platformCutFor') +
-  '\nreturn { platformCutUnits, platformCutFor };'
+  fn('platformCutUnits') + '\n' + fn('platformCutOn') + '\n' + fn('platformCutFor') +
+  '\nreturn { platformCutUnits, platformCutOn, platformCutFor };'
 )(PCT, (w) => typeof w === 'string' && w.length > 30, async (env, slug) => env._payees[slug] || null);
-const { platformCutUnits, platformCutFor } = made;
+const { platformCutUnits, platformCutOn, platformCutFor } = made;
 
 const USDC = (n) => Math.round(n * 1e6);
 const OURS = 'uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc';
@@ -49,8 +49,23 @@ for (let total = 1; total <= 20000; total += 7) {
 ok('the two parts always add back to the total', adds);
 ok('our side is never more than one per cent', favours);
 
+section('which storefronts it is switched on for');
+// It ships OFF. Merging the split would otherwise start charging every
+// creator at once, before a split payment has been proved on a real phone.
+ok('unset means nobody', !platformCutOn({}, 'creator.com'));
+ok('empty means nobody', !platformCutOn({ PLATFORM_CUT_SITES: '' }, 'creator.com'));
+ok('blank means nobody', !platformCutOn({ PLATFORM_CUT_SITES: '   ' }, 'creator.com'));
+ok('a named site is on', platformCutOn({ PLATFORM_CUT_SITES: 'creator.com' }, 'creator.com'));
+ok('and only that one', !platformCutOn({ PLATFORM_CUT_SITES: 'creator.com' }, 'other.com'));
+ok('a list, with spaces', platformCutOn({ PLATFORM_CUT_SITES: 'a, creator.com ,b' }, 'creator.com'));
+ok('one not on the list', !platformCutOn({ PLATFORM_CUT_SITES: 'a,b' }, 'creator.com'));
+ok('"all" is everyone', platformCutOn({ PLATFORM_CUT_SITES: 'all' }, 'anything'));
+// 'all' is the only word that means everyone: a slug called "all" would be a
+// site, and nothing else is read as a wildcard.
+ok('no other wildcard works', !platformCutOn({ PLATFORM_CUT_SITES: '*' }, 'creator.com'));
+
 section('when there is no split at all');
-const env = { TREASURY_WALLET: OURS, _payees: { 'creator.com': THEIRS } };
+const env = { TREASURY_WALLET: OURS, PLATFORM_CUT_SITES: 'all', _payees: { 'creator.com': THEIRS } };
 const cut = await platformCutFor(env, 'creator.com', USDC(200));
 eq('a creator sale: our amount', cut && cut.units, USDC(2));
 eq('a creator sale: our wallet', cut && cut.to, OURS);

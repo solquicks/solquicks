@@ -734,9 +734,14 @@ CREATE TABLE IF NOT EXISTS refunds_owed (
   buyer TEXT NOT NULL,
   reference TEXT,
   usdc INTEGER NOT NULL,
+  fee_to TEXT,
   signature TEXT,
   created_at INTEGER NOT NULL,
   returned_at INTEGER,
   returned_signature TEXT
 );
 CREATE INDEX IF NOT EXISTS refunds_owed_open ON refunds_owed (returned_at, created_at);
+-- One transaction closes one debt, ever. Without this a single payment to a
+-- buyer owed twice closed both of their debts at once.
+CREATE UNIQUE INDEX IF NOT EXISTS refunds_owed_returned_sig
+  ON refunds_owed (returned_signature) WHERE returned_signature IS NOT NULL;

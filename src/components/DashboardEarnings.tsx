@@ -123,7 +123,14 @@ export default function DashboardEarnings({ token, site }: { token: string; site
           our word for it. Zero on a month with sales is the truth too: an
           order the creator was paid in full records nothing taken. */}
       <div className="cd-cut">
-        <span>Our {data.ourCutPct ?? 1}%, taken from everything except swaps</span>
+        <span>
+          Our {data.ourCutPct ?? 1}% of bookings, ads, baskets and bundles
+          {/* Wishlist gifts and wallet cleanups are charged the same 1%, but
+              their fees are not paid through your till, so they are not in
+              this figure. Saying "everything except swaps" implied a total
+              this number does not actually add up to. */}
+          <i> — wishlist and wallet cleanup fees are not counted here</i>
+        </span>
         <b>
           {data.ourCut > 0 ? '−' + money(data.ourCut)
             : data.payments > 0 ? 'None this month' : 'Nothing yet'}

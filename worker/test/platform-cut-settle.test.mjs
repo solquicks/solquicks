@@ -15,7 +15,7 @@ const who = { name: 'Test Guest', contact: '@guest' };
 const ADMIN = 'admin-test';
 
 async function shop(slug = 'nova', owner = CREATOR) {
-  const env = freshEnv({ ADMIN_TOKEN: ADMIN });
+  const env = freshEnv({ ADMIN_TOKEN: ADMIN, PLATFORM_CUT_SITES: slug });
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
@@ -162,6 +162,69 @@ section('a paused storefront');
   eq('takes no order at all, so there is nothing to split', res.status, 503);
 }
 
+section('a basket where one line could not be honoured');
+{
+  // A basket always settles as 'paid', even when a line inside it has to be
+  // refunded -- so its fee_taken counts the whole basket. Without a debt per
+  // refunded line, we kept our share of a line going back to the buyer and
+  // the creator's own figures counted it too.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  // slots[2], not slots[1]: the grid steps every 30 minutes and the service
+  // runs an hour, so the next slot along overlaps the first.
+  const two = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: one.ref }, { kind: 'booking', ref: two.ref }], ...who } })).body;
+  eq('the basket is split once, on its total', cart.feeUsdc, 4_000_000);
+
+  // One of the two hours is given to somebody else, then the basket is paid
+  // late -- so that line cannot be honoured and the other can.
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } });
+
+  const refunded = env._db.prepare(
+    "SELECT ref, total_usd FROM bookings WHERE group_ref = ? AND status = 'refund'"
+  ).all(cart.ref);
+  eq('both hours had gone, so both lines are refunded', refunded.length, 2);
+
+  const debts = env._db.prepare(
+    'SELECT * FROM refunds_owed WHERE ref IN (SELECT ref FROM bookings WHERE group_ref = ?)'
+  ).all(cart.ref);
+  eq('each refunded line is a debt of its own', debts.length, 2);
+  eq('and together they give back the whole basket share',
+    debts.reduce((n, d) => n + d.usdc, 0), 4_000_000);
+  ok('owed to the wallet that paid', debts.every((d) => d.buyer === BUYER));
+  ok('none of them marked returned', debts.every((d) => d.returned_at === null));
+  ok('the alert says our share is on the list',
+    chain.alerts.some((a) => /refunds-owed list/.test(a)), chain.alerts.join(' | '));
+
+  // The basket row still says what arrived, because that is a fact about a
+  // transaction. What a creator reads has the debts taken off it.
+  eq('the basket still records what we received', row(env, 'cart_groups', cart.ref).fee_taken, 4_000_000);
+  const books = (await call(env, 'GET', '/api/site/earnings?site=nova',
+    { token: signIn(env, CREATOR) })).body;
+  eq('so our cut reads as nothing kept', books.ourCut, 0);
+
+  // Repeating the sweep must not write a second debt or double anything.
+  await runScheduled(env);
+  const again = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE ref IN ' +
+    '(SELECT ref FROM bookings WHERE group_ref = ?)'
+  ).get(cart.ref);
+  eq('a second sweep adds no debt', again.n, 2);
+  eq('and changes no amount', again.t, 4_000_000);
+}
+
 section('what we owe back when a refund is due');
 {
   const env = await shop();
@@ -201,12 +264,54 @@ section('what we owe back when a refund is due');
   ok('and the debt still stands',
     env._db.prepare('SELECT * FROM refunds_owed WHERE ref = ?').get(d.ref).returned_at === null);
 
+  // A FAILED transaction is still "found" on chain, with an error on it and no
+  // amounts at all. Read carelessly that is "undefined is not less than what
+  // we owe", and a transaction that moved nothing closed the debt.
+  const flopped = await call(env, 'POST', '/api/admin/refunds/returned', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+    body: { ref: d.ref, signature: pay({ from: TREASURY, usdc: 2_000_000, to: BUYER, failed: true }) },
+  });
+  eq('a failed transaction is refused', flopped.status, 409);
+
+  // The creator owes the other 99%. Their payment is not ours, and any
+  // transfer to the buyer used to count -- so the creator paying their part
+  // closed our debt too, and the buyer was left short by our share.
+  const theirs = await call(env, 'POST', '/api/admin/refunds/returned', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+    body: { ref: d.ref, signature: pay({ from: CREATOR, usdc: 2_000_000, to: BUYER }) },
+  });
+  eq("the creator's own payment does not close ours", theirs.status, 409);
+
+  // More than the debt is somebody else's money riding along, and this record
+  // says what WE sent back.
+  const over = await call(env, 'POST', '/api/admin/refunds/returned', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+    body: { ref: d.ref, signature: pay({ from: TREASURY, usdc: 9_000_000, to: BUYER }) },
+  });
+  eq('an overpayment is refused', over.status, 409);
+  ok('after all of that the debt still stands',
+    env._db.prepare('SELECT * FROM refunds_owed WHERE ref = ?').get(d.ref).returned_at === null);
+
   const back = pay({ from: TREASURY, usdc: 2_000_000, to: BUYER });
   const done = await call(env, 'POST', '/api/admin/refunds/returned', {
     headers: { Authorization: 'Bearer ' + ADMIN },
     body: { ref: d.ref, signature: back },
   });
   eq('the real one closes it', done.status, 200);
+
+  // One transaction, one debt. The buyer was owed twice here and a single
+  // payment closed both, so we would have sent back half of what we owed.
+  env._db.prepare(
+    'INSERT INTO refunds_owed (ref, kind, site_slug, buyer, usdc, fee_to, created_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run('second-debt', 'booking', 'nova', BUYER, 2000000, TREASURY, Date.now() - 1000);
+  const second = await call(env, 'POST', '/api/admin/refunds/returned', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+    body: { ref: 'second-debt', signature: back },
+  });
+  eq('the same transaction cannot close a second debt', second.status, 409);
+  ok('and that debt still stands',
+    env._db.prepare("SELECT * FROM refunds_owed WHERE ref = 'second-debt'").get().returned_at === null);
   const twice = await call(env, 'POST', '/api/admin/refunds/returned', {
     headers: { Authorization: 'Bearer ' + ADMIN },
     body: { ref: d.ref, signature: back },

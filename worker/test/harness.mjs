@@ -126,10 +126,15 @@ export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false,
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       preBalances: [5e9, 1e9],
       postBalances: [5e9 - sol, 1e9 + sol],
+      // The payer's own balance falls too. Without this row nothing could tell
+      // who actually parted with the money -- the first account is the fee
+      // payer, which with a relayer paying fees is not the customer at all.
       preTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: '1000000000' } }]
-        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: '1000000000' } }] : []),
+        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: '1000000000' } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: '1000000000' } }] : []),
       postTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: String(1e9 + usdc) } }]
         .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: String(1e9 + (also.usdc || 0)) } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: String(1e9 - usdc - (also ? (also.usdc || 0) : 0)) } }] : [])
     }
   });
   if (reference) chain.byRef.set(reference, [{ signature: sig, err: failed ? {} : null }].concat(chain.byRef.get(reference) || []));

@@ -1163,7 +1163,13 @@ const RATE_RULES = [
   // retry or two if the phone's first attempt times out. Counted exactly in
   // D1 rather than at the edge, because it builds a transaction that moves
   // money and a near-enough count is not good enough for that.
+  // Per order, not per address: 20 a minute for one order is plenty, while a
+  // flat per-IP cap punished everybody behind one address -- an event, a
+  // mobile carrier -- for each other's scans, at two requests a scan.
   { match: ['pay:request'], name: 'payrequest', by: 'ip', limit: 20, windowMs: 60000 },
+  // And a looser cap on the address itself, so one address still cannot grind
+  // through orders without limit.
+  { match: ['pay:any'], name: 'payany', by: 'ip', limit: 120, windowMs: 60000 },
   { match: ['/api/leaderboard', '/api/banner/stats'], name: 'read', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/game/leaderboard', '/api/game/ranked/leaderboard'], name: 'gameboard', by: 'ip', limit: 60, windowMs: 60000 },
   // Each claim is once per period anyway; this only stops anyone hammering it.
@@ -1235,6 +1241,7 @@ function ipKey(ip) {
 /// be read, rather than waving everyone through (security fix 2026-10-29).
 /// Read-only routes still fail open so a D1 hiccup does not take the site down.
 const FAIL_CLOSED = ['auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
+  'payrequest', 'payany',
   'pointsbuy', 'bundleredeem', 'bookbrief', 'cartwrite', 'adwrite', 'cleanaward', 'swapaward',
   'swapfail', 'launchinvite', 'launchcreate', 'invitewrite', 'gameplayer', 'plushie',
   'collectibleclaim', 'eventdedupe', 'swapfailall', 'emailstart', 'emailverify', 'emailbudget',
@@ -1507,7 +1514,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-share-you-can-switch-on-and-a-payment-that-finishes-2026-12-23';
+const BUILD = 'a-share-you-can-switch-on-and-give-back-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4227,8 +4234,23 @@ function platformCutUnits(totalUnits) {
 /// Paused is deliberately NOT a reason: a paused site takes no orders at all,
 /// so there is no order here to split. The pause check belongs where money
 /// arrives without an order -- swaps, cleanups, wishlist buys.
+/// Which storefronts the share is actually taken from.
+///
+/// Off unless PLATFORM_CUT_SITES says otherwise, because merging this would
+/// otherwise switch it on for every creator at once -- and the agreement is
+/// that nothing is charged until a split payment has been proved on real
+/// phones. Unset means off; a comma-separated list of slugs means only those;
+/// 'all' means everyone.
+function platformCutOn(env, siteSlug) {
+  const setting = String(env.PLATFORM_CUT_SITES || '').trim();
+  if (!setting) return false;
+  if (setting === 'all') return true;
+  return setting.split(',').map(function (s) { return s.trim(); }).indexOf(siteSlug) >= 0;
+}
+
 async function platformCutFor(env, siteSlug, totalUnits, buyer) {
   if (!siteSlug) return null;
+  if (!platformCutOn(env, siteSlug)) return null;
   const ours = env.TREASURY_WALLET;
   if (!ours || !isWallet(ours)) return null;
   const payee = await payeeFor(env, siteSlug);
@@ -4331,8 +4353,25 @@ async function inspectPayment(env, signature, treasury, also) {
     if (owner && owner !== treasury) extra[owner] = usdcFor(owner);
   }
 
+  // Who actually parted with the USDC, which is not always who signed. `payer`
+  // is the first account -- the fee payer -- and with a relayer paying fees
+  // that is the relayer, not the customer. A refund has to go back to the
+  // wallet the money LEFT, so that owner is reported separately: the one whose
+  // USDC balance fell, and only when exactly one did.
+  const fell = {};
+  for (const rows of [tx.meta.preTokenBalances, tx.meta.postTokenBalances]) {
+    for (const r of rows || []) if (r.mint === USDC_MINT && r.owner) fell[r.owner] = true;
+  }
+  let usdcPayer = null;
+  let payers = 0;
+  for (const owner of Object.keys(fell)) {
+    if (usdcFor(owner) < 0) { payers++; usdcPayer = owner; }
+  }
+  if (payers !== 1) usdcPayer = null;
+
   return {
-    found: true, payer: payer, sol: sol, usdc: usdcFor(treasury), to: extra,
+    found: true, payer: payer, usdcPayer: usdcPayer, sol: sol,
+    usdc: usdcFor(treasury), to: extra,
     keys: keys, memos: memosIn(tx),
     blockTime: typeof tx.blockTime === 'number' ? tx.blockTime * 1000 : null
   };
@@ -4413,7 +4452,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
       if (!rec0) return { ok: false, error: 'this payment was already used' };
       await alert(env, '🔸 Our share not taken — ' + purpose + ' — the creator was paid the full ' +
         minUsdc + ' micro-USDC and our ' + split.units + ' did not arrive. signature ' + signature);
-      return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, cutTaken: 0 };
+      return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
     }
 
     if (p.usdc !== theirs || got !== split.units) {
@@ -4431,7 +4470,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
 
     const rec1 = await recordPayment(env, signature, wallet || p.payer, purpose);
     if (!rec1) return { ok: false, error: 'this payment was already used' };
-    return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, cutTaken: split.units };
+    return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: split.units };
   }
 
   // USDC only. SOL is deliberately not accepted, even if someone sends the
@@ -4456,7 +4495,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
       return { ok: false, error: 'this payment was already used' };
     }
   }
-  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, cutTaken: 0 };
+  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
 }
 
 /// Claims a signature for one purpose, exactly once.
@@ -5760,11 +5799,32 @@ async function settlePayment(env, kind, b, signature, wallet) {
     return { status: 'paid', late: late };
   }
 
-  const refunded = await env.DB.prepare(
-    'UPDATE ' + kind.table + " SET status = 'refund', signature = ?, paid_at = ?, fee_taken = ?, " +
-    'wallet = COALESCE(wallet, ?) ' +
-    "WHERE ref = ? AND status = 'expired'"
-  ).bind(signature, now, v.cutTaken || 0, v.payer, b.ref).run();
+  // The debt goes in the SAME batch as the status change. Written afterwards
+  // and swallowed, a failed insert left the order saying 'refund' with our
+  // share recorded as taken, nothing owing, and nothing that ever repaired it.
+  const owedTo = v.paidFrom || v.payer;
+  const writes = [
+    env.DB.prepare(
+      'UPDATE ' + kind.table + " SET status = 'refund', signature = ?, paid_at = ?, fee_taken = ?, " +
+      'wallet = COALESCE(wallet, ?) ' +
+      "WHERE ref = ? AND status = 'expired'"
+    ).bind(signature, now, v.cutTaken || 0, v.payer, b.ref),
+  ];
+  if (v.cutTaken > 0) {
+    // Our share of a refunded order is money we are holding that is not ours.
+    // Written down rather than only mentioned in an alert, because an alert is
+    // read once and a debt lasts until it is paid. The worker holds no key and
+    // sends nothing: this is the list to send from by hand.
+    writes.push(env.DB.prepare(
+      'INSERT OR IGNORE INTO refunds_owed ' +
+      '(ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (' +
+      'SELECT 1 FROM ' + kind.table + " WHERE ref = ? AND status = 'refund' AND paid_at = ?)"
+    ).bind(b.ref, kind.purpose.replace(':', ''), b.site_slug || null, owedTo,
+      b.reference || null, v.cutTaken, b.fee_to || null, signature, now, b.ref, now));
+  }
+  const batched = await env.DB.batch(writes);
+  const refunded = batched[0];
   if (refunded.meta.changes !== 1) {
     const cur = await env.DB.prepare(
       'SELECT status, signature FROM ' + kind.table + ' WHERE ref = ?'
@@ -5784,18 +5844,7 @@ async function settlePayment(env, kind, b, signature, wallet) {
       (cur ? cur.status : 'gone') + ' — check whether a refund is owed. signature ' + signature);
     return { status: cur ? cur.status : 'unpaid' };
   }
-  // Our share of a refunded order is money we are holding that is not ours.
-  // Written down rather than only mentioned in an alert, because an alert is
-  // read once and a debt lasts until it is paid. The worker holds no key and
-  // sends nothing: this is the list to send from by hand.
-  if (v.cutTaken > 0) {
-    await env.DB.prepare(
-      'INSERT INTO refunds_owed (ref, kind, site_slug, buyer, reference, usdc, signature, created_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(ref) DO NOTHING'
-    ).bind(b.ref, kind.purpose.replace(':', ''), b.site_slug || null, v.payer,
-      b.reference || null, v.cutTaken, signature, now).run().catch(function () {});
-  }
-  await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC to ' + v.payer +
+  await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC to ' + owedTo +
     '\nPaid after the hold ended, and that time had been taken or had passed.' +
     (v.cutTaken > 0
       ? '\nTwo wallets hold it. The storefront owes ' +
@@ -5928,14 +5977,97 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     }
   }
 
+  // Our share of the lines being sent back. A basket settles as 'paid' even
+  // when some of its lines could not be honoured, so without this the cart
+  // row kept the whole fee_taken, the creator's dashboard counted it, and
+  // nothing anywhere said we were holding money for a refunded line.
+  let owedBack = 0;
+  if (column === 'group_ref' && lines.length) {
+    owedBack = await oweShareOfLines(env, ref, lines, signature, now);
+  }
+
   if (stuck.length) {
     await alert(env, '💸 Refund needed — ' + ref + ' — ' + stuck.join(' and ') +
       ' paid for but no longer available.\n' +
       lines.map(function (l) { return '· ' + l.ref + ' — ' + l.what; }).join('\n') +
       '\nPaid after the hold ended, and that time had been ' +
-      'taken or had passed.\nsignature ' + signature);
+      'taken or had passed.' +
+      (owedBack > 0
+        ? '\nOur share of those lines, ' + (owedBack / 1e6).toFixed(6) +
+          ' USDC, is on the refunds-owed list and comes off what the storefront reads.'
+        : '') +
+      '\nsignature ' + signature);
   }
   return lines;
+}
+
+/// What we owe back on refunded basket lines, written down and taken off the
+/// basket's fee_taken in the same batch.
+///
+/// Apportioned by each line's share of the basket, floored, and never more
+/// than is left in the pot -- so repeated passes (repairPaidGroups runs every
+/// half hour) can only ever hand back what we actually took, and a basket
+/// whose every line is refunded gives all of it back rather than losing the
+/// remainder to rounding.
+async function oweShareOfLines(env, ref, lines, signature, now) {
+  const cart = await env.DB.prepare(
+    'SELECT ref, wallet, total_usd, fee_taken, fee_to, site_slug, reference FROM cart_groups WHERE ref = ?'
+  ).bind(ref).first();
+  const pot = (cart && cart.fee_taken) || 0;
+  if (!cart || pot <= 0) return 0;
+
+  const cartUnits = usdcUnits(cart.total_usd);
+  if (!(cartUnits > 0)) return 0;
+
+  // What each refunded line cost, from its own table.
+  const priced = [];
+  for (const l of lines) {
+    const table = l.kind === 'banner' ? 'banner_bookings' : 'bookings';
+    const row = await env.DB.prepare(
+      'SELECT total_usd FROM ' + table + ' WHERE ref = ?'
+    ).bind(l.ref).first();
+    if (row) priced.push({ ref: l.ref, kind: l.kind, units: usdcUnits(row.total_usd) });
+  }
+  if (!priced.length) return 0;
+
+  // Is anything in this basket still standing? If not, the whole pot goes
+  // back, remainder and all -- the sum of floored shares would leave dust
+  // behind that belongs to nobody.
+  const left = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM bookings WHERE group_ref = ? AND status IN ('paid','confirmed')) + " +
+    "(SELECT COUNT(*) FROM banner_bookings WHERE group_ref = ? AND status IN ('paid','confirmed')) AS n"
+  ).bind(ref, ref).first();
+  const nothingLeft = !left || left.n === 0;
+
+  const writes = [];
+  let handedBack = 0;
+  for (let i = 0; i < priced.length; i++) {
+    const line = priced[i];
+    let share = Math.floor((pot * line.units) / cartUnits);
+    if (nothingLeft && i === priced.length - 1) share = pot - handedBack;
+    if (share > pot - handedBack) share = pot - handedBack;
+    if (share <= 0) continue;
+    handedBack += share;
+    writes.push(env.DB.prepare(
+      'INSERT OR IGNORE INTO refunds_owed ' +
+      '(ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(line.ref, line.kind, cart.site_slug || null, cart.wallet,
+      cart.reference || null, share, cart.fee_to || null, signature, now));
+  }
+  if (!writes.length) return 0;
+
+  // fee_taken is deliberately NOT reduced. It records what actually arrived,
+  // which is a fact about a transaction on chain and does not stop being true
+  // because we now owe some of it back. Subtracting here would have to happen
+  // exactly once, while these INSERTs are deliberately repeatable: a second
+  // pass would have taken the figure down twice and quietly understated it.
+  //
+  // So one place says what we owe -- this ledger -- and the figure a creator
+  // reads subtracts it from there. Repeating this whole function changes
+  // nothing, because every INSERT above is ignored the second time.
+  await env.DB.batch(writes);
+  return handedBack;
 }
 
 async function markCartPaid(env, ref, signature) {
@@ -7057,7 +7189,14 @@ export default {
       // transaction, and one added later cannot slip past this by not being
       // named. Counted under one rule, since a scan is a GET then a POST.
       if (path.startsWith('/api/pay/')) {
-        if (await rateLimited(request, env, 'pay:request', null)) return tooMany(request, env);
+        // Counted against the order being paid, so a crowd on one address does
+        // not lock each other out, and against the address as well so it still
+        // cannot work through orders without limit.
+        const payRef = path.split('/').slice(4, 5)[0] || '';
+        if (await rateLimited(request, env, 'pay:request', payRef.slice(0, 40))) {
+          return tooMany(request, env);
+        }
+        if (await rateLimited(request, env, 'pay:any', null)) return tooMany(request, env);
       }
       // One announcement, or the "seen" mark: counted with the list itself.
       if (path.startsWith('/api/announcements/')) {
@@ -7098,7 +7237,10 @@ export default {
           since: row ? new Date(row.ts).toISOString() : null
         });
       }
-      if (MONEY_ROUTES.has(path) && await moneyPaused(env)) {
+      // The prefix as well as the exact names: /api/pay/<kind>/<ref> never
+      // matches a Set of fixed paths, so with the pause ON a hold was refused
+      // while a scanned QR still handed back a transaction to sign.
+      if ((MONEY_ROUTES.has(path) || path.startsWith('/api/pay/')) && await moneyPaused(env)) {
         return json(request, env, { error: PAUSED_MESSAGE, code: 'paused' }, 503);
       }
 
@@ -7519,23 +7661,56 @@ export default {
 
         // Checked on chain, not taken on trust: a debt marked paid is a debt
         // nobody looks at again, so the only thing that may close one is a
-        // transaction in which the buyer really received the money.
-        const seen = await inspectPayment(env, signature, owed.buyer);
+        // transaction that really sent OUR share back to the buyer.
+        //
+        // Read with our wallet as the second owner, so the same fetch shows
+        // both sides: what the buyer received, and what left us.
+        const ours = owed.fee_to || env.TREASURY_WALLET || null;
+        const seen = await inspectPayment(env, signature, owed.buyer, ours ? [ours] : null);
         if (!seen.found) return json(request, env, { error: 'that transaction is not on chain' }, 409);
-        if (seen.usdc < owed.usdc) {
+        // A FAILED transaction is still "found", with an error on it and no
+        // amounts. Without this, `undefined < owed.usdc` is false and a
+        // transaction that moved nothing closed the debt.
+        if (seen.error) {
+          return json(request, env, { error: 'that transaction failed on chain' }, 409);
+        }
+        // Exactly, not at least. More than the debt is somebody else's money
+        // riding along, and this is the record of what WE returned.
+        if (seen.usdc !== owed.usdc) {
           return json(request, env, {
             error: 'that transaction sent ' + seen.usdc + ' micro-USDC to the buyer, not ' + owed.usdc,
           }, 409);
         }
+        // And it came from us. Any transfer to the buyer counted before, so a
+        // single payment from the CREATOR -- the 99% they owe, which this does
+        // not cover -- closed our debt as well.
+        if (ours && !(seen.to && seen.to[ours] <= -owed.usdc)) {
+          return json(request, env, { error: 'that transaction did not come from our wallet' }, 409);
+        }
+        // Later than the debt, allowing for clocks that disagree. A payment
+        // made before the debt existed cannot be the one that settled it.
+        if (seen.blockTime !== null && seen.blockTime < owed.created_at - INVOICE_CLOCK_SKEW_MS) {
+          return json(request, env, { error: 'that transaction is older than the debt' }, 409);
+        }
 
-        // Once. The condition is the record's own state, so two requests
-        // racing cannot both close it and the loser is told plainly.
+        // Once, and once across every debt. The conditions are the record's
+        // own state and the signature being unspent, both inside the one
+        // UPDATE, so two requests racing cannot both close it -- and one
+        // transaction cannot close two debts to the same buyer, which it did.
         const closed = await env.DB.prepare(
           'UPDATE refunds_owed SET returned_at = ?, returned_signature = ? ' +
-          'WHERE ref = ? AND returned_at IS NULL'
-        ).bind(Date.now(), signature, ref).run();
+          'WHERE ref = ? AND returned_at IS NULL ' +
+          'AND NOT EXISTS (SELECT 1 FROM refunds_owed WHERE returned_signature = ?)'
+        ).bind(Date.now(), signature, ref, signature).run();
         if (closed.meta.changes !== 1) {
-          return json(request, env, { error: 'that one has already been marked returned' }, 409);
+          const used = await env.DB.prepare(
+            'SELECT ref FROM refunds_owed WHERE returned_signature = ?'
+          ).bind(signature).first();
+          return json(request, env, {
+            error: used && used.ref !== ref
+              ? 'that transaction has already closed another refund'
+              : 'that one has already been marked returned',
+          }, 409);
         }
         // Nothing to undo in the earnings figures: a refunded order's status
         // is 'refund', and those totals only ever count rows that are paid or
@@ -9956,9 +10131,20 @@ export default {
           "WHERE site_slug = ? AND status IN ('paid', 'confirmed') " +
           'AND paid_at IS NOT NULL AND paid_at >= ? AND paid_at < ?'
         ).bind(site, from, span.to).first();
+        // What we have written down as owed back on this storefront's refunded
+        // basket lines. A basket settles as 'paid' even when one of its lines
+        // could not be honoured, so its fee_taken still counts the whole
+        // basket -- our share of the refunded lines has to come off, or this
+        // figure claims money that is on its way back to the buyer.
+        const givenBack = await env.DB.prepare(
+          'SELECT COALESCE(SUM(usdc), 0) AS n FROM refunds_owed ' +
+          'WHERE site_slug = ? AND created_at >= ? AND created_at < ?'
+        ).bind(site, from, span.to).first();
         // Shown in dollars, floored at the cent the same way the charge is.
-        const tookUnits = bookings.fee + bundles.fee + ads.fee +
-          ((cartFee && cartFee.fee) || 0);
+        // Never below zero: a debt recorded just after a month's edge would
+        // otherwise read as us owing the creator money.
+        const tookUnits = Math.max(0, bookings.fee + bundles.fee + ads.fee +
+          ((cartFee && cartFee.fee) || 0) - ((givenBack && givenBack.n) || 0));
         const lines = [
           { id: 'bookings', name: 'Bookings', usd: bookings.usd, count: bookings.count,
             unit: bookings.count === 1 ? 'booking' : 'bookings' },
@@ -11187,10 +11373,19 @@ export default {
         // A name for the wallet to show, and nothing of the customer's: a
         // label is printed on a stranger's phone, and the brief, the name and
         // the contact on an order are none of its business.
+        // The order says whose storefront it is. Reading the host instead got
+        // the name wrong every time, because the wallet fetches this itself
+        // from the address in the QR, which is ours and not the creator's.
+        const forLabel = await env.DB.prepare(
+          'SELECT site_slug FROM ' + kind.table + ' WHERE ref = ?'
+        ).bind(ref).first();
+        const shop = (forLabel && forLabel.site_slug) || site || null;
         if (request.method === 'GET') {
           return json(request, env, {
-            label: site || 'solquicks',
-            icon: siteOrigin(site) + '/favicon.png',
+            label: shop || 'solquicks',
+            // A file that exists. /favicon.png does not, so every wallet that
+            // showed this got a broken picture.
+            icon: siteOrigin(shop) + '/icons/icon-192.png',
           });
         }
 
@@ -11201,10 +11396,16 @@ export default {
         if (!isWallet(payer)) return json(request, env, { error: 'which wallet?' }, 400);
 
         const order = await env.DB.prepare(
-          'SELECT ref, wallet, status, hold_until, total_usd, reference, pay_to, fee_usdc, fee_to ' +
-          'FROM ' + kind.table + ' WHERE ref = ?'
+          'SELECT ref, wallet, status, hold_until, total_usd, reference, pay_to, fee_usdc, fee_to' +
+          (kind.table === 'cart_groups' ? '' : ', group_ref') +
+          ' FROM ' + kind.table + ' WHERE ref = ?'
         ).bind(ref).first();
         if (!order || !order.reference) return json(request, env, { error: 'no such order' }, 404);
+        // A line inside a basket is paid for by paying the basket. Building a
+        // payment for the line as well would let the same slot be paid twice.
+        if (order.group_ref) {
+          return json(request, env, { error: 'that order is part of a basket' }, 409);
+        }
         // Status AND the clock: a sweep that has not run yet leaves an order
         // reading 'held' minutes after its hold ended, and building a payment
         // for one would charge somebody for a slot already given away.
@@ -11216,11 +11417,21 @@ export default {
           return json(request, env, { error: 'that order has expired' }, 409);
         }
         if (!order.pay_to) return json(request, env, { error: 'that order cannot be paid yet' }, 503);
-        // An order taken from a signed-in wallet is paid by that wallet. One
-        // held without a wallet -- the whole point of the QR -- is paid by
-        // whichever phone scans it, exactly as the plain link always allowed.
-        if (order.wallet && order.wallet !== payer) {
-          return json(request, env, { error: 'that order is being paid by another wallet' }, 409);
+        // Whichever phone scans it pays, and the order's own wallet is NOT
+        // required to match. Every priced hold needs a sign-in, so the order
+        // always names the laptop that made it -- demanding that wallet would
+        // have refused the whole point of a QR code, which is paying from the
+        // phone in your hand. watchPayment settles a payment from any wallet
+        // for this reason, and the plain link never asked either.
+        //
+        // What is refused is paying yourself: a payment where the payer is
+        // also a recipient cannot be told apart from money merely moving
+        // about, so it would never settle and the money would be gone.
+        if (payer === order.pay_to) {
+          return json(request, env, { error: 'that wallet is the one being paid' }, 409);
+        }
+        if (order.fee_to && payer === order.fee_to) {
+          return json(request, env, { error: 'that wallet is one of the ones being paid' }, 409);
         }
 
         try {
@@ -11228,7 +11439,12 @@ export default {
           return json(request, env, { transaction: transaction, message: 'solquicks ' + order.ref });
         } catch (e) {
           await logError(env, 'pay-request', e, { ref: order.ref });
-          return json(request, env, { error: (e && e.message) || 'could not build that payment' }, 502);
+          // Fixed text, never the error's own. The detail is logged, where it
+          // belongs: the RPC address this talks to carries a key in it, and an
+          // error that quoted a URL would hand that key to whoever asked.
+          const known = e && e.message === 'that wallet holds no USDC'
+            ? 'that wallet holds no USDC' : 'could not build that payment';
+          return json(request, env, { error: known }, 502);
         }
       }
 

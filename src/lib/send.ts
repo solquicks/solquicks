@@ -217,6 +217,13 @@ export async function payOrder(q: SplitQuote): Promise<string> {
   if (theirs + fee.units !== q.usdc || theirs <= 0 || fee.units <= 0) {
     throw new Error('That price does not add up — reload and try again.');
   }
+  // Paying yourself never settles. A payment where the payer is also one of
+  // the people being paid cannot be told apart from money merely moving
+  // between your own accounts, so the money would go and the order would not.
+  const me = getState().wallet.pubkey;
+  if (me && (me === q.payTo || me === fee.to)) {
+    throw new Error('That wallet is one of the ones being paid — use another.');
+  }
   const ixs: TransactionInstruction[] = [];
   for (const to of [q.payTo, fee.to]) {
     const make = await ensureUsdcAccount(to);

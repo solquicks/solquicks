@@ -593,7 +593,7 @@ section('mail goes out over an ordinary API, with no nameserver move');
 
   section("a storefront's wishlist fee, and our one per cent of it");
   {
-    const env = withSp3nd();
+    const env = withSp3nd({ env: { PLATFORM_CUT_SITES: 'nova' } });
     const CREATOR = wallet(64);
     env._db.prepare(
       'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
