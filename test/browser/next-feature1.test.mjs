@@ -218,14 +218,13 @@ try {
   }
 
   console.log('the header names every tab');
-  {
-    const { page, errors } = await open('/');
-    for (const [hash, name] of [['swap', 'Token Swap'], ['store', 'Merch'], ['book', 'Book The Fox'], ['defi', 'Savings'], ['games', 'Games'], ['moon', 'Moon Rangers'], ['referrals', 'Referrals'], ['portfolio', 'Wallet Manager'], ['check', 'Token Check']]) {
-      await page.evaluate((h) => { location.hash = h; }, hash);
-      await page.waitForSelector('#panel-' + hash + '.active');
-      eq(hash, (await page.textContent('.tab-head')).trim(), name);
-    }
-    eq('no page errors', errors.join(' | '), '');
+  for (const [hash, name] of [['swap', 'Token Swap'], ['store', 'Merch'], ['book', 'Book The Fox'], ['defi', 'Savings'], ['games', 'Games'], ['moon', 'Moon Rangers'], ['referrals', 'Referrals'], ['portfolio', 'Wallet Manager'], ['check', 'Token Check']]) {
+    // Opened by its own address: changing the hash of a page that is still
+    // starting up can be undone by the router, on a machine slow enough.
+    const { page, errors } = await open('/#' + hash);
+    await page.waitForSelector('#panel-' + hash + '.active');
+    eq(hash, (await page.textContent('.tab-head')).trim(), name);
+    eq(hash + ': no page errors', errors.join(' | '), '');
     await page.close();
   }
 
@@ -233,6 +232,8 @@ try {
   for (const width of [390, 1440]) {
     const { page } = await open('/');
     await page.setViewportSize({ width, height: 844 });
+    // A click before React has taken the page over does nothing.
+    await page.waitForFunction(() => Object.keys(document.querySelector('.hm-flip')).some((k) => k.startsWith('__react')));
     const small = await page.locator('#contact-card').boundingBox();
     await page.click('.hm-flip');
     await page.waitForTimeout(700);
