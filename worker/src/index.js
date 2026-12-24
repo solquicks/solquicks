@@ -1514,7 +1514,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-share-you-can-switch-on-and-give-back-exactly-2026-12-24';
+const BUILD = 'a-repair-that-finishes-and-says-so-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -6068,7 +6068,11 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
     let share = Math.floor((pot * line.units) / cartUnits);
     if (nothingLeft && i === priced.length - 1) share = pot - handedBack;
     if (share > pot - handedBack) share = pot - handedBack;
-    if (share <= 0) continue;
+    // A line too small to be worth a millionth of a dollar, or one that
+    // arrived after the pot was spent, is written down as owing nothing
+    // rather than skipped. Skipped, it had no row, so the sweep looking for
+    // lines without one would have found it again every half hour for ever.
+    if (share < 0) share = 0;
     handedBack += share;
     writes.push(env.DB.prepare(
       'INSERT OR IGNORE INTO refunds_owed ' +
@@ -6078,6 +6082,7 @@ async function oweShareOfLines(env, ref, lines, signature, now) {
       cart.reference || null, share, cart.fee_to || null, signature, now));
   }
   if (!writes.length) return 0;
+
 
   // fee_taken is deliberately NOT reduced. It records what actually arrived,
   // which is a fact about a transaction on chain and does not stop being true
@@ -6111,7 +6116,28 @@ async function oweMissingLineDebts(env, ref, signature) {
   ).bind(ref, ref).all();
   const missing = (rows && rows.results) || [];
   if (!missing.length) return 0;
-  return oweShareOfLines(env, ref, missing, signature, Date.now());
+  const owed = await oweShareOfLines(env, ref, missing, signature, Date.now());
+  if (owed <= 0) return 0;
+
+  // Say it. The alert at refund time comes after the write that failed, so in
+  // the very case this repairs nobody was ever told -- the debt sat on the
+  // list correctly and the creator's own 99% went unmentioned too.
+  const cart = await env.DB.prepare(
+    'SELECT wallet, site_slug, total_usd FROM cart_groups WHERE ref = ?'
+  ).bind(ref).first();
+  const owedTo = await env.DB.prepare(
+    'SELECT buyer FROM refunds_owed WHERE group_ref = ? AND usdc > 0 ORDER BY created_at LIMIT 1'
+  ).bind(ref).first();
+  const theirs = (cart && cart.total_usd) || 0;
+  await alert(env, '💸 Refund needed — ' + ref + ' — written down late, after the first ' +
+    'attempt failed to record it.\n' +
+    missing.map(function (m) { return '· ' + m.ref + ' — ' + m.kind; }).join('\n') +
+    '\nOurs to send back: ' + (owed / 1e6).toFixed(6) + ' USDC' +
+    '\nTo: ' + ((owedTo && owedTo.buyer) || (cart && cart.wallet) || 'unknown') +
+    '\nThe rest of those lines is the storefront\'s to return' +
+    (theirs ? ' (basket total $' + theirs + ')' : '') + '.' +
+    '\nsignature ' + signature);
+  return owed;
 }
 
 async function markCartPaid(env, ref, signature) {
@@ -6239,25 +6265,33 @@ async function repairPaidGroups(env) {
   const stuck = [
     [CHECKOUTS.cart, "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' AND (" +
       "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
-      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired')) OR " +
-      // A line sent back whose debt never got written. Without this the only
-      // record that we are holding the buyer's money was a line in an alert.
-      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status = 'refund' " +
-      'AND ref NOT IN (SELECT ref FROM refunds_owed)) OR ' +
-      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status = 'refund' " +
-      'AND ref NOT IN (SELECT ref FROM refunds_owed))) LIMIT 25'],
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status IN ('held','expired'))) LIMIT 25"],
     [CHECKOUTS.bundle, "SELECT b.ref AS ref, b.signature AS signature FROM bundles b WHERE b.status = 'paid' AND " +
       "EXISTS (SELECT 1 FROM bookings WHERE bundle_ref = b.ref AND status IN ('held','expired')) LIMIT 25"],
   ];
   for (const [kind, sql] of stuck) {
     let rows;
     try { rows = await env.DB.prepare(sql).all(); } catch (e) { continue; }
-    for (const r of rows.results || []) {
-      await passPaymentOn(env, kind, r.ref, r.signature);
-      // After the lines are dealt with, in case an earlier pass sent one back
-      // and then failed to write down what we owe for it.
-      if (kind === CHECKOUTS.cart) await oweMissingLineDebts(env, r.ref, r.signature);
-    }
+    for (const r of rows.results || []) await passPaymentOn(env, kind, r.ref, r.signature);
+  }
+
+  // Missing debts are a pass of their own, and it never calls passPaymentOn.
+  // Sharing the query above meant a basket could be selected only to have its
+  // paid lines announced all over again, every half hour. Only baskets we
+  // actually took a share of: with nothing taken there is nothing to owe.
+  let owing;
+  try {
+    owing = await env.DB.prepare(
+      "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' " +
+      'AND c.fee_taken > 0 AND (' +
+      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed)) OR ' +
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed))) LIMIT 25'
+    ).all();
+  } catch (e) { owing = null; }
+  for (const r of ((owing && owing.results) || [])) {
+    await oweMissingLineDebts(env, r.ref, r.signature);
   }
 }
 
@@ -7676,7 +7710,9 @@ export default {
           return json(request, env, { error: 'not authorised' }, 401);
         }
         const rows = await env.DB.prepare(
-          'SELECT * FROM refunds_owed WHERE returned_at IS NULL ORDER BY created_at'
+          // usdc > 0: a line whose share floored to nothing is recorded so the
+          // repair sweep stops looking for it, not because anybody is owed it.
+          'SELECT * FROM refunds_owed WHERE returned_at IS NULL AND usdc > 0 ORDER BY created_at'
         ).all();
         const list = (rows.results || []).map(function (r) {
           return {

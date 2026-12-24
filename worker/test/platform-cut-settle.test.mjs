@@ -19,8 +19,10 @@ const who = { name: 'Test Guest', contact: '@guest' };
 
 const ADMIN = 'admin-test';
 
-async function shop(slug = 'nova', owner = CREATOR) {
-  const env = freshEnv({ ADMIN_TOKEN: ADMIN, PLATFORM_CUT_SITES: slug });
+async function shop(slug = 'nova', owner = CREATOR, cut = true) {
+  const env = freshEnv(cut
+    ? { ADMIN_TOKEN: ADMIN, PLATFORM_CUT_SITES: slug }
+    : { ADMIN_TOKEN: ADMIN });
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
@@ -447,6 +449,7 @@ section('a debt that could not be written is written on the next pass, once');
   ).get(cart.ref);
   eq('and the debt did not get written', none.n, 0);
 
+  const beforeSweep = chain.alerts.length;
   await runScheduled(env);
   const after = env._db.prepare(
     'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE ref IN ' +
@@ -454,6 +457,16 @@ section('a debt that could not be written is written on the next pass, once');
   ).get(cart.ref);
   eq('the next pass writes it', after.n, 2);
   eq('for exactly what we took, no more', after.t, 4_000_000);
+
+  // And somebody is told. The alert at refund time comes after the write that
+  // failed, so without this the debt sat on the list and nobody knew to send
+  // anything back -- the creator's own 99% included.
+  const said = chain.alerts.slice(beforeSweep);
+  eq('and somebody is told a refund is needed',
+    said.filter((a) => /Refund needed/.test(a)).length, 1);
+  ok('naming what we owe', said.some((a) => /4\.000000 USDC/.test(a)), said.join(' | '));
+  eq('and no booking is announced a second time',
+    said.filter((a) => /New booking/.test(a)).length, 0);
 
   // And again, to be sure the repair is not itself repeatable upwards.
   await runScheduled(env);
@@ -562,6 +575,250 @@ section('a repair with one debt already written adds only the rest');
   ).get(cart.ref);
   eq('the missing one is written', fixed.n, 2);
   eq('and the two together are still exactly what we took', fixed.t, 4_000_000);
+}
+
+section('sweeping a settled basket again says nothing, share or no share');
+{
+  // The repair that finds missing debts must not drag the basket back through
+  // markCartPaid, which announces every paid line and re-syncs the calendar.
+  // A basket we took nothing from has no debt to write and so matched for
+  // ever: four sweeps, four more "New booking" alerts for the same hour. It
+  // happened with the share switched OFF as much as on, so every basket of
+  // that shape already in the database would have started doing it on deploy.
+  for (const cut of [false, true]) {
+    const slug = cut ? 'nova' : 'plain';
+    const env = cut ? await shop(slug) : await shop(slug, CREATOR, false);
+    const token = signIn(env, BUYER);
+    const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=' + slug)).body.slots
+      .filter((s) => !s.rush);
+    const keep = (await call(env, 'POST', '/api/booking/hold',
+      { token, body: { type: 'coaching', startsAt: slots[0].starts, site: slug, ...who } })).body;
+    const lose = (await call(env, 'POST', '/api/booking/hold',
+      { token, body: { type: 'coaching', startsAt: slots[2].starts, site: slug, ...who } })).body;
+    const cart = (await call(env, 'POST', '/api/cart/checkout',
+      { token, body: { site: slug, items: [
+        { kind: 'booking', ref: keep.ref }, { kind: 'booking', ref: lose.ref }], ...who } })).body;
+
+    advance(25 * MIN);
+    await call(env, 'GET', '/api/booking/types');
+    await runScheduled(env);
+    const ot = signIn(env, OTHER);
+    const theirs = (await call(env, 'POST', '/api/booking/hold',
+      { token: ot, body: { type: 'coaching', startsAt: slots[2].starts, site: slug, ...who } })).body;
+    const s2 = cut
+      ? pay({ from: OTHER, usdc: theirs.payeeUsdc, to: CREATOR, reference: theirs.reference,
+          also: { to: TREASURY, usdc: theirs.feeUsdc } })
+      : pay({ from: OTHER, usdc: theirs.usdc, to: CREATOR, reference: theirs.reference });
+    await call(env, 'POST', '/api/booking/confirm', { token: ot, body: { ref: theirs.ref, signature: s2 } });
+
+    const sig = cut
+      ? pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+          also: { to: TREASURY, usdc: cart.feeUsdc } })
+      : pay({ from: BUYER, usdc: cart.usdc, to: CREATOR, reference: cart.reference });
+    await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } });
+    eq('the good hour is booked (cut ' + cut + ')', row(env, 'bookings', keep.ref).status, 'paid');
+    eq('and the sold one is refunded (cut ' + cut + ')', row(env, 'bookings', lose.ref).status, 'refund');
+
+    // Four sweeps. Nothing new may be said about a basket already dealt with.
+    let said = 0;
+    for (let i = 0; i < 4; i++) {
+      const before = chain.alerts.length;
+      await runScheduled(env);
+      said += chain.alerts.length - before;
+    }
+    eq('four more sweeps say nothing at all (cut ' + cut + ')', said, 0);
+  }
+}
+
+section('a basket that really is stuck is repaired from behind a crowd');
+{
+  // The missing-debt search and the stuck-line repair share a sweep but not a
+  // query. Sharing one, 26 baskets that can never owe anything filled the
+  // LIMIT and a customer who had paid sat without their booking.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+
+  // 26 settled baskets on this storefront that will never have a debt.
+  for (let i = 0; i < 26; i++) {
+    env._db.prepare(
+      "INSERT INTO cart_groups (ref, site_slug, wallet, total_usd, status, signature, " +
+      'fee_taken, paid_at, created_at) ' +
+      "VALUES (?, 'nova', ?, 100, 'paid', ?, 0, ?, ?)"
+    ).run('CROWD-' + i, BUYER, 'crowdsig' + i, Date.now(), Date.now());
+    env._db.prepare(
+      "INSERT INTO bookings (ref, type_id, mode, site_slug, wallet, name, base_usd, " +
+      'total_usd, status, group_ref, created_at) ' +
+      "VALUES (?, 'coaching', 'slot', 'nova', ?, 'x', 100, 100, 'refund', ?, ?)"
+    ).run('CROWDB-' + i, BUYER, 'CROWD-' + i, Date.now());
+  }
+
+  // And one real basket whose line is still waiting to be settled.
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [{ kind: 'booking', ref: one.ref }], ...who } })).body;
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } });
+  // Put its line back to waiting, as a half-finished pass would leave it.
+  env._db.prepare("UPDATE bookings SET status = 'expired', signature = NULL WHERE ref = ?")
+    .run(one.ref);
+
+  await runScheduled(env);
+  eq('the real one is repaired, not crowded out', row(env, 'bookings', one.ref).status, 'paid');
+}
+
+section('a failed debt write leaves the good line to the sweep as well');
+{
+  // Worth pinning down, because it is not what I assumed. The debt write
+  // throws from inside markCartPaid BEFORE the good lines are marked paid, so
+  // a failure leaves the refunded line sent back AND the good line still
+  // waiting. The next sweep does both: books the good hour for the first time
+  // and writes the debt.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const keep = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const lose = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: keep.ref }, { kind: 'booking', ref: lose.ref }], ...who } })).body;
+
+  advance(25 * MIN);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const ot = signIn(env, OTHER);
+  const theirs = (await call(env, 'POST', '/api/booking/hold',
+    { token: ot, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  await call(env, 'POST', '/api/booking/confirm', { token: ot, body: { ref: theirs.ref,
+    signature: pay({ from: OTHER, usdc: theirs.payeeUsdc, to: CREATOR, reference: theirs.reference,
+      also: { to: TREASURY, usdc: theirs.feeUsdc } }) } });
+
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  env.DB.failBefore(/INSERT OR IGNORE INTO refunds_owed/);
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } })
+    .catch(() => {});
+  eq('the sold hour is sent back', row(env, 'bookings', lose.ref).status, 'refund');
+  eq('the good hour is left waiting', row(env, 'bookings', keep.ref).status, 'expired');
+
+  const before = chain.alerts.length;
+  await runScheduled(env);
+  const said = chain.alerts.slice(before);
+  eq('the sweep books the good hour', row(env, 'bookings', keep.ref).status, 'paid');
+  eq('announcing it once, for the first time',
+    said.filter((a) => /New booking/.test(a)).length, 1);
+  const debts = env._db.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?'
+  ).get(cart.ref);
+  eq('and writes the one debt', debts.n, 1);
+  eq("for the refunded line's share alone", debts.t, 2_000_000);
+
+  const quiet = chain.alerts.length;
+  await runScheduled(env);
+  await runScheduled(env);
+  eq('later sweeps say nothing', chain.alerts.length - quiet, 0);
+}
+
+section('a debt missing beside a line already booked is written in silence');
+{
+  // The state the repair is really for: the basket is fully settled, the good
+  // line announced long ago, and one debt is not on the ledger. Writing it
+  // must not take the basket back through markCartPaid -- a second "New
+  // booking" for an hour the creator has already arranged their day around.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const keep = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const lose = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: keep.ref }, { kind: 'booking', ref: lose.ref }], ...who } })).body;
+
+  advance(25 * MIN);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const ot = signIn(env, OTHER);
+  const theirs = (await call(env, 'POST', '/api/booking/hold',
+    { token: ot, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  await call(env, 'POST', '/api/booking/confirm', { token: ot, body: { ref: theirs.ref,
+    signature: pay({ from: OTHER, usdc: theirs.payeeUsdc, to: CREATOR, reference: theirs.reference,
+      also: { to: TREASURY, usdc: theirs.feeUsdc } }) } });
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref,
+    signature: pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+      also: { to: TREASURY, usdc: cart.feeUsdc } }) } });
+  eq('the good hour is booked', row(env, 'bookings', keep.ref).status, 'paid');
+  eq('and its debt was written', env._db.prepare(
+    'SELECT COUNT(*) AS n FROM refunds_owed WHERE group_ref = ?').get(cart.ref).n, 1);
+
+  // Lose the ledger row, leaving the basket settled and the debt missing.
+  env._db.prepare('DELETE FROM refunds_owed WHERE group_ref = ?').run(cart.ref);
+
+  const before = chain.alerts.length;
+  await runScheduled(env);
+  const said = chain.alerts.slice(before);
+  eq('the debt is written back', env._db.prepare(
+    'SELECT COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?').get(cart.ref).t,
+    2_000_000);
+  eq('a refund is asked for', said.filter((a) => /Refund needed/.test(a)).length, 1);
+  eq('and the booked hour is NOT announced again',
+    said.filter((a) => /New booking/.test(a)).length, 0);
+}
+
+section('a share too small to split still stops the search');
+{
+  // With a pot of one millionth, a line's share floors to nothing. Skipped
+  // rather than written down, that line had no ledger row, so the search for
+  // lines without one found it again on every sweep for ever. Harmless in
+  // itself -- it says nothing and books nothing -- but it never finishes, and
+  // a search that never finishes is one more thing to go wrong later.
+  const env = await shop();
+  const token = signIn(env, BUYER);
+  const slots = (await call(env, 'GET', '/api/booking/slots?type=coaching&site=nova')).body.slots
+    .filter((s) => !s.rush);
+  const one = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[0].starts, site: 'nova', ...who } })).body;
+  const two = (await call(env, 'POST', '/api/booking/hold',
+    { token, body: { type: 'coaching', startsAt: slots[2].starts, site: 'nova', ...who } })).body;
+  const cart = (await call(env, 'POST', '/api/cart/checkout',
+    { token, body: { site: 'nova', items: [
+      { kind: 'booking', ref: one.ref }, { kind: 'booking', ref: two.ref }], ...who } })).body;
+
+  advance(4 * 24 * HOUR);
+  await call(env, 'GET', '/api/booking/types');
+  await runScheduled(env);
+  const sig = pay({ from: BUYER, usdc: cart.payeeUsdc, to: CREATOR, reference: cart.reference,
+    also: { to: TREASURY, usdc: cart.feeUsdc } });
+  env.DB.failBefore(/INSERT OR IGNORE INTO refunds_owed/);
+  await call(env, 'POST', '/api/cart/confirm', { token, body: { ref: cart.ref, signature: sig } })
+    .catch(() => {});
+  // A pot of one: every line's share floors to nothing.
+  env._db.prepare('UPDATE cart_groups SET fee_taken = 1 WHERE ref = ?').run(cart.ref);
+
+  await runScheduled(env);
+  const missing = env._db.prepare(
+    "SELECT COUNT(*) AS n FROM bookings WHERE group_ref = ? AND status = 'refund' " +
+    'AND ref NOT IN (SELECT ref FROM refunds_owed)'
+  ).get(cart.ref);
+  eq('every line sent back has a row, so the search is done', missing.n, 0);
+  const owed = env._db.prepare(
+    'SELECT COALESCE(SUM(usdc), 0) AS t FROM refunds_owed WHERE group_ref = ?'
+  ).get(cart.ref);
+  ok('and no more is owed than was ever taken', owed.t <= 1, String(owed.t));
+
+  // Nothing new said on later sweeps either.
+  const quiet = chain.alerts.length;
+  await runScheduled(env);
+  await runScheduled(env);
+  eq('and nothing is said about it again', chain.alerts.length - quiet, 0);
 }
 
 finish();
