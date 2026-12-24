@@ -3,6 +3,14 @@
 **Status: a plan, not a build.** Nothing here is written yet. Written 24 December
 2026, for the user and the security session to pull apart before any code.
 
+**Revised the same day after that review**, which found five things that had to
+change. The one worth naming here: I had written that we hold creators' domains,
+when §4.4 records the opposite as decided on 2026-12-23. I took the user's
+original walk-through as current without checking the list, and raised an alarm
+about a problem that decision had already settled. Section 4 is on hold.
+Corrections are marked in place rather than quietly swapped, so the shape of what
+I got wrong stays visible.
+
 This is the flow a creator goes through to get their own site, and the user has
 called it the main revenue source. It is also the only part of this project that
 collects somebody's business details, takes a fee, and has them accept an
@@ -54,22 +62,37 @@ server-side even though that would be easier to test.
 **A derived palette is a suggestion, never the final answer.** Two constraints
 the extraction cannot be trusted with:
 
-- **Contrast.** This repo already learned that white on orange is too low
-  contrast and the rule is "text on Fur, Stripe and Sky is Ink, not white". A
-  palette pulled from a picture will cheerfully produce an unreadable page. Every
-  derived colour gets checked against the text colour that will sit on it, and
-  the creator is shown the fixed version, not the raw one. A creator cannot
-  choose an unreadable site, because the people hurt by that choice are their
-  customers, not them.
+- **Contrast, enforced by the checks that already exist.** `brandProblem()`
+  already refuses any kit whose ink falls below 7:1 against the page background
+  or against a card, and `brandShades()` and `onAccent()` already work out the
+  rest. The generator's job is to produce kits that pass those, not to invent a
+  second set of rules beside them — an earlier draft of this plan proposed
+  writing new contrast handling, which would have left two sources of truth for
+  the same question. A palette pulled from a picture will cheerfully produce an
+  unreadable page, so the generator adjusts until `brandProblem()` is happy, and
+  **tells the creator which colour it moved and why.** Silently changing the
+  colour somebody picked looks like a bug; saying "we darkened this so your text
+  stays readable" looks like care. A creator still cannot choose an unreadable
+  site, because the people harmed by that choice are their customers.
 - **The warning colours are not theirs.** Payment panels, refund notices and
   anything that says a sale has closed keep house colours. A creator whose brand
   is red must not end up with a red "paid" badge, and a creator whose brand is
   green must not get a green failure. This is already the decided position and
   the plan keeps it.
 
+**Only uploaded files, never a remote URL.** Reading pixels back out of an
+`https:` avatar fails unless that host allows it, and the way round that is a
+server-side proxy, which is a request-forwarder we would have to defend. Not
+worth it for a convenience. Uploads only: PNG, JPEG and WebP, **never SVG**,
+capped in size, shrunk through the same `squarePhoto()` approach `Account.tsx`
+already uses.
+
 **Open question for the user, small:** whether the uploaded picture is also kept
 as the site's avatar by default. My suggestion is yes, with one tick, since
-otherwise everyone uploads the same image twice.
+otherwise everyone uploads the same image twice. One honesty point if it is:
+ticking it means the shrunk copy **does** reach us, so the screen must not keep
+claiming the picture never leaves the device. It says one thing when the tick is
+off and another when it is on.
 
 ---
 
@@ -93,20 +116,43 @@ flow the rest of the site uses, so there is no card to store and no card data to
 lose. If card payment is ever wanted, it goes to a provider who holds those
 details and we never see them.
 
-**Who can read it.** The creator, and the user as the operator. Not other
-creators, not a site's own visitors, and not the payout wallet — which stays a
-destination with no read access, as it already is. Contact email must never
-appear in any public response, error, log or file in this repo: the wallet
-recovery review made that point about recovery requests and it applies to every
-route that touches a creator.
+**Country is cut from this list until somebody can say what we do with the
+answer.** An earlier draft collected it and pointed at "the tax question below",
+which was not written anywhere — a field collected for a reason that does not
+exist yet is a field collected for no reason. It comes back when there is an
+answer to point at.
 
-**How long it is kept.** Contact and business details live as long as the site
-does, because they are what the site is run on. When a site is closed, they go
-after a short grace period rather than immediately — a creator who closes by
-mistake, or a dispute a month later, both need them to still exist. **DECISION
-for the user:** how long that grace is. I suggest 90 days, and I have no strong
-basis for that number beyond it being long enough to settle an argument and
-short enough not to be a store of data nobody is using.
+**These details do not live on `sites`, and that is a correctness point rather
+than a tidiness one.** Handover works today: a site changes hands, slug intact.
+Anything hanging off the slug is readable by whoever owns the slug next, so an
+email and a business name stored there would hand the previous owner's private
+details to the new one. They go in their own table, keyed by **site and owner
+wallet together**, and a new owner reads none of it: they give their own details
+and sign the agreement themselves. A sold site is not a sold identity.
+
+**Who can read it.** The creator, and the user as the operator. Not other
+creators, not a site's own visitors, not a later owner, and not the payout wallet
+— which stays a destination with no read access, as it already is. Contact email
+must never appear in any public response, error, log or file in this repo: the
+wallet recovery review made that point about recovery requests and it applies to
+every route that touches a creator.
+
+**How long it is kept — and one period cannot cover all of it.** An earlier
+draft of this plan gave a single number for everything, which was wrong:
+
+- **Contact and business details** live as long as the site, then go after a
+  grace period. **DECISION for the user:** how long. I suggest 90 days, and I
+  have no strong basis for that number beyond it being long enough to settle an
+  argument and short enough not to be a store of data nobody is using.
+- **Payment records and signed agreements may have to be kept far longer**, and
+  that is not a number I can pick. It is an accountant and lawyer question, and
+  it is also the one case where keeping data is the safer option rather than the
+  riskier one — a deleted agreement is a dispute nobody can settle.
+
+Two things that follow and are easy to forget: a deletion that leaves copies in
+database exports has not deleted anything, and a creator who hands over personal
+details is owed a privacy notice saying what we hold and for how long. Neither
+exists yet.
 
 ---
 
@@ -126,41 +172,79 @@ The amount and what it buys are shown before the wallet is asked to sign. The
 invoice is checked server-side against the payment, as bookings already are. A
 payment that arrives twice does not charge twice.
 
+**"The first hundred" is a server-side count of completed payments**, never a
+number the page keeps. The price is locked when it is quoted, so somebody who is
+shown $299 pays $299 even if two others complete while they are signing. Two
+people paying for place one hundred both get the price they were quoted — the
+cheaper mistake, and the only one that does not involve charging somebody more
+than they agreed. A late or duplicated payment is handled the way bookings
+already handle it rather than a new scheme invented here.
+
 **Open question for the user, and it matters more than it looks:** what the fee
 buys if the creator is unhappy. A setup fee for work already done is normally not
 refundable, but "not refundable" has to be said plainly before they pay, not
 discovered afterwards. This needs the user's decision and the wording needs a
 lawyer.
 
+### The gate that stops any of this charging anybody
+
+Recorded in §4.0 and not optional: **nothing may charge a creator until §5c is
+live in full**, and the launch page has to disclose the setup fee, the 1% and the
+swap share **before** anyone is charged.
+
+Worth stating precisely, because the list overstates it slightly: `launch.html`
+does not claim the service is free. The word "free" on that page is about a
+domain being unclaimed in the registry. What it does is **mention no price at
+all** — no setup fee, no 1%, no swap share. That is still a page that will
+surprise people, and it is still the thing that must be fixed before a single
+creator is charged; it is simply an omission rather than a false claim.
+
 ---
 
-## 4. The domain, and the part I like least
+## 4. The domain — ON HOLD, and I had this wrong
 
-The decided model is that domains are registered through Doma, held in our
-account, and the creator pays us a yearly fee. That gives us the referral
-relationship, and it also means **a creator pays for a domain they do not
-control.** If they leave, or we close, or there is a falling out, the domain is
-ours and their site's address goes with it.
+**An earlier draft of this plan said domains are held in our account and that a
+creator therefore pays for an address they do not control. That is not what the
+project has recorded.** §4.4 says, as a decision dated 2026-12-23: *"The creator
+owns the domain, not us."* I wrote the older position — taken from the user's
+original walk-through, which did say control the domains from our main account —
+without checking whether it still stood. It does not, and I raised an alarm
+about a problem the recorded decision had already dealt with.
 
-I am not raising this to argue against the model — it is the user's decision and
-there are good reasons for it. I am raising it because it is the single thing in
-this flow most likely to turn into a real dispute with a real person, and
-because the honest version has to be said out loud in the agreement rather than
-buried. A creator should know, before they pay, what happens to their address if
-they stop paying, if they want to leave, and if we stop operating.
+The record is genuinely in two minds, which is worth knowing but is not an
+excuse: §4.4 calls creator ownership decided, while §4.0 still lists "who owns
+the domain" among the things being settled. **The security session is putting
+that to the user. This section stays on hold until they pass the answer back,
+and nobody else should ask in the meantime.**
 
-**DECISION for the user, needed before this is built:**
-- What happens to a domain when a creator leaves. Transferred to them on
-  request? Held? Released?
-- What happens if they stop paying the yearly fee.
-- What happens to every creator's domain if the user stops running this.
+What is *not* in doubt, because §4.4 records it in detail, is what happens when a
+renewal goes unpaid — and an earlier draft wrongly listed this as an open
+question too:
 
-**This one needs a lawyer, not us.** I can build whatever is decided, and I can
-make the flow state it clearly, but I should not be drafting the terms on which
-somebody loses their website address.
+- Reminders start **90 days** before renewal.
+- No response and no renewal by **30 days** before expiry, and **100% of that
+  site's revenue is diverted** until it is paid.
+- Diverted **only up to the amount owed**, never more.
+- A renewal is **never paid before the money is in hand.** We do not front it.
+- The creator **agrees to the diversion at signup**, not when it bites.
+- Still unpaid at expiry and the domain lapses, with the site falling back to
+  `<slug>.solquicks.com` — so losing the address does not lose the site.
 
-Also worth saying plainly: nobody contacts Doma about any of this. The user works
-there and that is their conversation to have, not ours.
+Two things follow that the earlier draft missed entirely. First, **this is the
+harshest term in the whole agreement** — it takes every penny a creator's site
+earns — so it belongs on the lawyer list and it has to be in front of them
+plainly at signup, not in a clause. Second, **it changes who gets paid**, so it
+is not a reminder feature: it needs designing against `pay_to` and `payeeFor`
+with the same care as the payout wallet, and an order already quoted must still
+settle to the address it was shown.
+
+Still blocked on Doma, and their public docs cover none of it: prices, transfers
+out, referrals, and — the one the whole diversion rule rests on — **whether a
+non-owner can even pay somebody else's renewal.** If they cannot, the rule above
+does not work as written.
+
+Nobody contacts Doma about any of this. The user works there; it is their
+conversation, not ours.
 
 ---
 
@@ -183,6 +267,18 @@ because it records that *something* was accepted and not *what*. The design is:
 - **A new version does not silently re-accept.** If the agreement changes, the
   old acceptance stands for the old version and the creator is asked again. No
   back-dating, no "by continuing to use the service".
+- **A published version is never edited.** A correction is a new version. A CI
+  check holds the published files' hashes so an edit to old words fails the
+  build rather than quietly rewriting what somebody agreed to.
+- **The Worker compares against its own hash, never one the page sends.** A hash
+  supplied by the client is a hash an attacker chooses.
+- **The signed message names the site, the wallet, the version, the hash, a
+  nonce and an expiry**, and is worded so it cannot be mistaken for any other
+  message this site asks a wallet to sign. Same reasoning as the recovery
+  review: a signature that works for two purposes protects neither.
+- **Store the message and the signature, not just the outcome.** A boolean saying
+  "accepted" is the thing that cannot be checked later, which is the whole
+  problem this section exists to solve.
 
 **This needs the user and a real lawyer for the wording.** I can build the
 record, the hashing, the signature and the re-acceptance. I cannot write the
@@ -213,6 +309,28 @@ and an unverified typo means a creator who pays and then cannot be reached about
 the thing they paid for. Verification needs email to actually work, which is the
 blocker below.
 
+**Two wallets, and this plan blurred them.** `/api/launch/create` sets
+`sites.wallet` — the **owner** — from the signed-in session. A separate
+`payout_wallet` is a different thing entirely and is set through
+`/api/site/payee`, which needs two signatures. Setup uses those existing routes
+as they are. There is no form field anywhere in this flow that names a wallet,
+because the whole point of the 2026-10-29 fix was that a form cannot be trusted
+to say who gets paid.
+
+**A draft state, because "build first, pay at the end" does not fit the code as
+it stands.** Today `/api/launch/create` spends the invite and inserts the site
+with `status` defaulting to `'live'`. Taking the fee at the end therefore needs a
+state that is not public and cannot take payments, and four things decided with
+it:
+
+- **The slug is reserved before payment.** Nobody should pay and then find the
+  name gone — that is the one failure here that would be unforgivable.
+- **How long a draft holds a slug**, so an abandoned draft does not sit on a
+  name for ever.
+- **Who may preview a draft** — the owner, presumably, and nobody else.
+- **When the invite is spent**: on starting a draft, or on going live. Spending
+  it on a draft that is then abandoned burns a code for nothing.
+
 **On the token being last:** the user decided it is set up after the site rather
 than during, and they are right. A creator mid-setup is not in a position to
 decide a token supply, and a flow that asks them to is a flow that produces
@@ -230,16 +348,41 @@ down with it.
   this flow that relies on reaching a creator should be switched on until a real
   email has been seen to arrive.**
 - **Doma account and registrar terms** — the user's, and not started.
-- **The agreement wording** — the user and a lawyer.
-- **The five decisions above**: closed-site grace period, fee refundability, and
-  the three domain questions.
+- **The agreement wording** — the user and a lawyer. The renewal diversion rule
+  belongs on that list too; it is the harshest term here.
+- **Domain ownership** — §4.4 and §4.0 disagree. The security session is asking;
+  section 4 is on hold until they answer.
+- **§5c live in full, and the launch page disclosing what it costs**, before a
+  single creator is charged.
+- **The decisions above**: the closed-site grace period, how long payment and
+  agreement records are kept, fee refundability, and the draft-state questions.
+- **Whether Doma lets a non-owner pay somebody else's renewal.** The diversion
+  rule depends entirely on it.
 
 ## 8. What I would build first
 
-The brand kit, on its own, switched off for everyone else. It is the piece the
-user asked for by name, it needs no email, no fee, no agreement and no domain,
-and it is the only part with nothing blocking it. It is also the part a creator
-sees first, so getting it right is worth more than getting it early.
+The brand kit, on its own. It is the piece the user asked for by name, it needs
+no email, no fee, no agreement and no domain, and it is the only part with
+nothing blocking it. It is also the part a creator sees first, so getting it
+right is worth more than getting it early.
 
-Everything after it waits on a decision or a key, and I would rather say that
-now than build a flow that cannot be switched on.
+Its real scope is §4.1b, which is wider than the four colours an earlier draft of
+this plan described: **a palette, the heading typeface and the pixel-art flag** —
+one tool, used both by creators and for our own site.
+
+- **Preview only.** It shows home, book and swap with the kit applied. Nothing
+  live changes until the creator saves.
+- **Saving goes through the existing owner-only route and `cleanBrand()`.** No
+  new write path. The validation that already exists is the validation.
+- **The awkward pictures are the tests**, not an afterthought: one flat colour,
+  black and white, mostly transparent, very dark, very light, neon. Every one of
+  them must produce a kit that passes `brandProblem()`, because every one of them
+  is a real pfp somebody owns.
+- **The palette logic is a pure function from pixels to a kit**, tested on fixed
+  pixel arrays, with the canvas as a thin wrapper around it. That keeps nearly
+  all of it testable without a browser.
+- **First test is the user's own picture** — which means asking them which image
+  is current before building against the wrong one.
+
+Everything after it waits on a decision or a key, and I would rather say that now
+than build a flow that cannot be switched on.
