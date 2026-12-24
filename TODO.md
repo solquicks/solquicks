@@ -130,9 +130,14 @@ booked.
 anything the site cannot do:
 
 - The plushie's price was hard-coded at 40 USDC with no stock shown. It now
-  reads both from `/api/store`, the same place the Merch tab reads, so it
-  cannot quote a price the store has stopped charging or offer one that sold
-  out this morning.
+  reads both from `/api/store`, the same place the Merch tab reads, so the
+  front page and the Merch tab can no longer drift apart.
+  *Corrected 2026-12-24:* this entry used to claim the page therefore could not
+  offer something that had stopped being for sale. It could, and it did. One
+  source does not mean a true source — store.fun's feed has refused us since
+  2026-10-17, so `/api/store` was answering from hand-kept numbers that said the
+  run was open when it was closed (see the store entry below). Reading one place
+  fixes drift between our own pages, nothing more.
 - The Launch diagram's four earning streams include **Merch**, which still
   links out to our own store with no per-creator checkout (§5c.4). The user
   approved the page knowing this, so the tile stays; §5c.4 is what makes it
@@ -187,7 +192,12 @@ Moon Rangers, then Wishlist, Games, Referrals.
 ### Build rules
 
 - **Real data only.** Booking names and prices from `/api/booking/types`;
-  plushie price and stock from the store. Nothing hard-coded.
+  plushie price and stock from `/api/store`.
+  *Corrected 2026-12-24:* "nothing hard-coded" was not true of the plushie and
+  has not been since 2026-10-17. store.fun refuses server-to-server requests, so
+  that part of `/api/store` is a hand-kept constant in the Worker. The rule
+  still holds for everything else; the plushie is the documented exception, and
+  the constant carries the date it was last checked against their page.
 - **The ad band has two states, both approved** — the slim striped strip when
   nothing is sold, and the booked state below. Build both.
 - **Text on Fur, Stripe and Sky is Ink, not white.** White on orange is too
@@ -599,6 +609,31 @@ Their services, prices, merch, colours, pages, and payout wallet.
 (PR 128), merch as links per site (PR 128), their own opening hours and
 timezone (PR 129), and where they are paid (PR 131, §5c.5). Still to build:
 the screens themselves.
+
+### The store.fun feed, and what the shop may claim — 2026-12-24 (PR 145)
+
+The shop no longer offers a plushie whose run store.fun has closed.
+
+store.fun's API has refused anything but its own website since 2026-10-17, and
+that is not fixable from here: the same 403 comes back from a home connection
+sending full browser headers, so it is neither our server headers nor a Worker
+IP. The numbers stay hand-kept in the Worker, **last checked against their
+product page on 24 December 2026**, when it read: 40 USDC, 8 sold of 100, and
+the sale **ended**.
+
+The fallback had said the run was open. For about two months the Merch tab read
+"92 available" and the front page showed Buy Now for something nobody could buy.
+A closed sale and a sold-out one are now separate facts, worded separately: a
+closed run can have most of itself unsold, so "Sold out" would misstate the
+stock and a count would misstate whether anyone can have one.
+
+- **When the run reopens, change the constant and its test together.** They are
+  commented as a pair.
+- **Open question for the user:** whether the plushie keeps a card at all now
+  the run is closed, or should read as a past run. Asked 2026-12-24.
+- Worth remembering: the test asserted the run was open, so the suite agreed
+  with the code and both were wrong about the outside world. Green tests are
+  weak evidence wherever we mirror a service we do not control.
 
 ### 5c.4 Creator merch checkout — decided 2026-12-23, built last
 
