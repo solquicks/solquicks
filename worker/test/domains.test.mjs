@@ -659,7 +659,7 @@ section('what needs a person');
   eq('but not close one without a real payment', (await call(env, TREASURY, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'made-up' })).status, 409);
 }
 {
-  const env = live();
+  const env = live({ RESEND_API_KEY: 'k' });
   mail.sent.length = 0; await paid(env, A, 'one.com'); await runScheduled(env);
   eq('with no address set, nothing is sent', mail.sent.length, 0);
 }
