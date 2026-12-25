@@ -156,7 +156,8 @@ section('choosing a name');
 {
   const env = freshEnv();
   eq('a good name is free', (await slug(env, 'ripple')).body.free, true);
-  eq('and comes with the address it would have', (await slug(env, 'ripple')).body.host, 'ripple.' + ROOT);
+  // The path form, not a subdomain: nothing resolves at <slug>.solquicks.com.
+  eq('and comes with the address it would have', (await slug(env, 'ripple')).body.host, ROOT + '/c/ripple');
 
   for (const [bad, why] of [
     ['ab', 'too short'], ['-fox', 'start or end'], ['fox-', 'start or end'],
@@ -250,7 +251,7 @@ section('launching');
   const env = freshEnv();
   const made = await create(env, {});
   eq('the site is made', made.status, 200);
-  eq('at its own address', made.body.host, 'ripple.' + ROOT);
+  eq('at its own address', made.body.host, ROOT + '/c/ripple');
   eq('with a path that works too', made.body.path, '/c/ripple');
 
   // Cash-only until domain tokens exist (decided 2026-12-11).

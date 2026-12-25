@@ -1525,7 +1525,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'a-proof-that-cannot-be-raced-2026-12-24';
+const BUILD = 'the-address-we-actually-serve-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4348,7 +4348,17 @@ function siteOf(url, body) {
 /// never from the request's Origin header, which the caller controls: a link
 /// we put in somebody's inbox must point at our own site.
 function siteOrigin(siteSlug) {
-  return siteSlug ? 'https://' + siteSlug + '.solquicks.com' : 'https://solquicks.com';
+  return siteSlug ? 'https://' + siteAddress(siteSlug) : 'https://solquicks.com';
+}
+
+/// Where a site actually answers, which is not where we would like it to.
+/// <slug>.solquicks.com has no DNS record -- the wildcard is on the hosting
+/// project, but nothing resolves, and this Worker would refuse the origin
+/// even if it did. So every address we print or link is the path form, which
+/// solquicks.com serves today. One function, so when wildcard DNS and its
+/// certificate exist this changes in a single place.
+function siteAddress(slug, root) {
+  return (root || 'solquicks.com') + '/c/' + slug;
 }
 
 /// Whether this wallet owns this site. One place, so an endpoint added later
@@ -10049,7 +10059,7 @@ export default {
           slug: slug,
           free: !taken,
           reason: taken ? 'somebody already has that one' : null,
-          host: slug + '.' + (env.LAUNCH_ROOT || 'solquicks.com')
+          host: siteAddress(slug, env.LAUNCH_ROOT)
         });
       }
 
@@ -10189,7 +10199,7 @@ export default {
         await alert(env, '🚀 New site launched — ' + slug + ' by ' + name + '\n' + wallet);
         return json(request, env, {
           ok: true, slug: slug,
-          host: slug + '.' + (env.LAUNCH_ROOT || 'solquicks.com'),
+          host: siteAddress(slug, env.LAUNCH_ROOT),
           path: '/c/' + slug,
           split: { usdc: usdc, token: token, platform: LAUNCH_PLATFORM_PCT }
         });

@@ -14,6 +14,14 @@
   let SOCIALS = [];
   let AVATAR_MAX = 400000;
   let ROOT = 'solquicks.com';
+
+  // The address a creator can actually hand out. <slug>.solquicks.com has no
+  // DNS behind it yet, so printing it would be a promise the address cannot
+  // keep. One function here and one in the Worker; both change together when
+  // wildcard DNS exists.
+  function publicAddress(slug) {
+    return ROOT + '/c/' + slug;
+  }
   let TOKENS_LIVE = false, TOKEN_MAX = 49, PLATFORM = 1;
 
   const $ = (id) => document.getElementById(id);
@@ -1243,7 +1251,7 @@
     const sh = shares();
     $('review').innerHTML =
       '<div class="split-row"><span>Site</span><b>' + esc(draft.name) + '</b></div>' +
-      '<div class="split-row"><span>Address</span><b>' + esc(draft.slug) + '.' + esc(ROOT) + '</b></div>' +
+      '<div class="split-row"><span>Address</span><b>' + esc(publicAddress(draft.slug)) + '</b></div>' +
       (draft.domain ? '<div class="split-row"><span>Your domain</span><b>' + esc(draft.domain) + '</b></div>' : '') +
       '<div class="split-row"><span>Top bar</span><b>' + esc(draft.picked.slice(0, 3).map(nameOf).join(', ')) + '</b></div>' +
       (draft.picked.length > 3 ? '<div class="split-row"><span>In the menu</span><b>' +
@@ -1375,7 +1383,7 @@
       .join('') || '<span class="pv-tab" style="opacity:.45">your pages</span>';
 
     const slug = draft.slug || slugify(draft.name) || 'yourname';
-    $('pv-url').textContent = slug + '.' + ROOT;
+    $('pv-url').textContent = publicAddress(slug);
   }
 
   // ── start ──────────────────────────────────────────────────────────────

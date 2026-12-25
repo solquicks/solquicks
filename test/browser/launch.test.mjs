@@ -92,7 +92,7 @@ function answer(p, url, body, auth) {
     const s = url.searchParams.get('s') || '';
     if (s.length < 3) return { slug: s, free: false, reason: 'that is too short — three characters or more' };
     if (net.slugTaken.includes(s)) return { slug: s, free: false, reason: 'somebody already has that one' };
-    return { slug: s, free: true, reason: null, host: s + '.solquicks.com' };
+    return { slug: s, free: true, reason: null, host: 'solquicks.com/c/' + s };
   }
   if (p === '/api/launch/domain') {
     const n = url.searchParams.get('name') || '';
@@ -104,7 +104,7 @@ function answer(p, url, body, auth) {
     net.createdAuth = auth || null;
     if (auth !== 'Bearer tok-' + body.wallet) return { error: 'sign in with the wallet that will be paid first', _status: 401 };
     net.created = body;
-    return { ok: true, slug: body.slug, host: body.slug + '.solquicks.com',
+    return { ok: true, slug: body.slug, host: 'solquicks.com/c/' + body.slug,
       path: '/c/' + body.slug, split: { usdc: 99, token: 0, platform: 1 } };
   }
   return {};
@@ -373,7 +373,7 @@ try {
   eq('and is not given two', await pv.handle(), '@ripple');
   await page.fill('#f-tagline', 'Making waves');
   eq('the tagline too', await pv.tagline(), 'Making waves');
-  eq('and the address follows the name until told otherwise', await pv.url(), 'ripple.solquicks.com');
+  eq('and the address follows the name until told otherwise', await pv.url(), 'solquicks.com/c/ripple');
 
   // An avatar is a URL somebody types. Only ever an image over http(s).
   await page.fill('#f-avatar', 'javascript:alert(1)');
@@ -949,7 +949,7 @@ try {
   await page.fill('#f-slug', 'ripple');
   await page.waitForFunction(() => /is yours/.test(document.getElementById('slug-msg').textContent), null, { timeout: 10000 });
   ok('a free one is yours', true);
-  eq('the preview takes the address', await pv.url(), 'ripple.solquicks.com');
+  eq('the preview takes the address', await pv.url(), 'solquicks.com/c/ripple');
   eq('and now you can go on — a domain is optional', await page.locator('#domain-go').isDisabled(), false);
 
   // Both ways of giving a domain are switched off. Proving one is built and
@@ -964,7 +964,7 @@ try {
     await page.locator('#dom-none').evaluate((el) => el.classList.contains('on')), true);
   eq('which is enough to go on with', await page.locator('#domain-go').isDisabled(), false);
   ok('and the step says so rather than going quiet',
-    /coming next/.test(await page.textContent('#s-domain')), await page.textContent('#s-domain'));
+    /are both coming/.test(await page.textContent('#s-domain')), await page.textContent('#s-domain'));
 
   await page.click('#domain-go');
   await page.waitForSelector('#s-launch:not([hidden])', { timeout: 10000 });
@@ -972,9 +972,10 @@ try {
   section('review and launch');
   const review = await page.textContent('#review');
   ok('the review names the site', /Ripple/.test(review));
-  ok('its address', /ripple\.solquicks\.com/.test(review));
+  ok('its address', /solquicks\.com\/c\/ripple/.test(review), review);
   // Nothing can give a domain here now, so the review must not list one.
-  ok('and no domain, because none can be given yet', !/\.io|\.com\b/.test(review.replace(/ripple\.solquicks\.com/g, '')), review);
+  ok('and no domain, because none can be given yet',
+    !/\.io\b/.test(review) && !/\b(?!solquicks)[a-z0-9-]+\.com/.test(review), review);
   ok('what goes in the bar', /Token Swap, Merch, Bookings/.test(review), review);
   ok('and the split, one more time', /99% cash · 1% fee/.test(review) && !/token ·/.test(review), review);
 
@@ -1007,8 +1008,15 @@ try {
   eq('and the rest in the menu', net.created.moreTabs.join(','), 'cleanup');
   eq('and no domain sent, since the page cannot take one', net.created.domain || null, null);
 
-  eq('they are given the address it is live at', (await page.textContent('#done-url')).trim(), 'ripple.solquicks.com');
-  eq('as a link they can open', await page.locator('#done-url').getAttribute('href'), 'https://ripple.solquicks.com');
+  // The address has to be one we actually serve. <slug>.solquicks.com has no
+  // DNS record behind it, so sending somebody there would hand them a dead
+  // link at the one moment they are proudest of the thing.
+  const done = (await page.textContent('#done-url')).trim();
+  eq('they are given the address it is live at', done, 'solquicks.com/c/ripple');
+  eq('as a link they can open', await page.locator('#done-url').getAttribute('href'),
+    'https://solquicks.com/c/ripple');
+  ok('and it is not a subdomain, which nothing resolves',
+    !/^[a-z0-9-]+\.solquicks\.com/.test(done), done);
   ok('told what works right now', /pay straight to your wallet/.test(await page.textContent('#done-note')));
   // There is no domain to report on any more, so the note must not invent one.
   ok('and says nothing about a domain nobody gave',

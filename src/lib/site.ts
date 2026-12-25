@@ -58,7 +58,11 @@ export function loadCreator(): Promise<CreatorSite | null> {
       setState({ creator: null, noSite: true });
       return null;
     } catch {
-      setState({ creator: null }); // the main site is the safe default
+      // Never the main site here. We only reach this when a slug or somebody
+      // else's host asked for a creator, so falling back would show our own
+      // shop at their address -- our prices, our wallet, their domain. Worse
+      // than an error, because nothing looks wrong.
+      setState({ creator: null, noSite: true, siteFailed: true });
       return null;
     } finally {
       document.documentElement.classList.remove('site-loading');
