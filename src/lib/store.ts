@@ -49,7 +49,7 @@ export interface CreatorSite {
   handle?: string;
   tagline?: string;
   avatar?: string;
-  socials?: { name: string; label: string; href: string }[];
+  socials?: { id?: string; name: string; label: string; href: string }[];
   topTabs: string[];
   moreTabs: string[];
   /** Null: the house look. */

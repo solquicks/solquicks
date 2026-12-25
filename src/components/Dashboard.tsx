@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-  hoursLine, myProducts, myServices, mySites,
-  type Product, type Service, type Site,
+  hoursLine, myServices, mySites,
+  type Service, type Site,
 } from '@/lib/dashboard';
 import { useSiteState } from '@/lib/store';
 import { signIn } from '@/lib/wallet/signin';
@@ -56,12 +56,9 @@ function servicesLine(list: Service[] | null): string {
   return live.length + ' on sale' + (prices.length ? ' · from $' + Math.min(...prices).toLocaleString('en-US') : '');
 }
 
-function merchLine(list: Product[] | null): string {
-  if (!list) return 'Loading…';
-  const live = list.filter((p) => p.active);
-  if (!live.length) return 'None yet — your Merch page is empty';
-  const gone = live.filter((p) => p.quantity !== null && p.quantity <= 0).length;
-  return live.length + (live.length === 1 ? ' product' : ' products') + (gone ? ' · ' + gone + ' marked gone' : '');
+function merchLine(s: Site): string {
+  const shop = (s.socials || []).find((x) => x.id === 'storefun');
+  return shop ? 'Your Store.fun shop is linked' : 'No shop linked yet';
 }
 
 function Row({ title, note, open, onEdit }:
@@ -80,7 +77,6 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
   const { wallet, session } = useSiteState();
   const [sites, setSites] = useState<Site[] | null>(null);
   const [services, setServices] = useState<Record<string, Service[]>>({});
-  const [products, setProducts] = useState<Record<string, Product[]>>({});
   // Keyed by slug, so a creator with two sites can only have one form open at
   // a time on each and the pages never argue about which site they belong to.
   const [open, setOpen] = useState<Record<string, Panel | null>>({});
@@ -98,9 +94,6 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
           myServices(token, s.slug)
             .then((x) => setServices((m) => ({ ...m, [s.slug]: x.services || [] })))
             .catch(() => setServices((m) => ({ ...m, [s.slug]: [] })));
-          myProducts(token, s.slug)
-            .then((x) => setProducts((m) => ({ ...m, [s.slug]: x.products || [] })))
-            .catch(() => setProducts((m) => ({ ...m, [s.slug]: [] })));
         }
       })
       .catch((e: Error) => setError(e.message));
@@ -161,7 +154,7 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
         const rows: { key: Panel; title: string; note: string }[] = [
           { key: 'identity', title: 'Name and links', note: identityLine(site) },
           { key: 'services', title: 'Services and prices', note: servicesLine(services[site.slug] ?? null) },
-          { key: 'merch', title: 'Merch', note: merchLine(products[site.slug] ?? null) },
+          { key: 'merch', title: 'Merch', note: merchLine(site) },
           { key: 'hours', title: 'Opening hours', note: hoursLine(site.hours) },
           {
             key: 'brand',
@@ -217,16 +210,6 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
           </section>
         );
       })}
-
-      {token && sites?.length ? (
-        <div className="sw-card cd-card cd-pending">
-          <div className="cd-hd"><h3>Not here yet</h3></div>
-          <p>
-            Earnings and new orders are coming next. Your swap fees are already paid straight to
-            your wallet.
-          </p>
-        </div>
-      ) : null}
     </>
   );
 }

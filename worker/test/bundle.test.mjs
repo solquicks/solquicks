@@ -153,10 +153,10 @@ section('the MC appearance');
   ok('says the cap out loud', /\b' + MC_MAX_DAYS + '\b|two/.test(String(mc.note)) || mc.note.includes(String(MC_MAX_DAYS)),
     mc.note);
   ok('says a longer booking needs its own package', /longer/i.test(mc.note), mc.note);
-  ok('no longer claims travel is billed to the client',
-    !mc.includes.some((i) => /travel is included in the fee/i.test(i)));
-  ok('says the flights and stay are the fox’s own',
-    mc.includes.some((i) => /flights and accommodation/i.test(i)));
+  // Said on the card and again in the note, so nobody finds out after booking.
+  ok('says on the card that travel is paid separately', /flights and hotel paid separately/.test(mc.meta), mc.meta);
+  ok('and says plainly that it is not included', /not included/.test(mc.note), mc.note);
+  ok('and nothing it includes is travel', !mc.includes.some((i) => /flight|hotel|accommodation|travel/i.test(i)));
 }
 
 section('a Ranger gets the discount on a bundle too');

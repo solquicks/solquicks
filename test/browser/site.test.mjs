@@ -338,13 +338,13 @@ function workerAnswer(p, url, body) {
         cta: 'Book an hour' },
       { id: 'mc', name: 'MC or speaking', mode: 'enquiry', minutes: 0, price: 1500,
         allDay: true, days: 2,
-        meta: 'In person · up to 2 days · flights and stay are on me',
+        meta: 'In person · up to 2 days · flights and hotel paid separately',
         blurb: 'I MC your event.',
         includes: ['MCing, speaking slots and fireside chats',
           'Every service I offer, for the whole appearance',
-          'My flights and accommodation \u2014 I arrange and pay for both',
           'Date and venue agreed before anything is paid'],
-        note: 'Covers an appearance of up to 2 days. Anything longer needs its own package \u2014 ' +
+        note: 'Flights and hotel are not included and are paid for separately. ' +
+          'Covers an appearance of up to 2 days. Anything longer needs its own package \u2014 ' +
           'get in touch and we will put one together.' }
     ],
     policy: { cancellation: 'Cancel any time.', refunds: 'Full refund.', currency: 'Paid in USDC.',
@@ -1589,19 +1589,18 @@ try {
 
     const meta = (await mc.locator('.bk-meta').first().textContent()).trim();
     ok('the cap is visible before you click anything', /up to 2 days/.test(meta), meta);
-    ok('and it says whose travel it is', /on me/.test(meta), meta);
+    ok('and that travel is paid for separately', /flights and hotel paid separately/.test(meta), meta);
 
     const lines = await mc.locator('.bk-inc li').allTextContents();
-    ok('no longer claims travel is billed to the client',
-      !lines.some((l) => /travel is included in the fee/i.test(l)), lines.join(' | '));
-    ok('says the flights and stay are the fox\u2019s own',
-      lines.some((l) => /flights and accommodation/i.test(l)), lines.join(' | '));
+    ok('nothing in the list promises travel',
+      !lines.some((l) => /flight|hotel|accommodation|travel/i.test(l)), lines.join(' | '));
 
     // A cap belongs under the list, not inside it: a ticked line reads as
     // something you get rather than a limit on what you get.
     const note = mc.locator('.bk-note');
     eq('the cap has its own note', await note.count(), 1);
     const noteText = (await note.textContent()).replace(/\s+/g, ' ');
+    ok('the note says flights and hotel are not included', /Flights and hotel are not included/.test(noteText), noteText);
     ok('saying it covers up to 2 days', /up to 2 days/.test(noteText), noteText);
     ok('and that longer needs its own package', /longer needs its own package/.test(noteText), noteText);
     eq('and it is not a ticked inclusion',

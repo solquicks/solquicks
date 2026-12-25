@@ -474,6 +474,17 @@ section('the links on a creator\'s contact page');
   eq('an https site is taken as typed', fine[2].href, 'https://ripple.io');
   ok('and every link is http(s) or mailto, never anything else',
     fine.every((f) => /^(https:\/\/|mailto:)/.test(f.href)), JSON.stringify(fine));
+
+  const shopOf = async (value) => {
+    const e = freshEnv();
+    await create(e, { slug: 'fine', socials: [{ id: 'storefun', value }] });
+    const s = (await call(e, 'GET', '/api/site?slug=fine')).body.site.socials[0];
+    return s ? s.href : null;
+  };
+  eq('a shop can be its name', await shopOf('ripple'), 'https://store.fun/ripple');
+  eq('or its pasted address', await shopOf('https://store.fun/ripple/'), 'https://store.fun/ripple');
+  eq('somebody else\'s address is not a shop', await shopOf('https://store.fun.evil.test/ripple'), null);
+  eq('nor is a page that sends people on', await shopOf('https://store.fun/x?to=//evil.test'), null);
 }
 
 section('the picture');
@@ -2525,7 +2536,7 @@ section('Earnings count money that arrived, and nothing else');
 
   // And the two we cannot count say so by name.
   const missing = got.body.notCounted.map((n) => n.id).sort().join(',');
-  eq('the three we cannot count are named', missing, 'cleanup,merch,swaps');
+  eq('the two we cannot count are named', missing, 'cleanup,swaps');
   ok('each says why, since a blank looks the same as nothing earned',
     got.body.notCounted.every((n) => typeof n.why === 'string' && n.why.length > 8),
     JSON.stringify(got.body.notCounted));
