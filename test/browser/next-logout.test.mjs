@@ -10,35 +10,30 @@
 //   npm run build:static && node test/browser/next-logout.test.mjs
 
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 const seen = {};
 try {
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, '/', { wallet: true, signedIn: true, worker: (p) => (p === '/api/logout' ? { ok: true } : undefined) });
+  {
+    const b = await open(env, env.NEW, '/', { wallet: true, signedIn: true, worker: (p) => (p === '/api/logout' ? { ok: true } : undefined) });
     await connect(b.page);
     b.page.on('dialog', (d) => d.accept());
     await b.page.click('#wallet-chip');
-    // The new page opens a menu; the old one has already asked and gone.
-    if (who === 'new') {
-      await b.page.waitForSelector('#wallet-logout', { state: 'visible' });
-      await b.page.click('#wallet-logout');
-    }
+    await b.page.waitForSelector('#wallet-logout', { state: 'visible' });
+    await b.page.click('#wallet-logout');
     await b.page.waitForTimeout(800);
     const logout = b.calls.filter((c) => c.path === '/api/logout');
-    seen[who] = {
+    seen.new = {
       logout: logout.map((c) => c.method + ' ' + (c.auth ? 'Bearer …' : 'no token')).join(','),
       tokenLeft: await b.page.evaluate(() => localStorage.getItem('fox_session')),
       chip: (await b.page.textContent('#wallet-chip-label')).trim(),
     };
     await b.close();
   }
-  ok('old page logs out on the server (the reference)', seen.old.logout === 'POST Bearer …', seen.old.logout);
-  eq('new page: Log out POSTs /api/logout with the session token', seen.new.logout, seen.old.logout);
-  eq('new page: no session left in this browser', seen.new.tokenLeft, seen.old.tokenLeft);
-  // Not compared against the old page any more: that one still says Connect,
-  // because it has no member profile and no way to join with an email.
-  ok('old page: chip reads Connect again (the reference)', /Connect/.test(seen.old.chip), seen.old.chip);
+  seen.saved = reference('logout', seen.new);
+  eq('new page: Log out POSTs /api/logout with the session token', seen.new.logout, seen.saved.logout);
+  eq('new page: no session left in this browser', seen.new.tokenLeft, seen.saved.tokenLeft);
   eq('new page: chip is back to its signed-out label', seen.new.chip, 'Log in');
 } finally {
   await env.stop();

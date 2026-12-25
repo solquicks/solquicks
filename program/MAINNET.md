@@ -311,7 +311,7 @@ Order matters. Stop the old path first, then open the new one.
    ```
    `/api/stake` now returns 409 with an explanation. Unstaking still works, so
    anyone mid-position can get out.
-3. Remove the `?devnet=1` gate in `index.html` so the staking UI points at
+3. Remove the `?devnet=1` gate in `src/lib/config.ts` so the staking UI points at
    mainnet.
 4. **Stake one of your own Rangers as the first real test.** Confirm: fee
    arrives at the treasury, the Ranger appears in the vault, the stake record

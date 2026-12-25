@@ -7,7 +7,7 @@ import { Buffer } from 'buffer';
 import { api } from '@/lib/api';
 import { POINTS_API } from '@/lib/config';
 import { errorText, sendInstructions } from '@/lib/send';
-import { siteParam } from '@/lib/site';
+import { siteKnown, siteParam } from '@/lib/site';
 import { getState, setState, useSiteState } from '@/lib/store';
 
 // Wallet cleanup, ported from the old page with the same ids and classes.
@@ -210,8 +210,10 @@ export default function Cleanup({ onConnect }: { onConnect: () => Promise<void> 
     }
     setScanning(true);
     try {
+      // The answer says who the fee is paid to, so it has to know whose site this is.
+      await siteKnown();
       // fresh after closing or burning, or the result from before the action comes back
-      const res = await fetch(POINTS_API + '/api/cleanup/scan?wallet=' + encodeURIComponent(getState().wallet.pubkey as string) + (fresh === true ? '&fresh=1' : ''));
+      const res = await fetch(POINTS_API + '/api/cleanup/scan?wallet=' + encodeURIComponent(getState().wallet.pubkey as string) + (fresh === true ? '&fresh=1' : '') + siteParam('&'));
       const d = await res.json();
       if (d.error) throw new Error(d.error);
       setScan(d);

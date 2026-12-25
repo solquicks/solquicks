@@ -33,7 +33,7 @@ send it. On devnet it airdrops to itself.
 
 The addresses `setup.mjs` prints go into `worker/wrangler.toml` as
 `COLLECTIBLE_COLLECTION`, `COLLECTIBLE_CANDY_MACHINE` and `COLLECTIBLE_CANDY_GUARD`,
-and into the `MINT` block at the top of the store code in `index.html`.
+and into the `MINT` block in `src/lib/config.ts`.
 
 ## Devnet is not a rehearsal
 
@@ -69,11 +69,11 @@ say why.
 
 ## The mint instruction in the browser
 
-`index.html` encodes the Candy Guard mint by hand — bundling Metaplex's SDK
+`src/lib/mint.ts` encodes the Candy Guard mint by hand — bundling Metaplex's SDK
 would mean several hundred kilobytes and loosening the page's script policy.
 `make-fixture.mjs` writes `test/browser/mint-ix.fixture.json` from the real SDK,
-and the browser test rebuilds the same instruction in the page and demands
-identical bytes. Regenerate the fixture if Metaplex ever changes the layout:
+and `test/mint-ix.test.mjs` rebuilds the same instruction and demands identical
+bytes. Regenerate the fixture if Metaplex ever changes the layout:
 
 ```
 node make-fixture.mjs

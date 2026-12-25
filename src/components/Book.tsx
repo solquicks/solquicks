@@ -740,8 +740,10 @@ export default function Book({
       })();
     }
     if (!packs && !packsFailed) {
-      fetch(POINTS_API + '/api/bundle/types', authInit())
-        .then((r) => r.json())
+      void siteKnown()
+        // Bundles are this site's own sessions. The Worker refuses to sell them
+        // on a creator's page, so they are not offered there either.
+        .then((creator) => (creator ? { bundles: [] } : fetch(POINTS_API + '/api/bundle/types', authInit()).then((r) => r.json())))
         .then((d) => {
           if (d.error) throw new Error(d.error);
           setPacks(d);
@@ -789,7 +791,7 @@ export default function Book({
     }
     go({ k: 'slots', type: t, slots: null }, null);
     try {
-      const res = await fetch(POINTS_API + '/api/booking/slots?type=' + t.id);
+      const res = await fetch(POINTS_API + '/api/booking/slots?type=' + t.id + siteParam('&'));
       const d = await res.json();
       setScreen({ k: 'slots', type: t, slots: d.slots || [] });
     } catch {

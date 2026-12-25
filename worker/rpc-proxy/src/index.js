@@ -11,7 +11,7 @@ export const BUILD = 'rpc-lockdown-2026-12-08';
 const HELIUS_RPC = 'https://mainnet.helius-rpc.com/';
 const MAX_BODY = 64 * 1024;
 
-// Everything js/app.js, fees.html, stake-init.html and the program/migration
+// Everything the site, fees.html, stake-init.html and the program/migration
 // scripts send. web3.js names differ from the wire names in two places:
 // getMultipleAccountsInfo → getMultipleAccounts and
 // getParsedTokenAccountsByOwner → getTokenAccountsByOwner.

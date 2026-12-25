@@ -193,4 +193,4 @@ fs.writeFileSync(CACHE, JSON.stringify(cache, null, 2));
 
 console.log('\ndone.');
 console.log(JSON.stringify(cache, null, 2));
-console.log('\nPut these in worker/wrangler.toml and in the MINT block in index.html.');
+console.log('\nPut these in worker/wrangler.toml and in the MINT block in src/lib/config.ts.');

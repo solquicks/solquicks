@@ -1,10 +1,11 @@
 // Feature 8 (Moon Rangers tab): collection stats and charts, recent sales,
 // taking part, explore with trait filters, wallet lookup, quarterly missions,
-// the Ranger picker and the stake card. Old page vs new build, same stubs.
+// the Ranger picker and the stake card. Checked against the answers saved in reference/, same stubs.
 //
 //   npm run build:static && node test/browser/next-feature8.test.mjs
 
 import { start, open, connect, compare, text, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 const NOW = Date.now();
@@ -166,28 +167,26 @@ try {
       return r;
     };
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-      const b = await open(env, base, '/#moon', { worker: publicWorker() });
-      seen[who] = await steps(b.page);
-      seen[who + 'Fetches'] = b.calls.filter((c) => c.path === '/api/collection').length;
-      if (who === 'new') {
-        await b.page.waitForTimeout(500);
-        eq('explore: lost art says so', await b.page.$$eval('.an-rgr-missing', (e) => e.length > 0 && e[0].textContent), 'art lost');
-        eq('explore: no page errors', b.errors.join(' | '), '');
-      }
+    {
+      const b = await open(env, env.NEW, '/#moon', { worker: publicWorker() });
+      seen.new = await steps(b.page);
+      seen.newFetches = b.calls.filter((c) => c.path === '/api/collection').length;
+      await b.page.waitForTimeout(500);
+      eq('explore: lost art says so', await b.page.$$eval('.an-rgr-missing', (e) => e.length > 0 && e[0].textContent), 'art lost');
+      eq('explore: no page errors', b.errors.join(' | '), '');
       await b.close();
     }
-    for (let i = 0; i < seen.old.length; i++) if (!eq('explore: step ' + seen.old[i].split(' ')[0] + ' same as old', seen.new[i], seen.old[i]) && process.env.SHOW) console.log('     old:', seen.old[i]);
+    seen.saved = reference('explore', seen.new);
+    for (let i = 0; i < seen.saved.length; i++) if (!eq('explore: step ' + seen.saved[i].split(' ')[0] + ' as saved', seen.new[i], seen.saved[i]) && process.env.SHOW) console.log('     saved:', seen.saved[i]);
     // the old page asked twice when opened straight on #moon (two loaders racing)
     eq('explore: fetched once', seen.newFetches, 1);
-    ok('explore: never more often than before', seen.newFetches <= seen.oldFetches, seen.oldFetches);
   }
 
   console.log('wallet lookup');
   {
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-      const b = await open(env, base, '/#moon', { worker: publicWorker() });
+    {
+      const b = await open(env, env.NEW, '/#moon', { worker: publicWorker() });
       await b.page.waitForSelector('#an-wrap:not([hidden])');
       const r = [];
       for (const v of ['', 'none', 'one', 'bad', 'Holder5']) {
@@ -196,10 +195,11 @@ try {
         await b.page.waitForTimeout(300);
         r.push(await text(b.page, '#an-result'));
       }
-      seen[who] = r;
+      seen.new = r;
       await b.close();
     }
-    eq('lookup: every answer same as old', JSON.stringify(seen.new), JSON.stringify(seen.old));
+    seen.saved = reference('wallet lookup', seen.new);
+    eq('lookup: every answer as saved', JSON.stringify(seen.new), JSON.stringify(seen.saved));
     eq('lookup: a holder', seen.new[4], 'Holds 5 Rangers · ranked #12 of 1234 holders · 3 staked');
   }
 
@@ -243,9 +243,9 @@ try {
   console.log('picker clicks, stake, unstake, claims');
   {
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
+    {
       const dialogs = [];
-      const b = await open(env, base, '/#moon', { signedIn: true, wallet: true, rpc: das(3), worker: signedWorker({
+      const b = await open(env, env.NEW, '/#moon', { signedIn: true, wallet: true, rpc: das(3), worker: signedWorker({
         '/api/stake': (body) => ({ player: { points: 500, total: 500, log: [], stake: { staked: true, since: NOW, count: 1 + body.mints.length, accrued: 0 } } }),
         '/api/unstake': { player: { points: 500, total: 500, log: [], stake: { staked: false, since: 0, count: 0, accrued: 0 } } },
         '/api/claim': { awarded: 0, player: { points: 500, total: 500, log: [], stake: { staked: true, since: NOW, count: 1, accrued: 0 } } },
@@ -282,18 +282,19 @@ try {
       await snap('unstaked');
       await b.page.click('.mission-claim:not([disabled])');
       await b.page.waitForTimeout(400);
-      seen[who] = { r, dialogs, posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body)) };
+      seen.new = { r, dialogs, posts: b.calls.filter((c) => c.method === 'POST').map((c) => c.path + ' ' + JSON.stringify(c.body)) };
       await b.close();
     }
+    seen.saved = reference('stake and unstake', seen.new);
     // Deliberate fix: the old button kept its first label ("Stake 2 more") after the
     // selection changed, so with nothing picked it read "Stake" but unstaked
     // everything. The new one says what a click will do; everything else matches.
     const noBtn = (x) => x.replace(/"btn":"[^"]*",/, '');
-    for (let i = 0; i < seen.old.r.length; i++) if (!eq('picker: ' + seen.old.r[i].split(' ')[0] + ' same as old (but the button)', noBtn(seen.new.r[i]), noBtn(seen.old.r[i])) && process.env.SHOW) console.log('     old:', seen.old.r[i]);
+    for (let i = 0; i < seen.saved.r.length; i++) if (!eq('picker: ' + seen.saved.r[i].split(' ')[0] + ' as saved (but the button)', noBtn(seen.new.r[i]), noBtn(seen.saved.r[i])) && process.env.SHOW) console.log('     saved:', seen.saved.r[i]);
     eq('picker: the button follows the selection', seen.new.r.map((x) => JSON.parse(x.slice(x.indexOf('{'))).btn).join(' / '),
       'Stake 2 more / Stake 1 more / Stake 2 more / Unstake all / Unstake all / Unstake all / Stake 2 more / Stake 2 more');
-    eq('picker: alerts same as old', JSON.stringify(seen.new.dialogs), JSON.stringify(seen.old.dialogs));
-    eq('picker: requests sent same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts));
+    eq('picker: alerts as saved', JSON.stringify(seen.new.dialogs), JSON.stringify(seen.saved.dialogs));
+    eq('picker: requests sent as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts));
     ok('picker: stake sent the picked Ranger', seen.new.posts.some((p) => p.startsWith('/api/stake') && p.includes(MINTS[1])), seen.new.posts);
   }
 
@@ -305,6 +306,30 @@ try {
     await b.page.evaluate(() => { location.hash = '#moon'; });
     await b.page.click('.moon-perk button:has-text("See the rates")');
     eq('perk: book', await b.page.$eval('#panel-book', (e) => e.classList.contains('active')), true);
+    await b.close();
+  }
+
+  console.log('the staking rate, a day after it rose');
+  {
+    // Midnight UTC on 24 December, for a Ranger staked on the 19th: three of its
+    // four days are at the old rate and one at the new. The tests' own clock
+    // stops before the change, so this page's is moved on.
+    const b = await open(env, env.NEW, '/#moon', {
+      signedIn: true, wallet: true, rpc: das(3), worker: signedWorker(),
+      init: () => {
+        const real = Date.now, ahead = 31 * 3600e3;
+        Date.now = () => real() + ahead;
+        const s = JSON.parse(localStorage.getItem('fox_session'));
+        localStorage.setItem('fox_session', JSON.stringify({ ...s, expires: Date.now() + 3600e3 }));
+      },
+    });
+    await connect(b.page);
+    await b.page.waitForSelector('#rg-grid .rg-stat');
+    eq('days before the rate rose stay at the old rate', await text(b.page, '#rg-grid .rg-stat'), '4 days · 1,300 pts');
+    await b.page.click('#rg-selall'); // every free one starts picked
+    eq('one staked Ranger earns the new rate', await text(b.page, '#rg-cost'), '1 staked · earning 1,000 / day');
+    await b.page.click('#rg-grid .rg-card >> nth=0');
+    ok('and so would one more', (await text(b.page, '#rg-cost')).includes('+1,000 pts/day'), await text(b.page, '#rg-cost'));
     await b.close();
   }
 } finally {

@@ -1,8 +1,9 @@
-// Feature 7 (Referrals tab), old page vs new build.
+// Feature 7 (Referrals tab), checked against the answers saved in reference/.
 //
 //   npm run build:static && node test/browser/next-feature7.test.mjs
 
 import { start, open, compare, text, ok, eq, done } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 
@@ -59,8 +60,8 @@ try {
 
   console.log('read again on every open');
   const counts = {};
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, '/#referrals');
+  {
+    const b = await open(env, env.NEW, '/#referrals');
     await b.page.waitForTimeout(500);
     let n = 0;
     await b.page.route('**/referrals.json', (r) => { n++; return r.continue(); });
@@ -69,11 +70,12 @@ try {
     await b.page.click('#nav-trigger');
     await b.page.click('.nav-item[data-tab="referrals"]');
     await b.page.waitForTimeout(400);
-    counts[who] = n;
+    counts.new = n;
     await b.close();
   }
+  counts.saved = reference('times read again', counts.new);
   ok('fetched again on reopening', counts.new >= 1, counts);
-  eq('as many times as the old page', counts.new, counts.old);
+  eq('as many times as saved', counts.new, counts.saved);
 } finally {
   await env.stop();
 }

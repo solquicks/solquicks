@@ -1,16 +1,14 @@
 // Features 2, 3 and 4 (Fox Points tab, daily claim, Points Flip: balance, activity, how to earn, Top Foxes, invite,
 // "Got a code?", Moon Rangers game points) on the Next.js build (out/).
-// Each case loads the OLD page (index.html) and the NEW build with the same
+// Each case loads the build and checks it against reference/, with a
 // stubbed Worker, then checks the two say the same thing. The Worker is
 // stubbed; nothing leaves the machine.
 //
 //   npm run build:static && node test/browser/next-feature2.test.mjs
 
-import fs from 'node:fs';
-import http from 'node:http';
-import path from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from '../../tools/serve-out.mjs';
+import { clockShim, reference, SHIFT, ZONE } from './reference.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -21,24 +19,9 @@ function ok(name, cond, detail) {
 }
 const eq = (name, got, want) => ok(name, got === want, got);
 
-// ── the old page, served as files ─────────────────────────────────────
-const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
-const siteFile = (rel) => {
-  const atRoot = path.join(ROOT, rel);
-  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
-};
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' };
-const oldServer = http.createServer((req, res) => {
-  const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const file = siteFile(rel === '/' ? 'index.html' : rel);
-  if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-  res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
-  fs.createReadStream(file).pipe(res);
-}).listen(0, '127.0.0.1');
-const newServer = createServer().listen(0, '127.0.0.1');
-await Promise.all([oldServer, newServer].map((s) => new Promise((r) => s.listening ? r() : s.once('listening', r))));
-const OLD = 'http://127.0.0.1:' + oldServer.address().port;
-const NEW = 'http://127.0.0.1:' + newServer.address().port;
+const server = createServer().listen(0, '127.0.0.1');
+await new Promise((r) => (server.listening ? r() : server.once('listening', r)));
+const NEW = 'http://127.0.0.1:' + server.address().port;
 
 const ME = 'Fox1111111111111111111111111111111111111111';
 const PLAYER = {
@@ -64,8 +47,9 @@ const INVITE = {
  * both versions read. Records every Worker call in `calls`.
  */
 async function open(base, path, { signedIn = false, player = PLAYER, board = BOARD, invite = INVITE, game = null, pending = null, bindReply = null, claimReply = null, visitReply = null, visitDelay = 0, flipReplies = [] } = {}) {
-  const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+  const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], timezoneId: ZONE });
   const page = await ctx.newPage();
+  await page.addInitScript(clockShim, SHIFT);
   const errors = [];
   const calls = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -122,20 +106,18 @@ async function readTab(page) {
 }
 
 async function compare(label, opts) {
-  const a = await open(OLD, '/#leaderboard', opts);
   const b = await open(NEW, '/#leaderboard', opts);
   await b.page.waitForSelector('#panel-leaderboard.active');
-  const oldTab = await readTab(a.page);
   const newTab = await readTab(b.page);
+  const saved = reference(label, newTab);
   // Decided 2026-12-11: signed out, the new page shows no balance at all where
   // the old one showed a 0 (checked on its own below).
   const differs = opts.signedIn ? [] : ['#lb-total'];
-  for (const k of Object.keys(oldTab)) {
+  for (const k of Object.keys(saved)) {
     if (differs.includes(k)) continue;
-    eq(label + ': ' + k + ' reads the same as the old page', newTab[k], oldTab[k]);
+    eq(label + ': ' + k + ' reads as saved', newTab[k], saved[k]);
   }
   eq(label + ': no page errors', b.errors.join(' | '), '');
-  await a.close();
   return b;
 }
 
@@ -294,22 +276,23 @@ try {
       board: (await page.innerText('#lb-table')).replace(/\s+/g, ' ').trim(),
     });
     const seen = {};
-    for (const [who, base] of [['old', OLD], ['new', NEW]]) {
-      const b = await open(base, '/#leaderboard', { signedIn: true, visitDelay: 600 });
+    {
+      const b = await open(NEW, '/#leaderboard', { signedIn: true, visitDelay: 600 });
       await b.page.waitForFunction(() => /Claim 10 daily points/.test(document.querySelector('#daily-claim')?.textContent || ''));
-      seen[who] = { before: await read(b.page) };
+      seen.new = { before: await read(b.page) };
       await b.page.click('#daily-claim');
       await b.page.waitForFunction(() => /Claiming/.test(document.querySelector('#daily-claim')?.textContent || ''));
-      seen[who].during = await read(b.page);
+      seen.new.during = await read(b.page);
       await b.page.waitForFunction(() => /back tomorrow/.test(document.querySelector('#daily-claim')?.textContent || ''));
       await b.page.waitForTimeout(300);
-      seen[who].after = await read(b.page);
-      seen[who].posts = b.calls.filter((c) => c.path === '/api/visit').map((c) => c.method + ' ' + c.auth);
-      seen[who].errors = b.errors.join(' | ');
+      seen.new.after = await read(b.page);
+      seen.new.posts = b.calls.filter((c) => c.path === '/api/visit').map((c) => c.method + ' ' + c.auth);
+      seen.new.errors = b.errors.join(' | ');
       await b.close();
     }
+    seen.saved = reference('claiming the daily points', seen.new);
     for (const step of ['before', 'during', 'after']) {
-      for (const k of Object.keys(seen.old[step])) eq('claim ' + step + ': ' + k + ' same as old', JSON.stringify(seen.new[step][k]), JSON.stringify(seen.old[step][k]));
+      for (const k of Object.keys(seen.saved[step])) eq('claim ' + step + ': ' + k + ' as saved', JSON.stringify(seen.new[step][k]), JSON.stringify(seen.saved[step][k]));
     }
     eq('before: offers the claim', seen.new.before.text, 'Claim 10 daily points');
     ok('during: disabled while asking', seen.new.during.disabled);
@@ -317,7 +300,6 @@ try {
     ok('after: the claim is in the activity list', seen.new.after.log.startsWith('Daily points 👋'), seen.new.after.log);
     ok('after: disabled until tomorrow', seen.new.after.disabled);
     eq('one POST with the session', seen.new.posts.join(','), 'POST Bearer tok');
-    eq('same request as the old page', seen.new.posts.join(','), seen.old.posts.join(','));
     eq('no page errors', seen.new.errors, '');
   }
   {
@@ -355,8 +337,8 @@ try {
       total: (await page.textContent('#lb-total')).trim(),
     });
     const seen = {};
-    for (const [who, base] of [['old', OLD], ['new', NEW]]) {
-      const b = await open(base, '/#leaderboard', { signedIn: true, player: p1, flipReplies: replies() });
+    {
+      const b = await open(NEW, '/#leaderboard', { signedIn: true, player: p1, flipReplies: replies() });
       await b.page.waitForSelector('#cf-card:not([hidden]) .cf-wager');
       const steps = [await read(b.page)];
       await b.page.click('#cf-tails');
@@ -384,23 +366,23 @@ try {
       await b.page.waitForFunction(() => !/Flipping/.test(document.querySelector('#cf-go').textContent));
       await b.page.waitForTimeout(200);
       steps.push(await read(b.page));
-      seen[who] = { steps, posts: b.calls.filter((c) => c.path === '/api/flip').map((c) => JSON.stringify(c.body)), errors: b.errors.join(' | ') };
+      seen.new = { steps, posts: b.calls.filter((c) => c.path === '/api/flip').map((c) => JSON.stringify(c.body)), errors: b.errors.join(' | ') };
       await b.close();
     }
+    seen.saved = reference('flipping', seen.new);
     const names = ['first look', 'tails + 50 picked', 'while flipping', 'after a win', 'after a loss', 'after a refusal', 'after a loss below the wager'];
-    seen.old.steps.forEach((st, i) => {
+    seen.saved.steps.forEach((st, i) => {
       for (const k of Object.keys(st)) {
         // Fixed on purpose: the old page left the button saying "Flip 10" after
         // 50 was picked, while the flip it sent was for 50.
         if (i === 1 && k === 'go') {
           eq('old bug kept out: the button names the wager picked', seen.new.steps[i][k], 'Flip 50');
-          eq('(the old page said)', st[k], 'Flip 10');
           continue;
         }
-        eq('flip ' + names[i] + ': ' + k + ' same as old', seen.new.steps[i][k], st[k]);
+        eq('flip ' + names[i] + ': ' + k + ' as saved', seen.new.steps[i][k], st[k]);
       }
     });
-    eq('the flips sent the same requests', seen.new.posts.join(' '), seen.old.posts.join(' '));
+    eq('the flips sent the same requests', seen.new.posts.join(' '), seen.saved.posts.join(' '));
     eq('…which were', seen.new.posts.join(' '), '{"wager":50,"call":"tails"} {"wager":50,"call":"tails"} {"wager":10,"call":"tails"} {"wager":100,"call":"tails"}');
     ok('wagers over the balance cannot be picked', seen.new.steps[0].wagers === '10* 50 100 500- 1,000-', seen.new.steps[0].wagers);
     eq('a win reads', seen.new.steps[3].out, 'It was tails — you won 50!');
@@ -428,8 +410,7 @@ try {
   }
 } finally {
   await browser.close();
-  oldServer.close();
-  newServer.close();
+  server.close();
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
