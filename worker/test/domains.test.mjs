@@ -50,7 +50,7 @@ chain.web = async (url, init) => {
   }
   if (url.pathname.endsWith('/schema')) return answer({ type: 'object', properties: {} });
   if (url.pathname.startsWith('/v5/domains/')) return answer({ domain: { expiresAt: vercel.expires } }, vercel.owned.has(url.pathname.split('/').pop()) ? 200 : 404);
-  if (vercel.busy && /records|projects|contact-verification/.test(url.pathname)) return new Response('{}', { status: 429, headers: { 'Retry-After': '7200' } });
+  if (vercel.busy && vercel.busy.test(url.pathname)) return new Response('{}', { status: 429, headers: { 'Retry-After': '7200' } });
   if (url.pathname.endsWith('/records')) {
     if (vercel.recordsDown) return answer({}, 500);
     const n = url.pathname.split('/')[3];
@@ -101,7 +101,7 @@ const buy = (env, who, d, contact = CONTACT) => call(env, who, 'POST', '/api/dom
 async function ready(env, who, n) { const p = await paid(env, who, n); await approve(env, p.d); return p; }
 
 for (const n of ['one.com', 'two.com', 'three.com', 'four.com', 'five.com', 'six.com', 'seven.com']) name(n);
-name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.ai', 20, 20, { years: 2 });
+name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.xyz', 20, 20, { years: 2 }); name('cheap.us');
 
 section('switched off');
 {
@@ -137,7 +137,8 @@ section('prices');
   eq('cheap now and dear later is judged on later', (await look('dear.io'))[0].sellable, false);
   eq('Founder is judged on the higher price too', (await look('mid.co'))[0].founderCovers, true);
   eq('a collector price is not sold', (await look('fancy.com'))[0].sellable, false);
-  eq('nor two years at a time', (await look('pair.ai'))[0].sellable, false);
+  eq('nor an ending that asks for more than an address', (await look('cheap.us'))[0].sellable, false);
+  eq('nor two years at a time', (await look('pair.xyz'))[0].sellable, false);
   eq('taken is taken', (await look('gone.com'))[0].available, false);
   ok('a bare word tries several endings', (await look('one')).length > 3);
   eq('searching needs no key', vercel.calls.filter((c) => c.path.endsWith('/search') && c.auth).length, 0);
@@ -773,6 +774,20 @@ section('after it is bought');
   site(env, 'ripple', p.ref, A, 'mine.com');
   await runScheduled(env); await runScheduled(env);
   eq('a domain they already use is not replaced', at(env, 'ripple').domain, 'mine.com');
+  env._db.prepare("UPDATE sites SET domain_proof = ?, domain_verified_at = ?, domain_checked_at = ? WHERE slug = 'ripple'").run('b'.repeat(32), clock, clock);
+  await runScheduled(env);
+  eq('nor is the bought one connected behind it', Object.keys(vercel.project).length + ' ' + row(env, p.d.id).attached_at, '0 null');
+
+  // They type in their own at the very moment the bought one is being claimed.
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  const prepare = env.DB.prepare;
+  env.DB.prepare = function (sql) {
+    if (sql.startsWith('UPDATE sites SET domain = ?1, domain_proof')) env._db.prepare("UPDATE sites SET domain = 'mine.com' WHERE slug = 'ripple'").run();
+    return prepare.call(env.DB, sql);
+  };
+  await runScheduled(env); env.DB.prepare = prepare;
+  eq('their own choice wins', at(env, 'ripple').domain, 'mine.com');
 
   reset(); env = live();
   p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
@@ -796,10 +811,14 @@ section('after it is bought');
 
   reset(); env = live();
   p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
-  vercel.busy = true; await runScheduled(env);
+  vercel.busy = /records/; await runScheduled(env);
   n = vercel.calls.length; advance(HOUR); await runScheduled(env);
   eq('told to wait two hours, it does', vercel.calls.length - n, 0);
-  vercel.busy = false; advance(HOUR + MIN); await runScheduled(env);
+  vercel.busy = /projects/; advance(HOUR + MIN); await runScheduled(env);
+  ok('proved, and told to wait before connecting', at(env, 'ripple').domain_verified_at > 0 && row(env, p.d.id).attached_at === null);
+  n = vercel.calls.length; advance(HOUR); await runScheduled(env);
+  eq('it waits there too', vercel.calls.length - n, 0);
+  vercel.busy = null; advance(HOUR + MIN); await runScheduled(env);
   eq('then carries on, still bought', row(env, p.d.id).state + ' ' + (row(env, p.d.id).attached_at > 0), 'bought true');
   eq('and there is nothing to refund or buy again', (await call(env, A, 'POST', '/api/domains/return', { id: p.d.id })).status + ' ' + (await buy(env, A, p.d)).status, '409 409');
 
