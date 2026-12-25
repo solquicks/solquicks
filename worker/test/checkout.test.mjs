@@ -340,6 +340,43 @@ section('a buried order is read faster, and never given up on while unread');
   eq('after 30 days even that stops', order(env, h.ref).checked_at, looked);
 }
 
+section('a failed lookup is not the same as nothing there');
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  for (let k = 0; k < 60; k++) pay({ from: C, usdc: 1, reference: h.reference });
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  advance(3 * MIN);
+  await runScheduled(env);
+  advance(73 * HOUR);
+  const real = globalThis.fetch;
+  let refused = 0;
+  globalThis.fetch = async (url, init) => {
+    if (init && typeof init.body === 'string' && init.body.includes('getSignaturesForAddress')) {
+      refused++;
+      return new Response('slow down', { status: 429 });
+    }
+    return real(url, init);
+  };
+  await runScheduled(env);
+  globalThis.fetch = real;
+  ok('the lookup really was refused', refused > 0, refused);
+  eq('it is still marked as not read to the end', order(env, h.ref).behind, 1);
+  for (let i = 0; i < 6; i++) { advance(MIN); await runScheduled(env); }
+  eq('so the payment is found once lookups work again', order(env, h.ref).status, 'paid');
+}
+{
+  // Too many to list, and every one that can be listed failed on chain.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  const junk = Array.from({ length: 5100 }, (_, i) => ({ signature: 'dud' + i, err: {}, blockTime: Math.floor(clock / 1000) }));
+  chain.byRef.set(h.reference, junk.concat(chain.byRef.get(h.reference)));
+  advance(3 * MIN);
+  await runScheduled(env);
+  eq('nothing listed needed reading, and it is still not read to the end', order(env, h.ref).behind, 1);
+}
+
 section('late, twice, and switched off in between');
 {
   const env = live();

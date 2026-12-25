@@ -278,7 +278,13 @@ async function settleOrder(d, env, order, budget, hint) {
     note = r.error || null;
   }
   let found;
-  try { found = await paymentsSince(d, env, order, budget); } catch (e) { return note; }
+  try { found = await paymentsSince(d, env, order, budget); } catch (e) {
+    // Could not look, which is not the same as nothing there.
+    budget.failed = true;
+    return note;
+  }
+  // More than could be listed is more than was read, whatever the listed ones are.
+  if (!found.whole) budget.behind = true;
   if (!found.list.length) return note;
   if (!found.whole) {
     await d.alertOnce(env, 'planflood:' + order.ref, '⚠️ Plan order ' + order.ref +
@@ -350,19 +356,18 @@ async function sweepOne(d, env, o, budget, most, now) {
   const mine = { calls: Math.min(most, budget.calls) };
   const had = mine.calls;
   await env.DB.prepare('UPDATE plan_orders SET checked_at = ? WHERE ref = ?').bind(now, o.ref).run();
-  let failed = false;
-  try { await settleOrder(d, env, o, mine); } catch (e) { failed = true; await d.logError(env, 'planOrder', e && e.message); }
+  try { await settleOrder(d, env, o, mine); } catch (e) { mine.failed = true; await d.logError(env, 'planOrder', e && e.message); }
   budget.calls -= had - mine.calls;
   const behind = mine.behind ? 1 : 0;
   // A turn that broke off says nothing about what is left to read.
-  if (!failed && behind !== o.behind) {
+  if (!mine.failed && behind !== o.behind) {
     await env.DB.prepare('UPDATE plan_orders SET behind = ? WHERE ref = ?').bind(behind, o.ref).run();
   }
   if (behind && now - o.created_at > BEHIND_MS) {
     await d.alertOnce(env, 'planbehind:' + o.ref, '⚠️ Plan order ' + o.ref +
       ' has more transactions on it than we have read yet. If a buyer says they paid, ask them for the signature.');
   }
-  return !failed && !!behind;
+  return !mine.failed && !!behind;
 }
 
 // ── what the page sees ──────────────────────────────────────────────────────
