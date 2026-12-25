@@ -717,6 +717,12 @@
     // the step will not let them past until it has asked again.
     draft.slugOk = false;
     draft.domainOk = false;
+    // Both ways of giving a domain are switched off, so a draft saved while
+    // one was on must not carry it back: the review named a domain the step
+    // no longer shows, and the launch request sent it.
+    draft.domain = '';
+    draft.domainMode = 'none';
+    $('f-domain').value = '';
     paintFeats();   // draws the three slots and the picker together
     if (FONTS.length) paintLook(); else draft.brand = null;
     paintPreview();
@@ -1147,7 +1153,10 @@
       slugTimer = setTimeout(checkSlug, 350);
     });
     // Shows the chosen state from the first paint rather than after a click.
-    domainMode(draft.domainMode);
+    // Paint only: domainMode() saves, and saving here wrote an empty draft
+    // over a real one 400 ms after load, so a reload lost a half-finished
+    // site and "Continue" then did nothing.
+    paintDomainMode(draft.domainMode);
     $('f-domain').addEventListener('input', function () {
       draft.domain = this.value.trim().toLowerCase();
       touchDraft();
@@ -1193,12 +1202,20 @@
   /// Which address the creator wants. 'none' is the ordinary case and the one
   /// the free tier ends on; 'own' reveals the field. Buying through us is on
   /// the page but switched off, because it needs a registrar account first.
-  function domainMode(mode) {
-    draft.domainMode = mode;
+  // The drawing half, on its own so the first paint can use it. It touches
+  // no draft and saves nothing; everything that changes state lives in
+  // domainMode() below.
+  function paintDomainMode(mode) {
     const own = mode === 'own';
     $('dom-own-box').hidden = !own;
     $('dom-none').classList.toggle('on', !own);
     $('dom-own').classList.toggle('on', own);
+  }
+
+  function domainMode(mode) {
+    draft.domainMode = mode;
+    const own = mode === 'own';
+    paintDomainMode(mode);
     if (!own) {
       draft.domain = '';
       draft.domainOk = false;

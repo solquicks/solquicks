@@ -771,6 +771,20 @@ try {
     ok('coming back is offered, and says what is waiting',
       /Ripple/.test(await page.textContent('#resume-what')), await page.textContent('#resume-what'));
 
+    // Long enough for the page's own save to fire. Clicking faster than that
+    // is what let a first paint quietly write an empty draft over this one:
+    // the card still offered "Ripple", and Continue then restored nothing.
+    await page.waitForTimeout(1200);
+    const held = await page.evaluate(() => {
+      for (const k of Object.keys(localStorage)) {
+        const v = localStorage.getItem(k) || '';
+        if (v.includes('Ripple')) return v;
+      }
+      return null;
+    });
+    ok('and a second on the page does not erase what is waiting',
+      !!held && /Ripple/.test(held), String(held));
+
     await page.click('text=Pick up where I left off');
     await page.waitForSelector('#s-wallet:not([hidden])', { timeout: 10000 });
 
@@ -788,6 +802,47 @@ try {
     await page.waitForSelector('#s-domain:not([hidden])', { timeout: 10000 });
     eq('a name checked before the reload is not still taken on trust',
       await page.locator('#domain-go').isDisabled(), true);
+    await page.click('#s-domain .actions .ghost');
+    await page.waitForSelector('#s-wallet:not([hidden])', { timeout: 10000 });
+  }
+
+  section('a draft saved when a domain could be given');
+  {
+    // Drafts last a week, and for part of today the page did take a domain.
+    // One saved then must not come back carrying it: the step cannot show
+    // the field any more, so a domain here would reach the review and the
+    // launch request without ever appearing on screen.
+    const planted = await page.evaluate(() => {
+      const raw = localStorage.getItem('launch_draft');
+      if (!raw) return false;
+      const keep = JSON.parse(raw);
+      keep.draft.domain = 'old.com';
+      keep.draft.domainOk = true;
+      keep.draft.domainMode = 'own';
+      keep.saved = Date.now();
+      localStorage.setItem('launch_draft', JSON.stringify(keep));
+      return true;
+    });
+    ok('a week-old draft carrying a domain can be put back', planted);
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#resume:not([hidden])', { timeout: 10000 });
+    await page.click('text=Pick up where I left off');
+    await page.waitForSelector('#s-wallet:not([hidden])', { timeout: 10000 });
+
+    eq('the domain it held is dropped', await page.inputValue('#f-domain'), '');
+    await page.click('#wallet-go');
+    await page.waitForSelector('#s-domain:not([hidden])', { timeout: 10000 });
+    eq('and the step is back on the address we do serve',
+      await page.locator('#dom-none').evaluate((el) => el.classList.contains('on')), true);
+    eq('with the field still out of reach', await page.locator('#dom-own-box').isHidden(), true);
+
+    // And it is gone from storage too, not merely hidden on screen.
+    await page.waitForTimeout(1200);
+    const after = await page.evaluate(() => localStorage.getItem('launch_draft') || '');
+    ok('nor is it still saved, waiting for the next reload',
+      !/old\.com/.test(after), after.slice(0, 200));
+
     await page.click('#s-domain .actions .ghost');
     await page.waitForSelector('#s-wallet:not([hidden])', { timeout: 10000 });
   }
@@ -847,6 +902,10 @@ try {
 
     eq('they come back to the step they left', await page.locator('#s-wallet').isHidden(), false);
     eq('with everything they had typed', await page.inputValue('#f-name'), 'Ripple');
+    // Coming back from the provider is a fresh page load like any other, so
+    // it has to survive the save that follows one.
+    await page.waitForTimeout(1200);
+    eq('still there a second after landing back', await page.inputValue('#f-name'), 'Ripple');
     eq('and the wallet it made them is where the money goes',
       (await page.textContent('#wallet-addr')).trim(), EMBEDDED);
     eq('which lets them go on', await page.locator('#wallet-go').isDisabled(), false);
