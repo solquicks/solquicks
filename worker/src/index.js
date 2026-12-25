@@ -4,6 +4,7 @@
 
 import { handleGameRequest, adminListPending, adminDecidePending } from './game/routes.js';
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
+import { handleCheckoutRequest, sweepPlanOrders } from './checkout.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 1000;
@@ -1088,6 +1089,13 @@ const RATE_RULES = [
   { match: ['/api/bundle/redeem'], name: 'bundleredeem', by: 'ip', limit: 10, windowMs: 60000 },
   { match: ['/api/booking/brief'], name: 'bookbrief', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/cart/checkout', '/api/cart/confirm'], name: 'cartwrite', by: 'ip', limit: 12, windowMs: 60000 },
+  // A hold takes a place at a price without paying, so it is kept to a few an
+  // hour for each address.
+  { match: ['/api/checkout/hold'], name: 'planhold', by: 'ip', limit: 10, windowMs: 3600000 },
+  { match: ['checkout:code'], name: 'plancode', by: 'wallet', limit: 10, windowMs: 3600000 },
+  { match: ['/api/checkout/cancel', '/api/checkout/refund'], name: 'planwrite', by: 'ip', limit: 12, windowMs: 60000 },
+  { match: ['/api/checkout/codes', '/api/checkout/codes/disable'], name: 'plancodes', by: 'ip', limit: 20, windowMs: 60000 },
+  { match: ['/api/checkout/plans', '/api/checkout/order', '/api/checkout/mine'], name: 'planread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/market/tokens', '/api/market/trending', '/api/market/movers'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
@@ -1251,7 +1259,7 @@ const FAIL_CLOSED = ['marketdaily', 'auth', 'admin', 'flip', 'write', 'mission',
   'pointsbuy', 'bundleredeem', 'bookbrief', 'cartwrite', 'adwrite', 'cleanaward', 'swapaward',
   'swapfail', 'launchinvite', 'launchcreate', 'invitewrite', 'gameplayer', 'plushie',
   'collectibleclaim', 'eventdedupe', 'swapfailall', 'emailstart', 'emailverify', 'emailbudget',
-  'wishclaim', 'wishaddr', 'wishpay', 'wishpaid'];
+  'wishclaim', 'wishaddr', 'wishpay', 'wishpaid', 'planhold', 'plancode', 'planwrite', 'plancodes'];
 
 /// Public reads that cost nothing upstream. These use Cloudflare's counter, so
 /// a flood of them writes nothing to D1.
@@ -1522,7 +1530,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'charts-recover-from-an-empty-answer-2026-12-24';
+const BUILD = 'creator-checkout-orders-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3652,6 +3660,13 @@ async function rpcCall(env, method, params) {
 }
 
 /// The helpers finance.js borrows from this file.
+function checkoutDeps() {
+  return {
+    json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
+    verifyInvoice, retryableLookup, paymentRpc, newReference, newId, refCode, usdcMint: USDC_MINT
+  };
+}
+
 function financeDeps() {
   return { json, jupFetch, rpcCall, tokenInfo, tokenCard, getSession, rateLimited, tooMany, logError, isWallet };
 }
@@ -4504,7 +4519,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
       if (!await claim()) return { ok: false, error: 'this payment was already used' };
       await alert(env, '🔸 Our share not taken — ' + purpose + ' — the creator was paid the full ' +
         minUsdc + ' micro-USDC and our ' + split.units + ' did not arrive. signature ' + signature);
-      return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
+      return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, blockTime: p.blockTime, cutTaken: 0 };
     }
 
     if (p.usdc !== theirs || got !== split.units) {
@@ -4521,7 +4536,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
     }
 
     if (!await claim()) return { ok: false, error: 'this payment was already used' };
-    return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: split.units };
+    return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, paidFrom: p.usdcPayer, blockTime: p.blockTime, cutTaken: split.units };
   }
 
   // USDC only. SOL is deliberately not accepted, even if someone sends the
@@ -4539,7 +4554,7 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   }
 
   if (!await claim()) return { ok: false, error: 'this payment was already used' };
-  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
+  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, blockTime: p.blockTime, cutTaken: 0 };
 }
 
 /// Claims a signature for one purpose, exactly once.
@@ -7377,6 +7392,9 @@ export default {
     ctx.waitUntil(reconcilePayments(env).catch(function (e) {
       return logError(env, 'reconcilePayments', e && e.message);
     }));
+    ctx.waitUntil(sweepPlanOrders(checkoutDeps(), env).catch(function (e) {
+      return logError(env, 'planOrders', e && e.message);
+    }));
     // One reading of the savings rate, every half hour. Cheap, and it is the
     // only way this site gets a yield number at all while Reflect publishes
     // none of its own.
@@ -7463,6 +7481,7 @@ export default {
           path === '/api/market/tokens' || path === '/api/market/trending' ||
           path === '/api/market/movers' || path === '/api/market/chart' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
+          path.startsWith('/api/checkout/') ||
           // The prefix is deliberate: a new site route cannot be added
           // without a limit by forgetting a line here.
           path.startsWith('/api/site/') ||
@@ -12672,6 +12691,12 @@ export default {
         await env.DB.prepare('INSERT INTO sessions (token, wallet, expires) VALUES (?, ?, ?)')
           .bind(token, wallet, expires).run();
         return json(request, env, { token, expires, player: await playerState(env, wallet) });
+      }
+
+      // ── creator plans (checkout.js) ──
+      if (path.startsWith('/api/checkout/')) {
+        const planRes = await handleCheckoutRequest(path, request, env, checkoutDeps());
+        return planRes || json(request, env, { error: 'not found' }, 404);
       }
 
       // ── finance tools (finance.js) ──

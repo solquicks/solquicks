@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { freshEnv, call, wallet, signIn, ok, eq, section, finish, advance, setClock, START, MIN, HOUR, runScheduled } from './harness.mjs';
 
 const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+const checkout = fs.readFileSync(new URL('../src/checkout.js', import.meta.url), 'utf8');
 const toml = fs.readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
 const rules = [...src.match(/const RATE_RULES = \[([\s\S]*?)\n\];/)[1]
   .matchAll(/\{ match: \[([^\]]+)\], name: '(\w+)', by: '(\w+)', limit: (\d+), windowMs: (\d+) \}/g)]
@@ -34,7 +35,7 @@ try {
       for (const path of r.paths) {
         const real = path === 'admin:*' ? '/api/admin/export' : path;
         if (!real.startsWith('/api/')) {
-          if (!new RegExp("rateLimited\\([^)]*'" + real + "'").test(src)) missing.push(path);
+          if (!new RegExp("rateLimited\\([^)]*'" + real + "'").test(src + checkout)) missing.push(path);
           continue;
         }
         const env = freshEnv();
