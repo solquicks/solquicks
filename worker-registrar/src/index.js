@@ -27,11 +27,47 @@ async function ask(env, method, path, body) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
+const DAY = 86400000;
+
+/// What has been spent, counted where the main Worker cannot reach. There is
+/// one of these, and it takes one question at a time.
+export class Ledger {
+  constructor(state, env) { this.state = state; this.env = env; }
+
+  async fetch(request) {
+    const b = await request.json();
+    const now = Date.now();
+    return this.state.blockConcurrencyWhile(async () => {
+      const spent = ((await this.state.storage.get('spent')) || []).filter((s) => s.at > now - 30 * DAY);
+      if (b.giveBack) {
+        await this.state.storage.put('spent', spent.filter((s) => s.id !== b.giveBack));
+        return reply({ ok: true });
+      }
+      const perDay = Number(this.env.MAX_PER_DAY), month = Number(this.env.MAX_CENTS_MONTH);
+      // Written so that a missing or misspelt limit is a no.
+      const ok = spent.filter((s) => s.at > now - DAY).length < perDay &&
+        spent.reduce((t, s) => t + s.cents, 0) + b.cents <= month;
+      if (ok) await this.state.storage.put('spent', spent.concat({ id: b.id, at: now, cents: b.cents }));
+      return reply({ ok });
+    });
+  }
+}
+
+const ledger = async (env, body) => {
+  const stub = env.LEDGER.get(env.LEDGER.idFromName('spent'));
+  return (await stub.fetch('https://ledger/', { method: 'POST', body: JSON.stringify(body) })).json();
+};
+
 async function buy(env, b) {
   const max = Number(env.MAX_CENTS);
   if (env.REGISTRAR_LIVE !== 'true') return { sent: false, code: 'switched_off' };
   if (!Number.isInteger(b.priceCents) || b.priceCents < 1 || !(b.priceCents <= max)) return { sent: false, code: 'over_limit' };
   if (!b.contact || typeof b.contact !== 'object') return { sent: false, code: 'no_contact' };
+  // Counted before the purchase. If counting fails, nothing is bought.
+  const id = crypto.randomUUID();
+  let room = false;
+  try { room = (await ledger(env, { id, cents: b.priceCents })).ok === true; } catch (e) { return { sent: false, code: 'no_ledger' }; }
+  if (!room) return { sent: false, code: 'over_budget' };
   const r = await ask(env, 'POST', '/v1/registrar/domains/' + b.name + '/buy', {
     // Off, so a domain is only ever renewed after the creator has paid for it.
     autoRenew: false, years: 1, expectedPrice: b.priceCents / 100, contactInformation: b.contact
@@ -40,7 +76,11 @@ async function buy(env, b) {
   const code = codeOf(r.body && r.body.code);
   // Only an answer that says no in words we know is a no. A 429 or a 5xx could
   // have come from after the purchase began.
-  if ([400, 401, 403].includes(r.status) && code !== 'unclear') return { refused: true, code };
+  if ([400, 401, 403].includes(r.status) && code !== 'unclear') {
+    // Nothing was spent. Left counted if this fails, which errs the safe way.
+    try { await ledger(env, { giveBack: id }); } catch (e) { /* still counted */ }
+    return { refused: true, code };
+  }
   return { code };
 }
 

@@ -7,7 +7,7 @@ import {
 } from './harness.mjs';
 import { looksLikeUs, cleanName } from '../src/domains.js';
 import worker from '../src/index.js';
-import registrarWorker from '../../worker-registrar/src/index.js';
+import registrarWorker, { Ledger } from '../../worker-registrar/src/index.js';
 
 const DAY = 24 * HOUR;
 const A = wallet(1), B = wallet(2), C = wallet(3);
@@ -43,7 +43,17 @@ chain.web = async (url, init) => {
   return undefined;
 };
 const REG = { REGISTRAR_LIVE: 'true', VERCEL_TEAM_ID: 'team_x', VERCEL_REGISTRAR_TOKEN: 'key', MAX_CENTS: '6000' };
-const registrar = (over) => ({ fetch: (u, init) => registrarWorker.fetch(new Request(u, init), Object.assign({}, REG, over)) });
+// One ledger for each stand-in, answering one question at a time as the real one does.
+const ledgerFor = (env) => {
+  const kept = new Map(); let line = Promise.resolve();
+  const one = new Ledger({
+    storage: { get: async (k) => structuredClone(kept.get(k)), put: async (k, v) => { kept.set(k, structuredClone(v)); } },
+    blockConcurrencyWhile: (f) => { const r = line.then(f); line = r.catch(() => {}); return r; }
+  }, env);
+  return { idFromName: (n) => n, get: () => ({ fetch: (u, init) => one.fetch(new Request(u, init)) }) };
+};
+const registrarEnv = (over) => { const env = Object.assign({ MAX_PER_DAY: '50', MAX_CENTS_MONTH: '500000' }, REG, over); if (!('LEDGER' in env)) env.LEDGER = ledgerFor(env); return env; };
+const registrar = (over) => { const env = registrarEnv(over); return { fetch: (u, init) => registrarWorker.fetch(new Request(u, init), env) }; };
 
 const ON = {
   CHECKOUT_LIVE: 'true', DOMAINS_LIVE: 'true', CREATOR_AGREEMENT_VERSION: 'v1', ADMIN_TOKEN: 'admin-test',
@@ -511,7 +521,7 @@ section('the switch does not strand a purchase');
 section('the buying Worker');
 {
   const ask = async (path, body, over, method = 'POST') => {
-    const r = await registrarWorker.fetch(new Request('https://registrar' + path, { method, body: method === 'POST' ? JSON.stringify(body) : undefined }), Object.assign({}, REG, over));
+    const r = await registrarWorker.fetch(new Request('https://registrar' + path, { method, body: method === 'POST' ? JSON.stringify(body) : undefined }), registrarEnv(over));
     return r.status === 200 ? r.json() : r.status;
   };
   const good = { name: 'one.com', priceCents: 1190, contact: CONTACT };
@@ -525,6 +535,37 @@ section('the buying Worker');
   for (const p of ['/auth-code', '/delete', '/transfer', '/constructor', '/__proto__', '/v1/registrar/domains/one.com/buy']) eq(p + ' is not something it does', await ask(p, good), 404);
   eq('nor is reading', await ask('/buy', null, {}, 'GET'), 404);
   eq('none of that reached the registrar', vercel.calls.length, n);
+}
+
+section('the buying Worker keeps its own count');
+{
+  const good = { name: 'one.com', priceCents: 1190, contact: CONTACT };
+  const post = (r) => r.fetch('https://registrar/buy', { method: 'POST', body: JSON.stringify(good) }).then((x) => x.json());
+  const many = (r, n) => Promise.all(Array.from({ length: n }, () => post(r)));
+  vercel.onBuy = null;
+  let n = vercel.buys;
+  const day = registrar({ MAX_PER_DAY: '2' });
+  const got = await many(day, 6);
+  eq('so many a day, whoever asks and however fast', vercel.buys - n, 2);
+  eq('and the rest were never sent', got.filter((g) => g.sent === false && g.code === 'over_budget').length, 4);
+  advance(DAY + MIN); n = vercel.buys; await post(day);
+  eq('tomorrow there is room', vercel.buys - n, 1);
+  n = vercel.buys; const month = registrar({ MAX_CENTS_MONTH: '2500' }); await many(month, 5);
+  eq('so much in thirty days', vercel.buys - n, 2);
+  advance(29 * DAY); n = vercel.buys; await post(month);
+  eq('still, on day twenty-nine', vercel.buys - n, 0);
+  advance(2 * DAY); await post(month);
+  eq('and not after', vercel.buys - n, 1);
+  for (const [what, over] of [['no daily limit', { MAX_PER_DAY: undefined }], ['no monthly limit', { MAX_CENTS_MONTH: undefined }], ['a misspelt one', { MAX_CENTS_MONTH: 'lots' }], ['no ledger', { LEDGER: undefined }]]) {
+    n = vercel.buys; const g = await post(registrar(over));
+    eq(what + ' buys nothing', (vercel.buys - n) + ' ' + g.sent, '0 false');
+  }
+  const one = registrar({ MAX_PER_DAY: '1' });
+  vercel.onBuy = () => answer({ code: 'invalid_contact_info' }, 400); await post(one);
+  vercel.onBuy = () => answer({}, 500); n = vercel.buys; await post(one);
+  eq('a clear no is given back', vercel.buys - n, 1);
+  vercel.onBuy = null; n = vercel.buys; await post(one);
+  eq('not knowing is not', vercel.buys - n, 0);
 }
 
 eq('no stray calls', chain.unexpected.join(), '');

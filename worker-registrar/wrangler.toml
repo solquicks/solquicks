@@ -15,6 +15,18 @@ REGISTRAR_LIVE = "false"
 VERCEL_TEAM_ID = ""
 # A second limit, kept away from the first on purpose.
 MAX_CENTS = "6000"
+# And so many a day and so much in thirty days, counted here. The main Worker
+# keeps its own count; this one is for the day that Worker cannot be trusted.
+MAX_PER_DAY = "5"
+MAX_CENTS_MONTH = "30000"
+
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "Ledger"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Ledger"]
 
 # Requests can carry somebody's home address. Nothing about them is kept.
 [observability]
