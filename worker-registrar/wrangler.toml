@@ -1,0 +1,21 @@
+# Holds the one key that can spend money on domains. It has no public address:
+# only the main Worker can reach it, through a service binding.
+#
+# Not deployed by CI. The owner deploys it by hand and sets the key with
+#   npx wrangler secret put VERCEL_REGISTRAR_TOKEN
+name = "solquicks-registrar"
+main = "src/index.js"
+compatibility_date = "2025-09-23"
+workers_dev = false
+preview_urls = false
+
+[vars]
+# Anything but "true" and nothing is bought, whatever the main Worker asks.
+REGISTRAR_LIVE = "false"
+VERCEL_TEAM_ID = ""
+# A second limit, kept away from the first on purpose.
+MAX_CENTS = "6000"
+
+# Requests can carry somebody's home address. Nothing about them is kept.
+[observability]
+enabled = false
