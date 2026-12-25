@@ -1,7 +1,7 @@
-// What the original page (index.html, removed December 2026) showed and sent
-// in each of these tests, saved in reference/*.json. The tests that once ran
-// both pages side by side now hold the site to this, so moving off the old
-// page lost no check.
+// What the site showed and sent in each of these tests, saved in
+// reference/*.json. First recorded from the original page (index.html, removed
+// December 2026), then again from the site itself on 24 December, after every
+// difference between the two was read and found to be one we meant.
 //
 // Changed something on purpose? Look at what differs (SHOW=1), then
 //   UPDATE_REFERENCE=1 node next-featureN.test.mjs

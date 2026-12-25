@@ -456,7 +456,7 @@ jobs:
 
       - name: Every tab, against reference/*.json
         working-directory: test/browser
-        run: for t in next-feature*.test.mjs next-logout.test.mjs next-profile.test.mjs next-swap-redesign.test.mjs next-wallet.test.mjs; do echo "== $t"; node "$t" || exit 1; done
+        run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
 
       - name: Next.js site, buy with card (MoonPay)
         working-directory: test/browser

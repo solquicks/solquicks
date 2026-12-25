@@ -160,6 +160,37 @@ try {
     await s('refused');
   });
 
+  // The rate line itself, which the saved text above leaves out.
+  console.log('what the rate line says');
+  for (const [what, apy, rate, note] of [
+    ['a rate that came back', { apy: 5.25, at: NOW - DAY }, /5\.25%/, /Variable rate, published/],
+    ['none published yet', { status: 502, body: { apy: null, published: false, error: 'x' } }, null, /^No rate published yet\. Depositing and withdrawing still work\.$/],
+    ['no answer', { status: 500, body: { error: 'x' } }, null, /^Could not reach the rate just now\. Depositing still works\.$/],
+  ]) {
+    const b = await open(env, env.NEW, '/#savings', { rpc: rpc({ usdc: 0, held: 0, sol: 0 }), worker: makeWorker({ apy }) });
+    await b.page.waitForSelector('#panel-defi.active');
+    await b.page.waitForTimeout(700);
+    const shown = (await b.page.textContent('#df-apy')).trim();
+    if (rate) ok('rate, ' + what + ': shown as it came', rate.test(shown), shown);
+    else ok('rate, ' + what + ': no number is made up', !/\d/.test(shown), shown);
+    const line = (await b.page.textContent('#df-apy-note')).trim();
+    ok('rate, ' + what + ': the note says which', note.test(line), line);
+    await b.close();
+  }
+
+  // 100 held is quoted at 101.23. Putting in more than that is a loss, and a
+  // loss is never dressed as money earned.
+  console.log('up, level and down');
+  for (const [put, want, down] of [[90, '+11.23 earned', false], [101.23, 'Level with what you put in', false], [120, '18.77 below what you put in', true]]) {
+    const b = await open(env, env.NEW, '/#savings', { rpc: rpc(bal), wallet: true, worker: makeWorker({ rows: [{ side: 'in', amount: put, ts: NOW - DAY, signature: 's' }] }) });
+    await b.page.waitForSelector('#panel-defi.active');
+    await connect(b.page);
+    await b.page.waitForFunction(() => document.querySelector('#df-pos-gain')?.textContent.trim(), null, { timeout: 8000 }).catch(() => {});
+    eq('put in ' + put + ': says', (await b.page.textContent('#df-pos-gain')).trim(), want);
+    eq('put in ' + put + ': marked as down', (await b.page.getAttribute('#df-pos-gain', 'class')).split(' ').includes('down'), down);
+    await b.close();
+  }
+
   console.log('deposit and withdraw');
   const moved = await both('deposit + withdraw', { wallet: true, bal, rows }, async (page, s) => {
     await connect(page);

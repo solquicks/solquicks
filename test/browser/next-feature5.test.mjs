@@ -64,6 +64,16 @@ try {
     await b.close();
   }
 
+  // More minted than the cap is a server mistake, and must not draw past the end.
+  console.log('store: more minted than there are');
+  {
+    const b = await open(env, env.NEW, '/#store', { worker: shop({ product: { quantity: 100, sold: 7, available: 93 } }, { minted: 150000, cap: 100000 }) });
+    const got = await readStore(b.page);
+    eq('over the cap: says 100%', got.progress2, '100%');
+    eq('over the cap: the bar stops at the end', got.fill2, '100.0000 started');
+    await b.close();
+  }
+
   // A closed run is new-build-only behaviour: the old page has never known the
   // difference, so compare() would report a mismatch that is the point of the
   // change rather than a fault. The server tests cannot see any of this -- the

@@ -91,7 +91,7 @@ const makeWorker = (o) => (p, url, body) => {
   if (p === '/api/swap/search') return { tokens: /odd/i.test(q.get('q')) ? [ODD] : [] };
   if (p === '/api/swap/holdings') return { totalUsd: 500, tokens: [{ ...SOL, amount: 2, usd: 300, verified: true }, { ...USDC, amount: 200, usd: 200, verified: true }, { mint: key(9).toBase58(), symbol: 'SPAM', name: 'spam', decimals: 0, amount: 1000, usd: 0, verified: false }] };
   if (p === '/api/swap/history') return { swaps: o.history || [], savedUsd: o.history ? 1.25 : 0 };
-  if (p === '/api/swap/leaderboard') return { top: o.board || [], weekEnd: NOW + 3 * 86400000 + 5 * 3600000, prizes: [500, 250, 100], minUsd: 10, lastWeek: [] };
+  if (p === '/api/swap/leaderboard') return { top: o.board || [], weekEnd: NOW + 3 * 86400000 + 5 * 3600000, prizes: [500, 250, 100], minUsd: 10, lastWeek: o.lastWeek || [] };
   if (p === '/api/market/tokens') return { tokens: [{ ...BONK, price: 0.00002, change24h: 12.5, volume24h: 3.4e8 }, { ...USDC, price: 1, change24h: 0, volume24h: 9e9 }] };
   if (p === '/api/market/trending') return { pools: [{ mint: BONK.mint, symbol: 'BONK', price: 0.00002, change: 3.1, liquidity: 2e6, volume: 9e6, createdAt: NOW - 3600000 }], at: Date.now() - 630000 };  // relative to each request, mid-minute, so it can't drift between pages
   if (p === '/api/market/movers') return { movers: [{ mint: BONK.mint, symbol: 'BONK', name: 'Bonk', icon: null, pool: null, price: 0.00002, change: { '1h': 1, '6h': 2, '24h': 3.1 }, volume: { '1h': 1e5, '6h': 1e6, '24h': 9e6 }, liquidity: 2e6, createdAt: NOW - 90 * 86400000 }], at: NOW };
@@ -334,6 +334,207 @@ try {
     const short = await swapWith(enough - 0.0001);
     eq('creator site, too little SOL: the swap still goes through', short.signed.length, 1, short.msg);
     eq('creator site, too little SOL: neither share is taken', short.signed.length && transfers(short.signed[0]).join(' | '), '');
+  }
+
+  console.log('being busy does not become "No route"');
+  {
+    let busy = null;
+    const b = await open(env, env.NEW, '/#swap', { rpc: rpc({ sol: 0 }), worker: makeWorker({ quote: () => busy }) });
+    const { page } = b;
+    const look = () => page.evaluate(() => {
+      const go = document.querySelector('#sw-go');
+      return { out: document.querySelector('#sw-out-amount').value, usd: document.querySelector('#sw-out-usd')?.textContent.trim() || '', go: go.textContent.trim(), off: go.disabled, msg: document.querySelector('#sw-msg').innerText };
+    });
+    const says = (re) => page.waitForFunction((s) => new RegExp(s).test(document.querySelector('#sw-msg').innerText), re, { timeout: 10000 });
+    await page.waitForSelector('#panel-swap.active');
+    await type(page, '1');
+    await page.waitForFunction(() => /^149\.55/.test(document.querySelector('#sw-out-amount').value), null, { timeout: 10000 });
+    const good = (await look()).out;
+    for (const [how, answer] of [['a 429', { status: 429, body: { error: 'Busy' } }], ['"try again" from the Worker', { error: 'Busy', retry: true }]]) {
+      busy = answer;
+      await page.click('#sw-refresh');
+      await says('Busy for a moment').catch(() => {});
+      const during = await look();
+      eq('busy, ' + how + ': the price that was good stays', during.out, good);
+      ok('busy, ' + how + ': the button does not turn into No route', !/No route|Try again/.test(during.go), during);
+      ok('busy, ' + how + ': it says how old the price is', /from \d+s ago/.test(during.msg) && !/no route/i.test(during.msg), during);
+      busy = null;
+      await page.waitForFunction(() => !/Busy/.test(document.querySelector('#sw-msg').innerText), null, { timeout: 15000 }).catch(() => {});
+      ok('busy, ' + how + ': it recovers with nobody touching it', !/Busy/.test((await look()).msg), await look());
+    }
+    // A new amount has no good price to keep, so none may be left lying around.
+    busy = { status: 429, body: { error: 'Busy' } };
+    await type(page, '1.5');
+    await page.waitForFunction(() => /Try again|No route/.test(document.querySelector('#sw-go').textContent), null, { timeout: 10000 });
+    const fresh = await look();
+    eq('busy on a new amount: the button says try again', fresh.go, 'Try again');
+    eq('busy on a new amount: no old number under it', fresh.out, '');
+    ok('busy on a new amount: nor an old dollar value', !/\d/.test(fresh.usd), fresh.usd);
+    busy = null;
+    await page.waitForFunction(() => /^224\.32/.test(document.querySelector('#sw-out-amount').value), null, { timeout: 15000 }).catch(() => {});
+    ok('busy on a new amount: priced by itself soon after', /^224\.32/.test((await look()).out), await look());
+    // A pair that really has no route is still called that.
+    busy = { status: 502, body: { error: 'No route found for this pair.' } };
+    await type(page, '1.75');
+    await page.waitForFunction(() => /Try again|No route/.test(document.querySelector('#sw-go').textContent), null, { timeout: 10000 });
+    const none = await look();
+    eq('a real refusal is still No route', none.go, 'No route');
+    eq('a real refusal leaves no old number', none.out, '');
+    eq('busy: no page errors', b.errors.join(' | '), '');
+    await b.close();
+  }
+
+  // One swap with bot protection on or off, up to pressing the button. `init`
+  // runs before the page's own code, `before` can answer Helius Sender.
+  const pressSwap = async (protect, { init, before, setup } = {}) => {
+    const b = await open(env, env.NEW, '/#swap', { wallet: true, rpc: rpc(bal), worker: makeWorker({ solFee: true }), init, before });
+    await b.page.waitForSelector('#panel-swap.active');
+    await connect(b.page);
+    if (setup) await b.page.evaluate(setup);
+    await type(b.page, '0.5');
+    await b.page.waitForTimeout(800);
+    await b.page.click('[data-protect="' + protect + '"]');
+    await b.page.click('#sw-go');
+    return b;
+  };
+
+  // Reported 13 October: a phone wallet approves the swap and never hands it
+  // back. Nothing was sent, so the page has to give up and say so. Only the
+  // 45 second wait is shortened: any other length is left alone and this fails.
+  console.log('a wallet that approves and never answers');
+  {
+    const b = await pressSwap('on', {
+      init: () => {
+        const real = window.setTimeout;
+        window.setTimeout = (fn, ms, ...a) => real(fn, ms === 45000 ? 1200 : ms, ...a);
+      },
+      setup: () => {
+        window.__wallet.wallet.features['solana:signTransaction'].signTransaction = () => { window.__wallet.signOnly++; return new Promise(() => {}); };
+      },
+    });
+    await b.page.waitForFunction(() => /nothing was taken/i.test(document.querySelector('#sw-msg').innerText), null, { timeout: 8000 }).catch(() => {});
+    const msg = await b.page.innerText('#sw-msg');
+    eq('no answer: the wallet was asked once', await b.page.evaluate(() => window.__wallet.signOnly), 1);
+    ok('no answer: it gives up and says nothing was taken', /nothing was taken/i.test(msg), msg);
+    ok('no answer: it points at bot protection', /bot protection/i.test(msg), msg);
+    ok('no answer: it never says Sent, and links no receipt', !/\bSent\b/.test(msg) && !/solscan/i.test(await b.page.innerHTML('#sw-msg')), msg);
+    eq('no answer: nothing was sent to the network', b.rpcCalls.filter((c) => c.method === 'sendTransaction').length, 0);
+    ok('no answer: the button can be pressed again', !(await b.page.isDisabled('#sw-go')), await b.page.textContent('#sw-go'));
+    await b.close();
+  }
+
+  // Bot protection hands the signed swap to Helius Sender. Anything but a
+  // signature back means it was not taken, and the same bytes go the usual way.
+  console.log('what Sender answers');
+  for (const [how, status, body, fallback] of [
+    ['takes it', 200, { result: '5'.repeat(88) }, 0],
+    ['is down', 503, { message: 'unavailable' }, 1],
+    ['refuses it', 200, { error: { code: -32000, message: 'no' } }, 1],
+    ['answers nothing', 200, {}, 1],
+    ['says no but sends a result', 500, { result: '5'.repeat(88) }, 1],
+  ]) {
+    const got = [];
+    const b = await pressSwap('on', { before: (page) => page.route(/sender\.helius-rpc\.com/, (r) => {
+      got.push([r.request().url(), JSON.parse(r.request().postData())]);
+      return r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    }) });
+    await swapped(b.page);
+    const sent = b.rpcCalls.filter((c) => c.method === 'sendTransaction');
+    ok('Sender ' + how + ': it was offered the swap, protected', got.length > 0 && /mev-protect=true/.test(got[0][0]) && got[0][1].params[1].skipPreflight === true && got[0][1].params[1].maxRetries === 0, got[0]);
+    eq('Sender ' + how + ': sent the usual way ' + fallback + ' times', sent.length, fallback);
+    if (fallback) eq('Sender ' + how + ': the same signed bytes', sent[0]?.params[0], got[0]?.[1].params[0]);
+    ok('Sender ' + how + ': the swap finishes', /Swapped/.test(await b.page.innerText('#sw-msg')), await b.page.innerText('#sw-msg'));
+    eq('Sender ' + how + ': signed once', await b.page.evaluate(() => window.__wallet.signed.length), 1);
+    await b.close();
+  }
+
+  // One name on the board reads as nobody being here, so it stays a count until
+  // a second wallet joins. Two is a race, and both are named.
+  console.log('the weekly board, by how many are on it');
+  {
+    const TOP = [{ rank: 1, wallet: TREASURY, usd: 120, swaps: 3 }, { rank: 2, wallet: key(60).toBase58(), usd: 50, swaps: 1 }, { rank: 3, wallet: key(61).toBase58(), usd: 9, swaps: 1 }];
+    const brief = (w) => w.slice(0, 4) + '…' + w.slice(-4);
+    for (const n of [0, 1, 2, 3]) {
+      const b = await open(env, env.NEW, '/#swap', { rpc: rpc({ sol: 0 }), worker: makeWorker({ board: TOP.slice(0, n), lastWeek: TOP.slice(0, n) }) });
+      await b.page.waitForSelector('#panel-swap.active');
+      await b.page.waitForFunction(() => document.querySelector('#sw-board-list')?.textContent.trim(), null, { timeout: 10000 });
+      const got = await b.page.evaluate(() => ({
+        rows: [...document.querySelectorAll('#sw-board-list .sw-hrow')].map((r) => r.textContent.replace(/\s+/g, ' ').trim()),
+        list: document.querySelector('#sw-board-list').textContent.replace(/\s+/g, ' ').trim(),
+        last: document.querySelector('#sw-board-last').textContent.trim(),
+        prizes: document.querySelector('#sw-board-prizes').textContent.trim(),
+      }));
+      eq('board of ' + n + ': wallets named', got.rows.length, n < 2 ? 0 : n);
+      eq('board of ' + n + ': last week', got.last, n < 2 ? '' : 'Last week: ' + TOP.slice(0, n).map((r, i) => ['1st', '2nd', '3rd'][i] + ' ' + brief(r.wallet)).join(', '));
+      if (n === 0) ok('board of 0: first place is open', /First place is open/.test(got.list), got.list);
+      if (n === 1) {
+        ok('board of 1: a count, and what it takes to join', /^1 wallet swapping this week/.test(got.list) && /\$10 is all it takes/.test(got.list), got.list);
+        ok('board of 1: nobody is named', !got.list.includes('…'), got.list);
+        ok('board of 1: the prizes say Fox Points before the numbers', got.prizes.indexOf('Fox Points') >= 0 && got.prizes.indexOf('Fox Points') < got.prizes.indexOf('500'), got.prizes);
+      }
+      if (n === 3) ok('board of 3: under the minimum wins no prize', /\+250 pts/.test(got.rows[1]) && !/pts/.test(got.rows[2]), got.rows);
+      eq('board of ' + n + ': no page errors', b.errors.join(' | '), '');
+      await b.close();
+    }
+  }
+
+  // The choice has to outlive the visit, both ways, or somebody whose wallet
+  // cannot sign a protected swap meets the same dead end every time.
+  console.log('bot protection is remembered');
+  {
+    const b = await open(env, env.NEW, '/#swap', { rpc: rpc({ sol: 0 }), worker: makeWorker({}) });
+    const quoted = async () => {
+      await b.page.waitForSelector('#panel-swap.active');
+      await type(b.page, '1');
+      await b.page.waitForSelector('[data-protect="on"]', { state: 'visible', timeout: 10000 });
+    };
+    const chosen = () => b.page.$$eval('[data-protect].on', (els) => els.map((e) => e.dataset.protect).join(','));
+    await quoted();
+    for (const pick of ['off', 'on', 'off']) {
+      await b.page.click('[data-protect="' + pick + '"]');
+      await b.page.reload();
+      await quoted();
+      eq('protection ' + pick + ': still ' + pick + ' after a reload', await chosen(), pick);
+    }
+    await b.close();
+  }
+
+  // The offer to allow more slippage stops at the top step, and only appears
+  // when slippage was what went wrong.
+  console.log('where the slippage offer stops');
+  for (const [what, bps, buildError, offer] of [
+    ['at 1%', '100', 'custom program error: 0x1771', 'Allow 3% and re-price'],
+    ['at the top step', '300', 'custom program error: 0x1771', ''],
+    ['when it was something else', '50', 'Jupiter is not answering.', ''],
+  ]) {
+    const b = await open(env, env.NEW, '/#swap', { wallet: true, rpc: rpc(bal), worker: makeWorker({ buildError }) });
+    await b.page.waitForSelector('#panel-swap.active');
+    await connect(b.page);
+    await type(b.page, '0.5');
+    await b.page.waitForTimeout(800);
+    await b.page.click('[data-bps="' + bps + '"]');
+    await b.page.waitForTimeout(800);
+    await b.page.click('#sw-go');
+    await b.page.waitForFunction(() => document.querySelector('#sw-msg').className.includes('err') || document.querySelector('.sw-fixbtn'), null, { timeout: 10000 }).catch(() => {});
+    await b.page.waitForTimeout(300);
+    ok('slippage offer ' + what + ': the swap was refused', (await b.page.innerText('#sw-msg')).trim() !== '' && await b.page.evaluate(() => window.__wallet.signed.length) === 0, await b.page.innerText('#sw-msg'));
+    eq('slippage offer ' + what, (await b.page.$$eval('.sw-fixbtn', (els) => els.map((e) => e.textContent.trim()))).join(','), offer);
+    await b.close();
+  }
+
+  // Some wallets throw a bare object. The report has to say what was in it:
+  // "[object Object]" is what made one of these impossible to look into.
+  console.log('a wallet that throws a plain object');
+  {
+    const b = await pressSwap('on', { setup: () => {
+      window.__wallet.wallet.features['solana:signTransaction'].signTransaction = async () => { throw { reason: 'vault sealed', where: 7 }; };
+    } });
+    await b.page.waitForFunction(() => document.querySelector('#sw-msg').innerText.trim() && !document.querySelector('#sw-go').disabled, null, { timeout: 10000 }).catch(() => {});
+    await b.page.waitForTimeout(400);
+    const sent = JSON.stringify(b.calls.filter((c) => c.method === 'POST').map((c) => [c.path, c.body]));
+    ok('plain object: the report carries what the wallet said', sent.includes('vault sealed'), sent);
+    ok('plain object: nobody is shown [object Object]', !/\[object/.test(sent + await b.page.innerText('#sw-msg')), await b.page.innerText('#sw-msg'));
+    await b.close();
   }
 
   console.log('a shared link');

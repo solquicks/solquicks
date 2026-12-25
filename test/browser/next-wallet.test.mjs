@@ -60,6 +60,19 @@ try {
     seen.new.errors = b.errors.join(' | ');
     await b.close();
 
+    // Pressing Log out is the other thing, and does forget it.
+    const d = await open(env, env.NEW, '/', { wallet: true });
+    await connect(d.page);
+    eq('remembered before logging out', !!(await d.page.evaluate(() => localStorage.getItem('wallet_last'))), true);
+    await d.page.click('#wallet-chip');
+    await d.page.click('#wallet-logout');
+    await d.page.waitForFunction(() => document.querySelector('#wallet-chip-label').textContent.trim() === 'Log in', null, { timeout: 10000 });
+    eq('logging out forgets the wallet', await d.page.evaluate(() => localStorage.getItem('wallet_last')), null);
+    await d.page.reload();
+    await d.page.waitForTimeout(1500);
+    eq('and a reload does not bring it back', (await d.page.textContent('#wallet-chip-label')).trim(), 'Log in');
+    await d.close();
+
     for (const [kind, viewport, mobile] of [['desktop', { width: 1280, height: 900 }, false], ['phone', { width: 390, height: 844 }, true]]) {
       const p = await open(env, env.NEW, '/#swap', { viewport, phone: mobile, worker: swapWorker });
       const page = p.page;

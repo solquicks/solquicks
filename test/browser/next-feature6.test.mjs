@@ -552,6 +552,30 @@ try {
     eq('it can be picked', await b.page.locator('#bk-slots .bk-slot >> nth=1').isEnabled(), true);
     await b.close();
   }
+  // On a creator's site the times, the hold and the services are theirs. Asking
+  // for times without saying whose offered ours, and refused every service of
+  // their own. Bundles are only ever ours, so none are offered there.
+  {
+    const SITE = { slug: 'ripple', name: 'Ripple', handle: 'ripple', tagline: 'Waves', avatar: null, socials: [], topTabs: ['book'], moreTabs: [], brand: null };
+    const w = makeWorker({});
+    const b = await open(env, env.NEW, '/c/ripple#book', {
+      wallet: true, signedIn: true, rpc: (m, params) => rpc(m, params, {}),
+      worker: (p, ...a) => (p === '/api/site' ? { site: SITE } : w.worker(p, ...a)),
+    });
+    await b.page.waitForSelector('#bk-list .bk-card');
+    await click(b.page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await click(b.page, '#bk-slots .bk-slot >> nth=2');
+    await fill(b.page, [['#bk-name', 'Acme'], ['#bk-contact', '@acme']]);
+    await click(b.page, '#bk-submit');
+    await b.page.waitForSelector('#pay-status', { timeout: 8000 }).catch(() => {});
+    for (const what of ['types', 'slots']) {
+      const asked = b.calls.filter((c) => c.path === '/api/booking/' + what).map((c) => c.search);
+      ok("a creator's site: asks for its own " + what, asked.length === 1 && /[?&]site=ripple(&|$)/.test(asked[0]), asked);
+    }
+    eq("a creator's site: the booking is made with them", b.calls.filter((c) => c.path === '/api/booking/hold').map((c) => c.body.site).join(), 'ripple');
+    eq("a creator's site: our bundles are not asked for", b.calls.filter((c) => c.path === '/api/bundle/types').length, 0);
+    await b.close();
+  }
 } finally {
   await env.stop();
 }
