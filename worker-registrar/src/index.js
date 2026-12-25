@@ -38,7 +38,10 @@ export class Ledger {
     const b = await request.json();
     const now = Date.now();
     return this.state.blockConcurrencyWhile(async () => {
-      const spent = ((await this.state.storage.get('spent')) || []).filter((s) => s.at > now - 30 * DAY);
+      const forget = String(this.env.LEDGER_FORGET || '').split(',').map((s) => s.trim());
+      const spent = ((await this.state.storage.get('spent')) || [])
+        .filter((s) => s.at > now - 30 * DAY && !forget.includes(s.id));
+      if (b.list) return reply({ spent });
       if (b.giveBack) {
         await this.state.storage.put('spent', spent.filter((s) => s.id !== b.giveBack));
         return reply({ ok: true });
@@ -47,7 +50,7 @@ export class Ledger {
       // Written so that a missing or misspelt limit is a no.
       const ok = spent.filter((s) => s.at > now - DAY).length < perDay &&
         spent.reduce((t, s) => t + s.cents, 0) + b.cents <= month;
-      if (ok) await this.state.storage.put('spent', spent.concat({ id: b.id, at: now, cents: b.cents }));
+      if (ok) await this.state.storage.put('spent', spent.concat({ id: b.id, at: now, cents: b.cents, name: b.name }));
       return reply({ ok });
     });
   }
@@ -66,7 +69,7 @@ async function buy(env, b) {
   // Counted before the purchase. If counting fails, nothing is bought.
   const id = crypto.randomUUID();
   let room = false;
-  try { room = (await ledger(env, { id, cents: b.priceCents })).ok === true; } catch (e) { return { sent: false, code: 'no_ledger' }; }
+  try { room = (await ledger(env, { id, cents: b.priceCents, name: b.name })).ok === true; } catch (e) { return { sent: false, code: 'no_ledger' }; }
   if (!room) return { sent: false, code: 'over_budget' };
   const r = await ask(env, 'POST', '/v1/registrar/domains/' + b.name + '/buy', {
     // Off, so a domain is only ever renewed after the creator has paid for it.
@@ -106,6 +109,7 @@ const ACTIONS = {
     if (r.status === 200) return { owned: true };
     return r.status === 404 ? { owned: false } : { code: 'unclear' };
   },
+  '/spent': async (env) => ({ spent: (await ledger(env, { list: true })).spent }),
   '/form': async (env, b) => {
     const r = await ask(env, 'GET', '/v1/registrar/domains/' + b.name + '/contact-info/schema');
     return r.status === 200 && r.body && typeof r.body === 'object' ? { schema: r.body } : { code: 'unclear' };
@@ -119,7 +123,7 @@ export default {
     if (!action) return new Response('not found', { status: 404 });
     if (!env.VERCEL_REGISTRAR_TOKEN || !env.VERCEL_TEAM_ID) return reply({ sent: false, code: 'not_set_up' });
     const b = await request.json().catch(() => null);
-    if (!b || typeof b.name !== 'string' || !NAME_RE.test(b.name)) return reply({ sent: false, code: 'bad_name' });
+    if (!b || (action !== ACTIONS['/spent'] && (typeof b.name !== 'string' || !NAME_RE.test(b.name)))) return reply({ sent: false, code: 'bad_name' });
     // A timeout or a dropped connection says nothing about what happened.
     try { return reply(await action(env, b)); } catch (e) { return reply({ code: 'no_reply' }); }
   }
