@@ -22,6 +22,7 @@ import Account from './Account';
 import Wishlist from './Wishlist';
 import Moon from './Moon';
 import Referrals from './Referrals';
+import CreatorShop from './CreatorShop';
 import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
@@ -180,7 +181,7 @@ export default function SiteApp() {
             header below it belongs to the site, not to the person editing it. */}
         {active !== 'dashboard' && <SponsorSlot own={own} onBook={() => switchTab('book')} />}
         {active !== 'dashboard' && !own && <Profile collapsed={active !== 'links'} creator={creator} />}
-        {own && !home && <TabHead name={tabDef(active)?.name || ''} />}
+        {own && !home && <TabHead name={tabDef(active)?.name || ''} partners={tabDef(active)?.partners} />}
         {!own && <div className="divider"></div>}
 
         {TABS.filter((t) => available.has(t.tab)).map((t) => (
@@ -190,7 +191,8 @@ export default function SiteApp() {
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
             ) : t.tab === 'store' ? (
-              <Store active={active === 'store'} onConnect={connectAndWait} onBuyPoints={buyPoints} />
+              creator ? <CreatorShop creator={creator} />
+                : <Store active={active === 'store'} onConnect={connectAndWait} onBuyPoints={buyPoints} />
             ) : t.tab === 'referrals' ? (
               <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (
@@ -231,7 +233,7 @@ export default function SiteApp() {
             ) : t.tab === 'moon' ? (
               <Moon active={active === 'moon'} onConnect={() => setModal(true)} onSwitch={switchTab} />
             ) : t.soon ? (
-              <Soon lead={t.soon.lead} what={t.soon.what} partners={t.soon.partners} />
+              <Soon lead={t.soon.lead} what={t.soon.what} partners={t.partners} />
             ) : (
               // Placeholder until this feature is migrated (Step 3). Only on the preview branch.
               <Soon tag="Moving over" lead={t.name} what="This part of the site is being moved to the new version. It works as before on solquicks.com." />

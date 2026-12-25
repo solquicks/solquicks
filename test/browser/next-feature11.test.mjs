@@ -1,11 +1,12 @@
 // Feature 11 (wallet cleanup): scan, the four categories, selecting and the
-// BURN confirmation, and the close / unwrap / burn transactions — old page vs
-// new build, byte for byte. Nothing is sent; the test wallet only records.
+// BURN confirmation, and the close / unwrap / burn transactions — checked against
+// the answers saved in reference/, byte for byte. Nothing is sent; the test wallet only records.
 //
 //   npm run build:static && node test/browser/next-feature11.test.mjs
 
 import { createRequire } from 'node:module';
 import { start, open, connect, ok, eq, done } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const require = createRequire(import.meta.url);
 const { Keypair } = require('@solana/web3.js');
@@ -78,17 +79,17 @@ const read = async (page, tag) => {
 
 async function both(label, opts, script) {
   const seen = {};
-  for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-    const b = await open(env, base, '/#cleanup', { rpc: rpc(opts.fail), signedIn: opts.signedIn, wallet: opts.wallet, worker: makeWorker(opts) });
+  {
+    const b = await open(env, env.NEW, '/#cleanup', { rpc: rpc(opts.fail), signedIn: opts.signedIn, wallet: opts.wallet, worker: makeWorker(opts) });
     await b.page.waitForSelector('#panel-cleanup.active');
     const snaps = [];
     try {
       await script(b.page, async (tag) => snaps.push(await read(b.page, tag)));
     } catch (e) {
-      console.log('   [' + who + '] stopped; errors:', b.errors.join(' | '));
+      console.log('   stopped; errors:', b.errors.join(' | '));
       throw e;
     }
-    seen[who] = {
+    seen.new = {
       snaps,
       posts: b.calls.filter((c) => c.method === 'POST' && /cleanup|failed/.test(c.path)).map((c) => c.path + (c.path === '/api/swap/failed' ? '' : ' ' + JSON.stringify(c.body))),
       scans: b.calls.filter((c) => c.path === '/api/cleanup/scan').map((c) => c.search.replace(/wallet=\w+/, 'wallet=·')).join(' '),
@@ -97,20 +98,20 @@ async function both(label, opts, script) {
     };
     await b.close();
   }
-  for (let i = 0; i < Math.max(seen.old.snaps.length, seen.new.snaps.length); i++) {
-    const o = seen.old.snaps[i] || '';
+  seen.saved = reference(label, seen.new);
+  for (let i = 0; i < Math.max(seen.saved.snaps.length, seen.new.snaps.length); i++) {
+    const o = seen.saved.snaps[i] || '';
     if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
-    if (!eq(label + ': ' + o.split(' {')[0] + ' same as old', seen.new.snaps[i], o) && process.env.SHOW) console.log('     old:', o);
+    if (!eq(label + ': ' + o.split(' {')[0] + ' as saved', seen.new.snaps[i], o) && process.env.SHOW) console.log('     saved:', o);
   }
-  eq(label + ': scans same as old', seen.new.scans, seen.old.scans);
-  if (!eq(label + ': posts same as old', JSON.stringify(seen.new.posts), JSON.stringify(seen.old.posts)) && process.env.SHOW) console.log('     old:', JSON.stringify(seen.old.posts));
-  eq(label + ': transactions signed', seen.new.signed.length, seen.old.signed.length);
-  for (let i = 0; i < seen.old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.old.signed[i]));
+  eq(label + ': scans as saved', seen.new.scans, seen.saved.scans);
+  if (!eq(label + ': posts as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts)) && process.env.SHOW) console.log('     saved:', JSON.stringify(seen.saved.posts));
+  eq(label + ': transactions signed', seen.new.signed.length, seen.saved.signed.length);
+  for (let i = 0; i < seen.saved.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the saved one', JSON.stringify(seen.new.signed[i]), JSON.stringify(seen.saved.signed[i]));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;
 }
 
-const txOut = {};
 try {
   console.log('scanning');
   await both('no wallet', {}, async (page, s) => {
@@ -125,8 +126,22 @@ try {
     await page.click('#cl-scan');
     await s('failed');
   });
-  ok('scan fails: the old page hid the reason', !failed.old.snaps[0].includes('Could not read that wallet'));
   ok('scan fails: the new one says it', failed.new.snaps[0].includes('Could not read that wallet just now.'), failed.new.snaps[0]);
+
+  // The answer to a scan names the wallet the fee goes to. A creator's site that
+  // did not say whose it was had their fee sent to us.
+  {
+    const SITE = { slug: 'ripple', name: 'Ripple', handle: 'ripple', tagline: 'Waves', avatar: null, socials: [], topTabs: ['cleanup'], moreTabs: [], brand: null };
+    const base = makeWorker({});
+    const b = await open(env, env.NEW, '/c/ripple#cleanup', { wallet: true, rpc: rpc(), worker: (p, u, body) => (p === '/api/site' ? { site: SITE } : base(p, u, body)) });
+    await b.page.waitForSelector('#panel-cleanup.active');
+    await connect(b.page);
+    await b.page.click('#cl-scan');
+    await b.page.waitForSelector('#cl-results:not([hidden])');
+    const asked = b.calls.filter((c) => c.path === '/api/cleanup/scan').map((c) => c.search);
+    ok("a creator's site: the scan says whose site it is", asked.length === 1 && /&site=ripple(&|$)/.test(asked[0]), asked);
+    await b.close();
+  }
 
   console.log('looking around');
   await both('categories', { wallet: true }, async (page, s) => {
@@ -164,7 +179,6 @@ try {
     await page.waitForTimeout(600);
     await s('closed');
   });
-  txOut.close1 = { old: closed.old.signed[0], new: closed.new.signed[0] };
   ok('close: two transactions (18 + 2 accounts)', closed.new.signed.length === 2, closed.new.signed.length);
 
   console.log('unwrapping');
@@ -176,7 +190,6 @@ try {
     await page.waitForFunction(() => /Unwrapped/.test(document.querySelector('#cl-msg').textContent), null, { timeout: 15000 });
     await s('unwrapped');
   });
-  txOut.unwrap = { old: unwrapped.old.signed[0], new: unwrapped.new.signed[0] };
 
   console.log('burning');
   const burned = await both('burn', { wallet: true, signedIn: true, fixed: ['picked again'] }, async (page, s) => {
@@ -205,10 +218,8 @@ try {
     await page.click('#cl-toks .cl-row >> nth=0');
     await s('picked again');
   });
-  txOut.burn = { old: burned.old.signed[0], new: burned.new.signed[0] };
   // Deliberate fix: after a burn the old button kept "Signing 1 of 1…" for the next selection.
   const again = (who) => burned[who].snaps.find((x) => x.startsWith('picked again {'));
-  ok('burn: the old button still said "Signing 1 of 1…"', again('old').includes('Signing 1 of 1'), again('old'));
   ok('burn: the new one says "Burn and close"', again('new').includes('Burn and close') && !again('new').includes('Signing'), again('new'));
 
   console.log('a failed transaction');
@@ -220,6 +231,25 @@ try {
     await page.waitForFunction(() => document.querySelector('#cl-msg').className.includes('bad'), null, { timeout: 15000 });
     await s('failed');
   });
+  {
+    const b = await open(env, env.NEW, '/#cleanup', { wallet: true, rpc: rpc(true), worker: makeWorker({ fail: true }) });
+    await connect(b.page);
+    await b.page.click('#cl-scan');
+    await b.page.waitForSelector('#cl-results:not([hidden])');
+    await b.page.click('.cl-tab[data-cat="tok"]');
+    await b.page.click('#cl-toks .cl-row >> nth=1');
+    await b.page.fill('#cl-confirm-input', 'burn');
+    await b.page.click('#cl-burn-btn');
+    await b.page.waitForFunction(() => document.querySelector('#cl-msg').className.includes('bad'), null, { timeout: 15000 });
+    await b.page.waitForTimeout(400);
+    ok('a burn that fails: it does not say burned', !/Burned/.test(await b.page.innerText('#cl-msg')), await b.page.innerText('#cl-msg'));
+    eq('a burn that fails: the button is itself again', await b.page.$eval('#cl-burn-btn', (e) => e.textContent.trim().replace(/ \d.*/, '')), 'Burn and close');
+    if (!(await b.page.inputValue('#cl-confirm-input').catch(() => ''))) await b.page.fill('#cl-confirm-input', 'burn');
+    ok('a burn that fails: and can be pressed again', !(await b.page.isDisabled('#cl-burn-btn')));
+    eq('a burn that fails: one signature asked for', await b.page.evaluate(() => window.__wallet.signed.length), 1);
+    await b.close();
+  }
+
   // Cleanup and Portfolio are one menu entry now, so the way between them is
   // the switch rather than a trip back to the menu. Both halves keep their own
   // #hash, which is what makes links shared before the change still land.
@@ -248,7 +278,6 @@ try {
     await b.close();
   }
 
-  if (process.env.TX_OUT) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify(txOut));
 } finally {
   await env.stop();
 }

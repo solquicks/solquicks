@@ -44,6 +44,13 @@ body:has(.container.fx) {
   & .tab-fox { position: absolute; left: 22px; bottom: 0; width: 136px; height: 128px; overflow: hidden; border-bottom-left-radius: 40px; }
   & .tab-fox img { display: block; width: 100%; height: auto; }
 
+  /* Who the page runs on, in the middle of the header. */
+  & .tab-by { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px 12px; margin: 0; font-weight: 700; font-size: 1.05rem; color: var(--ink); white-space: nowrap; }
+  & .tab-by a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: inherit; text-decoration: none; }
+  & .tab-by img { width: 36px; height: 36px; border: 2px solid var(--ink); border-radius: 10px; }
+  & .tab-by b { font-family: var(--font-head); font-weight: 800; font-size: 1.25rem; }
+  & .tab-by a:hover b { text-decoration: underline; text-underline-offset: 3px; }
+
   /* The header already names the tab. */
   & .panel > .bk-intro:not(.bk-pack-head) .bk-lead, & .panel > .section-label:first-child { display: none; }
 
@@ -85,6 +92,10 @@ body:has(.container.fx) {
     & .sw-side { flex: 0 0 min(400px, 40%); }
     & #mk-strip { width: auto; margin-left: 0; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
   }
+  @media (max-width: 1080px) {
+    & .tab-by { position: static; transform: none; flex-wrap: wrap; justify-content: center; margin: 0 auto; padding: 0 16px; }
+    & .tab-by a { min-height: 38px; }
+  }
   @media (max-width: 900px) {
     & .ad-sold { grid-template-columns: 1fr; height: auto; }
     & .ad-sold .art img { height: auto; aspect-ratio: 3 / 1; }
@@ -108,5 +119,10 @@ body:has(.container.fx) {
     & .tab-head { height: 78px; padding-left: 118px; margin: 30px 0 16px; border-radius: 20px; }
     & .tab-head h1 { font-size: 1.65rem; }
     & .tab-fox { left: 14px; width: 94px; height: 92px; }
+    & .tab-head.credited { flex-direction: column; align-items: flex-start; justify-content: center; height: auto; min-height: 92px; padding: 8px 8px 4px 118px; }
+    & .tab-by { justify-content: flex-start; gap: 0 8px; margin: 0; padding: 0; font-size: .85rem; }
+    & .tab-by a { gap: 6px; }
+    & .tab-by img { width: 26px; height: 26px; border-radius: 7px; }
+    & .tab-by b { font-size: 1rem; }
   }
 }

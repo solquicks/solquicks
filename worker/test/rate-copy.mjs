@@ -33,25 +33,16 @@ const rate = Number(m[1]);
 const pretty = rate.toLocaleString('en-US');
 console.log(`the Worker pays ${pretty} a day, per Ranger\n`);
 
-// The legacy page writes the figure out, so each spot is checked by name.
-const html = read('index.html');
-for (const [what, re] of [
-  ['the Rangers intro', /earn <strong>([\d,]+) Fox Points every day<\/strong>/],
-  ['the perks list', /<b>([\d,]+) Fox Points a day<\/b>/],
-  ['the rate badge', /id="moon-stake-rate">([\d,]+) \/ day, per Ranger</],
-]) {
-  const found = html.match(re);
-  if (!found) { console.log('FAIL ' + what + ' — not found in index.html; did the markup change?'); failed++; continue; }
-  eq(what + ' (index.html)', found[1], pretty);
-}
+const page = read('src/components/Moon.tsx');
+const shown = page.match(/^const STAKE_RATE_PER_DAY = (\d+);/m);
+eq('the page uses the same rate', shown ? shown[1] : 'not found', String(rate));
 
-// These two read the constant. If someone writes a number back in, say so
-// here rather than letting it rot until a member notices.
-for (const f of ['src/components/Moon.tsx', 'js/app.js']) {
-  const src = read(f);
-  const hard = [...src.matchAll(/([\d,]+) Fox Points (?:a day|every day)/g)].map((x) => x[1]);
-  eq(`no rate written out by hand in ${f}`, hard.length ? hard.join(', ') : 'none', 'none');
-}
+// Every figure on the page reads that constant. If someone writes a number back
+// in, say so here rather than letting it rot until a member notices.
+const hard = [...page.matchAll(/([\d,]+) Fox Points (?:a day|every day)/g)].map((x) => x[1]);
+eq('no rate written out by hand', hard.length ? hard.join(', ') : 'none', 'none');
+const sums = [...page.matchAll(/\b(?:size|length|count) \* \d+\b[^\n]*(?:pts|\/ day)/g)].map((x) => x[0]);
+eq('nor worked out from one', sums.length ? sums.join(' ; ') : 'none', 'none');
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

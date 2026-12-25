@@ -398,28 +398,6 @@ jobs:
         with:
           node-version: 24
 
-      # index.html is one file with a large inline script. A syntax error in it
-      # takes the whole site down, and nothing else here would catch it.
-      - name: Inline script parses
-        run: |
-          node -e '
-            const fs = require("fs");
-            const vm = require("vm");
-            const html = fs.readFileSync("index.html", "utf8");
-            const blocks = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)];
-            let n = 0, skipped = 0;
-            for (const [, attrs, code] of blocks) {
-              if (/\ssrc=/.test(attrs)) continue;                 // loaded, not inline
-              const type = (attrs.match(/type="([^"]*)"/) || [])[1];
-              // application/ld+json is structured data, not JavaScript
-              if (type && !/^(text\/javascript|module)$/.test(type)) { skipped++; continue; }
-              if (!code.trim()) continue;
-              new vm.Script(code, { filename: "index.html inline #" + (++n) });
-            }
-            if (!n) { console.error("No inline JavaScript found — did the page change shape?"); process.exit(1); }
-            console.log(n + " inline script block(s) parse, " + skipped + " non-JS block(s) skipped");
-          '
-
       # The standalone pages keep their code in files now (no inline script is
       # allowed); a syntax error in one takes that page down.
       - name: Standalone page scripts parse
@@ -431,7 +409,7 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          for f in index.html public/stake-init.html public/stake-admin.html public/fees.html; do
+          for f in public/stake-init.html public/stake-admin.html public/fees.html; do
             [ -f "$f" ] || continue
             while IFS= read -r line; do
               case "$line" in
@@ -457,6 +435,13 @@ jobs:
           fi
           echo "No absolute local paths."
 
+      # The Next.js pages as plain files (out/), which the browser tests serve.
+      - name: Build the Next.js site
+        run: npm ci && npx tsc --noEmit && npm run build:static
+
+      - name: Collectible mint matches Metaplex's SDK
+        run: node test/mint-ix.test.mjs
+
       # Loads the page in Chromium and clicks through it the way a visitor would:
       # every tab, a swap quote, spam hiding in the token picker, and a normal and
       # a bot-protected swap with a stand-in wallet. The page's own security policy
@@ -469,11 +454,7 @@ jobs:
         working-directory: test/browser
         run: npm test
 
-      # The Next.js pages as plain files (out/), which the feature tests serve.
-      - name: Build the Next.js site
-        run: npm ci && npx tsc --noEmit && npm run build:static
-
-      - name: Next.js site, migrated features
+      - name: Every tab, against reference/*.json
         working-directory: test/browser
         run: for t in next-feature*.test.mjs; do echo "== $t"; node "$t" || exit 1; done
 
@@ -488,7 +469,7 @@ jobs:
       - name: Next.js site, the rest of the pages
         working-directory: test/browser
         run: |
-          for t in next-wishlist next-profile next-swap-redesign next-graphs next-logout next-wallet; do
+          for t in next-wishlist next-dashboard next-profile next-swap-redesign next-graphs next-logout next-wallet; do
             echo "== $t"
             node "$t.test.mjs" || exit 1
           done
@@ -498,41 +479,8 @@ jobs:
       - name: Next.js server build, D3 routing
         run: npm run build && node test/browser/next-proxy.test.mjs && node test/browser/next-csp.test.mjs
 
-  # The site used to publish on every push to main, whether or not the checks
-  # above passed — a push that failed CI still went live. Publishing from here
-  # means a red check stops the deploy. Pages settings: Source = GitHub Actions.
-  deploy:
-    name: Deploy site
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [secrets, program, worker, site]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    # A deploy that has started should finish, even if a newer push arrives.
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      # The same Jekyll build the branch-based Pages deploy ran, so the published
-      # files are unchanged.
-      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
-        with:
-          source: ./
-          destination: ./_site
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-      - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
   # ── production ──────────────────────────────────────────────────────────────
-  # The job above publishes to GitHub Pages. Production is Vercel, and Vercel's
-  # own git integration deploys on every push to main, which means everything
+  # Production is Vercel, and Vercel's own git integration deploys on every push to main, which means everything
   # above it is not a gate but a parallel observer: the site goes live whether
   # or not these checks passed. Two pushes on 2026-11-05 went out reporting
   # "Bypassed rule violations: 4 of 4 required status checks are expected",

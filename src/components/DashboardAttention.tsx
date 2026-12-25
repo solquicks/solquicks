@@ -217,7 +217,7 @@ export default function DashboardAttention(
       })}
 
       <p className="cd-quiet cd-not-counted">
-        Merch orders and domain renewals will show here later.
+        Domain renewals will show here later. Store.fun handles merch orders.
       </p>
     </div>
   );

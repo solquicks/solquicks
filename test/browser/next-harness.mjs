@@ -1,11 +1,12 @@
-// Shared set-up for the Step 3 feature tests: the OLD page (index.html) and the
-// NEW build (out/) served side by side, the Worker and RPC stubbed, an optional
-// fake wallet, and small check helpers. Nothing leaves the machine.
+// Shared set-up for the feature tests: the build (out/) served locally, the
+// Worker and RPC stubbed, an optional fake wallet, and small check helpers.
+// Nothing leaves the machine. What the site must show and send is in
+// reference/*.json; see reference.mjs.
 
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import * as engines from 'playwright';
+import { clockShim, reference, SHIFT, ZONE } from './reference.mjs';
 
 // BROWSER=firefox or BROWSER=webkit runs the same suites in those engines (default chromium).
 const ENGINE = process.env.BROWSER || 'chromium';
@@ -31,30 +32,16 @@ export function done() {
   return process.exitCode;
 }
 
-const siteFile = (rel) => {
-  const atRoot = path.join(ROOT, rel);
-  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
-};
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml' };
-
 export const engine = ENGINE;
 
 export async function start() {
-  const oldServer = http.createServer((req, res) => {
-    const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = siteFile(rel === '/' || /^\/c\/[a-z0-9-]{3,32}\/?$/.test(rel) ? 'index.html' : rel);
-    if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
-  }).listen(0, '127.0.0.1');
-  const newServer = createServer().listen(0, '127.0.0.1');
-  await Promise.all([oldServer, newServer].map((s) => new Promise((r) => (s.listening ? r() : s.once('listening', r)))));
+  const server = createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => (server.listening ? r() : server.once('listening', r)));
   const browser = await engines[ENGINE].launch();
   return {
-    OLD: 'http://127.0.0.1:' + oldServer.address().port,
-    NEW: 'http://127.0.0.1:' + newServer.address().port,
+    NEW: 'http://127.0.0.1:' + server.address().port,
     browser,
-    async stop() { await browser.close(); oldServer.close(); newServer.close(); },
+    async stop() { await browser.close(); server.close(); },
   };
 }
 
@@ -116,26 +103,19 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
   // Clipboard permissions exist only in Chromium; Firefox has no phone mode (touch only).
   const ctx = await env.browser.newContext({
     permissions: ENGINE === 'chromium' ? ['clipboard-read', 'clipboard-write'] : [],
-    viewport, hasTouch: phone, ...(ENGINE === 'firefox' ? {} : { isMobile: phone }),
+    timezoneId: ZONE, viewport, hasTouch: phone, ...(ENGINE === 'firefox' ? {} : { isMobile: phone }),
   });
   const page = await ctx.newPage();
   const errors = [];
   const calls = [];
   const rpcCalls = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(clockShim, SHIFT);
   if (wallet) await page.addInitScript(testWallet, WALLET);
   await page.addInitScript(([signed, w]) => {
     if (signed) localStorage.setItem('fox_session', JSON.stringify({ token: 'tok', expires: Date.now() + 3600e3, wallet: w }));
   }, [signedIn, WALLET]);
   if (init) await page.addInitScript(init);
-  // A tab's name now stands in the header above it, so the one the old page
-  // printed inside the tab is left out of the comparison. feature1 checks the
-  // header says it instead.
-  if (base === env.OLD) await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
-    const s = document.createElement('style');
-    s.textContent = '.panel > .bk-intro:not(.bk-pack-head) .bk-lead, .panel > .section-label:first-child { display: none; }';
-    document.head.append(s);
-  }));
   await page.route((url) => !/^http:\/\/127\.0\.0\.1/.test(url.href), async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -170,7 +150,7 @@ export async function open(env, base, urlPath, { worker = () => undefined, rpc =
   return { page, errors, calls, rpcCalls, close: () => ctx.close() };
 }
 
-/** Connects the fake wallet through the connect sheet (same on both pages). */
+/** Connects the fake wallet through the connect sheet. */
 export async function connect(page) {
   await page.click('#wallet-chip');
   // Somebody already signed in by email gets their own menu from the chip
@@ -189,17 +169,15 @@ export async function connect(page) {
 export const text = (page, sel) =>
   page.$eval(sel, (el) => (el.checkVisibility() ? el.innerText.replace(/\s+/g, ' ').trim() : '')).catch(() => '(missing)');
 
-/** Compares `read(page)` on the old and new page for each key. */
+/** Holds what `read(page)` returns to the saved answer, key by key. */
 export async function compare(env, label, urlPath, opts, read, { skip = [] } = {}) {
-  const a = await open(env, env.OLD, urlPath, opts);
   const b = await open(env, env.NEW, urlPath, opts);
-  const oldR = await read(a.page, a);
   const newR = await read(b.page, b);
-  for (const k of Object.keys(oldR)) {
+  const saved = reference(label, newR);
+  for (const k of Object.keys(saved)) {
     if (skip.includes(k)) continue;
-    if (!eq(label + ": " + k + " same as old", JSON.stringify(newR[k]), JSON.stringify(oldR[k])) && process.env.SHOW) console.log("     old:", JSON.stringify(oldR[k]));
+    if (!eq(label + ": " + k + " as saved", JSON.stringify(newR[k]), JSON.stringify(saved[k])) && process.env.SHOW) console.log("     saved:", JSON.stringify(saved[k]));
   }
   eq(label + ': no page errors', b.errors.join(' | '), '');
-  await a.close();
-  return { b, oldR, newR };
+  return { b, newR };
 }

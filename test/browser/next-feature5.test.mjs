@@ -1,9 +1,10 @@
 // Feature 5 (Store: plushie stock, soulbound collectible card) and the Games
-// tab, old page vs new build with the same stubbed Worker.
+// tab, checked against the answers saved in reference/ with the same stubbed Worker.
 //
 //   npm run build:static && node test/browser/next-feature5.test.mjs
 
 import { start, open, connect, compare, text, ok, eq, done, WALLET } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 
@@ -63,6 +64,16 @@ try {
     await b.close();
   }
 
+  // More minted than the cap is a server mistake, and must not draw past the end.
+  console.log('store: more minted than there are');
+  {
+    const b = await open(env, env.NEW, '/#store', { worker: shop({ product: { quantity: 100, sold: 7, available: 93 } }, { minted: 150000, cap: 100000 }) });
+    const got = await readStore(b.page);
+    eq('over the cap: says 100%', got.progress2, '100%');
+    eq('over the cap: the bar stops at the end', got.fill2, '100.0000 started');
+    await b.close();
+  }
+
   // A closed run is new-build-only behaviour: the old page has never known the
   // difference, so compare() would report a mismatch that is the point of the
   // change rather than a fault. The server tests cannot see any of this -- the
@@ -105,8 +116,8 @@ try {
   console.log('store: a wallet that already holds one');
   {
     const seen = {};
-    for (const [who, base] of [['old', env.OLD], ['new', env.NEW]]) {
-      const b = await open(env, base, '/#store', { wallet: true, worker: (p, url) => {
+    {
+      const b = await open(env, env.NEW, '/#store', { wallet: true, worker: (p, url) => {
         if (p === '/api/store') return { product: { quantity: 100, sold: 7, available: 93 } };
         if (p === '/api/collectible') return url.searchParams.get('wallet') === WALLET ? { minted: 10, cap: 100000, holder: true } : { minted: 10, cap: 100000 };
       } });
@@ -116,11 +127,12 @@ try {
       await b.page.evaluate(() => { location.hash = '#links'; });
       await b.page.click('.nav-quick-btn[data-tab="store"]');
       await b.page.waitForFunction(() => /You have one/.test(document.querySelector('#collectible-mint').textContent), null, { timeout: 8000 }).catch(() => {});
-      seen[who] = await readStore(b.page);
-      seen[who].asked = b.calls.filter((c) => c.path === '/api/collectible').map((c) => c.search).pop();
+      seen.new = await readStore(b.page);
+      seen.new.asked = b.calls.filter((c) => c.path === '/api/collectible').map((c) => c.search).pop();
       await b.close();
     }
-    for (const k of Object.keys(seen.old)) eq('holder: ' + k + ' same as old', JSON.stringify(seen.new[k]), JSON.stringify(seen.old[k]));
+    seen.saved = reference('already a holder', seen.new);
+    for (const k of Object.keys(seen.saved)) eq('holder: ' + k + ' as saved', JSON.stringify(seen.new[k]), JSON.stringify(seen.saved[k]));
     eq('holder: the button says so', seen.new.mint, 'You have one ✓ (off)');
   }
 

@@ -3205,13 +3205,14 @@ const LAUNCH_SOCIALS = [
   { id: 'discord',  name: 'Discord',     hint: 'invite code',       url: 'https://discord.gg/' },
   { id: 'telegram', name: 'Telegram',    hint: 'yourhandle',        url: 'https://t.me/' },
   { id: 'github',   name: 'GitHub',      hint: 'yourhandle',        url: 'https://github.com/' },
+  { id: 'storefun', name: 'Store.fun shop', hint: 'yourshop',       url: 'https://store.fun/' },
   { id: 'website',  name: 'Website',     hint: 'https://…',         url: '' },
   { id: 'email',    name: 'Email',       hint: 'you@example.com',   url: 'mailto:' }
 ];
 
 const LAUNCH_FEATURES = [
   { id: 'swap',      name: 'Token Swap', earns: true, live: true,  blurb: 'Every Solana token, routed by Jupiter. You keep three quarters of the fee on every swap, paid to your wallet as the swap lands.' },
-  { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Sell merch or anything physical, paid in crypto.' },
+  { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Links to your Store.fun shop, which takes the payment and ships the order.' },
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
   { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
   { id: 'gacha',     name: 'Gacha',     earns: true,  live: false, blurb: 'Pulls for something from your collection.' },
@@ -3402,7 +3403,10 @@ function cleanSocials(raw) {
     } else {
       // A handle, however they typed it. Anything that is not one is dropped
       // rather than pasted into a URL.
-      const handle = value.replace(/^@/, '');
+      let handle = value.replace(/^@/, '');
+      // A shop is a page, not a handle, so people paste its whole address.
+      // Only store.fun's own is unwrapped; anything else still fails below.
+      if (def.id === 'storefun') handle = handle.replace(/^(https:\/\/)?(www\.)?store\.fun\//i, '').replace(/\/+$/, '');
       if (!/^[A-Za-z0-9._-]{1,100}$/.test(handle)) continue;
       href = def.url + handle;
     }
@@ -4578,7 +4582,7 @@ async function recordPayment(env, signature, wallet, purpose) {
 // Three booking modes, because they are genuinely different transactions:
 //   slot    — pick a time, pay now (Space, podcast, stream)
 //   async   — no calendar, pay now, delivered on a turnaround (custom content)
-//   enquiry — in-person work, travel included. Date and venue get agreed first, so
+//   enquiry — in-person work, travel paid separately. Date and venue get agreed first, so
 //             nobody pays before there is something to pay for.
 
 // An MC booking is a flat fee for an appearance of up to this many days, and
@@ -4773,24 +4777,23 @@ const BOOKING_TYPES = [
     ]
   },
   {
-    // A flat fee, not a quote. Flights and accommodation are mine to arrange
-    // and mine to pay for, so there is nothing to itemise afterwards and no
-    // expenses conversation — the number on the card is the number.
+    // A flat fee for the appearance. Flights and hotel are not part of it, and
+    // the card says so in two places, so nobody finds out after booking.
     id: 'mc', name: 'MC or speaking', mode: 'enquiry', minutes: 0, price: 1500,
     // Blocks whole days rather than an hour: an appearance owns the day it is
     // on, and anything else booked around it would be a double commitment.
     allDay: true, days: MC_MAX_DAYS,
-    meta: 'In person · up to ' + MC_MAX_DAYS + ' days · flights and stay are on me',
+    meta: 'In person · up to ' + MC_MAX_DAYS + ' days · flights and hotel paid separately',
     blurb: 'I MC your event, speak on stage, or host a fireside chat.',
     includes: [
       'MCing, speaking slots and fireside chats',
       'Every service I offer, for the whole appearance',
-      'My flights and accommodation — I arrange and pay for both',
       'Date and venue agreed before anything is paid'
     ],
     // Rendered under the card, because it is a limit rather than an inclusion
     // and reading it as a tick next to what you get would be misleading.
-    note: 'Covers an appearance of up to ' + MC_MAX_DAYS + ' days. Anything longer needs its ' +
+    note: 'Flights and hotel are not included and are paid for separately. ' +
+      'Covers an appearance of up to ' + MC_MAX_DAYS + ' days. Anything longer needs its ' +
       'own package — get in touch and we will put one together.'
   }
 ];
@@ -10374,11 +10377,8 @@ export default {
       // a payment verified on chain against the address the buyer was shown
       // -- and names everything else as uncounted rather than printing a zero.
       //
-      // Three things the approved design shows are deliberately absent:
-      //
-      //   Merch, because the sale happens on somebody else's site. We never
-      //   learn that it happened, so a total would be a guess and "0" would
-      //   be a lie.
+      // Merch is not named at all: Store.fun sells it and takes the payment.
+      // Two things the approved design shows are deliberately absent:
       //
       //   The swap share, because the creator's cut is paid to their wallet
       //   inside the swap transaction itself and nothing here records which
@@ -10521,7 +10521,6 @@ export default {
           // Each one says why, because "not shown" and "nothing earned" look
           // identical on a page and mean opposite things.
           notCounted: [
-            { id: 'merch', why: 'sold on other sites' },
             { id: 'swaps', why: 'already in your wallet' },
             // Taken inside the cleanup transaction and never written down, so
             // the creator has it and nothing here can total it -- the same
