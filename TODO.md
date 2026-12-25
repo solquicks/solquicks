@@ -19,6 +19,16 @@ whatever order they are numbered in below.
    orange bar, service arrows, wishlist, referrals and games sections and the
    X Space at $200 **shipped and live 2026-12-24** (PR 146)
 
+**Order after the four, set by the user 2026-12-25** (their words: "once you
+finish on everything in the working on now the next important feature to focus
+on in the next is the domain buying. then we can do the other 4 under next
+together"):
+
+- **First: buying a domain through us** — §4.4b. Built against a stand-in, with
+  **no real purchases**, until the open questions at the end of §4.4b are
+  answered.
+- **Then the remaining four together**, rather than one at a time.
+
 Then, in this order, after all four are done:
 
 5. ~~**Creator merch checkout**~~ — §5c.4 — **cancelled 2026-12-24**: merch is
@@ -545,7 +555,25 @@ worse. The user has to pick which failure they prefer.
 **Migration 027 has to run on the live database before the Worker that needs
 it**, and that needs the user's own yes.
 
-### 4.4b Buying a domain through us — not built
+### 4.4b Buying a domain through us — **next**, not built
+
+**This is the next feature**, by the user's order of 2026-12-25 (see Build
+order). Another session is building it, against a stand-in, with no real
+purchases. It reuses the `_solquicks` proof check and host handling that
+shipped in #148 rather than copying them.
+
+**Two things settled while #148 was being built, both of which this depends
+on:**
+
+- **A Vercel token can be scoped to one project**, so the key that buys
+  domains should belong to a separate creator-domains project, not the main
+  site's. A key that can buy domains can also delete every domain on whatever
+  it is scoped to.
+- **`<name>.solquicks.com` does not work and must not be designed around.**
+  There is no DNS record for the wildcard, a wildcard certificate needs
+  delegation that nobody has set up, and the Worker's origin allowlist is an
+  exact list that would refuse it. Everything addresses as
+  `solquicks.com/c/<name>` (§4.4a).
 
 **Registrar decided 2026-12-24: Vercel.** The user's word: *"Use Vercel"*.
 Creators' domains are bought through and held in the user's **Vercel**
@@ -1076,14 +1104,17 @@ proposer and the payout wallet is cleared, so the new owner is paid.
 
 ## 7 — Open PRs
 
+Shipped 2026-12-25: **#113** (the old page removed — `index.html`, `js/` and
+`css/` are gone, so the site is the Next app alone), **#152** (the partner
+credit in the header), **#154** (creator merch linking to Store.fun, travel
+paid separately), and **#150** / **#151** / **#156** / **#157**.
+
 | PR | State |
 |---|---|
 | [#153](https://github.com/solquicks/solquicks/pull/153) | Checkout, part one — the entitlements table, and `plan` / `swap_pct` / `renewals_included_until` on `sites`. Another session's. Migration **028**. |
 | [#155](https://github.com/solquicks/solquicks/pull/155) | Checkout, part two — each site charged its own plan's rate, **switched off**. Stacked on #153. |
-| [#154](https://github.com/solquicks/solquicks/pull/154) | Travel paid separately, and creator merch linking to Store.fun. Reviewed and passed, not live. |
-| [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's. Now **conflicting** as well as its Secret-scan failure. |
-| [#118](https://github.com/solquicks/solquicks/pull/118) | Dependabot: axios |
-| [#119](https://github.com/solquicks/solquicks/pull/119) | Dependabot: axios |
+| [#148](https://github.com/solquicks/solquicks/pull/148) | A domain you already own can point here. Reviewed and passed. Needs migration **027** applied before it goes live. |
+| [#149](https://github.com/solquicks/solquicks/pull/149) | This list. Docs only. |
 | [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect — draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
 
 ---
