@@ -10,6 +10,7 @@
 
 const API = 'https://api.vercel.com';
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24}$/;
+const PROOF_RE = /^[0-9a-f]{32}$/;
 const ORDER_RE = /^[A-Za-z0-9_-]{1,120}$/;
 
 const reply = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
@@ -24,7 +25,14 @@ async function ask(env, method, path, body) {
       body ? { 'Content-Type': 'application/json' } : {}),
     body: body ? JSON.stringify(body) : undefined
   });
-  return { status: res.status, body: await res.json().catch(() => null) };
+  return { status: res.status, body: await res.json().catch(() => null), wait: Number(res.headers.get('Retry-After')) || 0 };
+}
+
+/// For everything but buying, where being told to slow down is simply "later".
+async function askLater(env, method, path, body) {
+  const r = await ask(env, method, path, body);
+  if (r.status === 429) throw Object.assign(new Error('busy'), { wait: Math.min(Math.max(r.wait, 60), 86400) });
+  return r;
 }
 
 const DAY = 86400000;
@@ -42,6 +50,9 @@ export class Ledger {
       const spent = ((await this.state.storage.get('spent')) || [])
         .filter((s) => s.at > now - 30 * DAY && !forget.includes(s.id));
       if (b.list) return reply({ spent });
+      // Every name ever ordered from here, which is every name this may touch.
+      const names = (await this.state.storage.get('names')) || [];
+      if (b.ours) return reply({ ours: names.includes(b.ours) });
       if (b.giveBack) {
         await this.state.storage.put('spent', spent.filter((s) => s.id !== b.giveBack));
         return reply({ ok: true });
@@ -51,6 +62,7 @@ export class Ledger {
       const ok = spent.filter((s) => s.at > now - DAY).length < perDay &&
         spent.reduce((t, s) => t + s.cents, 0) + b.cents <= month;
       if (ok) await this.state.storage.put('spent', spent.concat({ id: b.id, at: now, cents: b.cents, name: b.name }));
+      if (ok && !names.includes(b.name)) await this.state.storage.put('names', names.concat(b.name));
       return reply({ ok });
     });
   }
@@ -60,6 +72,8 @@ const ledger = async (env, body) => {
   const stub = env.LEDGER.get(env.LEDGER.idFromName('spent'));
   return (await stub.fetch('https://ledger/', { method: 'POST', body: JSON.stringify(body) })).json();
 };
+
+const ours = async (env, name) => (await ledger(env, { ours: name })).ours === true;
 
 async function buy(env, b) {
   const max = Number(env.MAX_CENTS);
@@ -105,9 +119,39 @@ const ACTIONS = {
     return { status: 'open' };
   },
   '/owned': async (env, b) => {
-    const r = await ask(env, 'GET', '/v5/domains/' + b.name);
-    if (r.status === 200) return { owned: true };
+    const r = await askLater(env, 'GET', '/v5/domains/' + b.name);
+    if (r.status === 200) return { owned: true, expiresAt: Number((r.body && r.body.domain && r.body.domain.expiresAt) || 0) || null };
     return r.status === 404 ? { owned: false } : { code: 'unclear' };
+  },
+  // Our own proof and nothing else, on a name ordered from here: the record is
+  // built here from 32 characters. There is no way to change or remove one.
+  '/prove': async (env, b) => {
+    if (typeof b.proof !== 'string' || !PROOF_RE.test(b.proof)) return { code: 'bad_proof' };
+    if (!await ours(env, b.name)) return { code: 'not_ours' };
+    const r = await askLater(env, 'POST', '/v2/domains/' + b.name + '/records',
+      { type: 'TXT', name: '_solquicks', value: 'solquicks-site-verification=' + b.proof, ttl: 60, comment: 'solquicks site' });
+    // 409 is one already there. Either way the public lookup is what decides.
+    return r.status === 200 || r.status === 409 ? { added: true } : { code: 'unclear' };
+  },
+  // Points the name, and www in front of it, at the website's one project.
+  '/attach': async (env, b) => {
+    if (!env.VERCEL_PROJECT_ID) return { sent: false, code: 'not_set_up' };
+    if (!await ours(env, b.name)) return { code: 'not_ours' };
+    const at = '/projects/' + encodeURIComponent(env.VERCEL_PROJECT_ID) + '/domains';
+    const on = async (name, more) => {
+      let r = await askLater(env, 'GET', '/v9' + at + '/' + name);
+      if (r.status === 404) r = await askLater(env, 'POST', '/v10' + at, Object.assign({ name }, more));
+      return r.status === 200 && !!r.body && r.body.verified === true;
+    };
+    if (!await on(b.name)) return { attached: false };
+    return { attached: await on('www.' + b.name, { redirect: b.name, redirectStatusCode: 308 }) };
+  },
+  // Whether its owner has answered the registrar's email. The reply has the
+  // address in it, which stays here.
+  '/confirmed': async (env, b) => {
+    const r = await askLater(env, 'GET', '/v1/registrar/domains/' + b.name + '/contact-verification');
+    if (r.status !== 200 || !r.body || typeof r.body.verified !== 'boolean') return { code: 'unclear' };
+    return r.body.verified ? { confirmed: true } : { confirmed: false, by: Date.parse(r.body.verifyBy) || null };
   },
   '/spent': async (env) => ({ spent: (await ledger(env, { list: true })).spent }),
   '/form': async (env, b) => {
@@ -125,6 +169,6 @@ export default {
     const b = await request.json().catch(() => null);
     if (!b || (action !== ACTIONS['/spent'] && (typeof b.name !== 'string' || !NAME_RE.test(b.name)))) return reply({ sent: false, code: 'bad_name' });
     // A timeout or a dropped connection says nothing about what happened.
-    try { return reply(await action(env, b)); } catch (e) { return reply({ code: 'no_reply' }); }
+    try { return reply(await action(env, b)); } catch (e) { return reply(e && e.wait ? { code: 'busy', wait: e.wait } : { code: 'no_reply' }); }
   }
 };

@@ -13,6 +13,8 @@ preview_urls = false
 # Anything but "true" and nothing is bought, whatever the main Worker asks.
 REGISTRAR_LIVE = "false"
 VERCEL_TEAM_ID = ""
+# The website's own project: the only one a domain is ever connected to.
+VERCEL_PROJECT_ID = ""
 # A second limit, kept away from the first on purpose.
 MAX_CENTS = "6000"
 # And so many a day and so much in thirty days, counted here. The main Worker

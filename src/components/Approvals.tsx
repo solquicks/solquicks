@@ -14,7 +14,8 @@ interface Purchase {
   account_wallet: string; error_code: string | null; bought_at: number | null; created_at: number;
 }
 interface Waiting extends Purchase {
-  need: 'approve' | 'stuck' | 'not_bought';
+  need: 'approve' | 'stuck' | 'not_bought' | 'confirm' | 'connect';
+  confirm_by: number | null;
   plan: string | null; paid_units: number | null; site_name: string | null;
 }
 interface Refund { ref: string; buyer: string; usdc: number; domain: string | null }
@@ -163,6 +164,19 @@ export default function Approvals({ active, onConnect }: { active: boolean; onCo
                   <button type="button" disabled={busy} onClick={() => pick(p.id, 'failed')}>It wasn&apos;t bought</button>
                 </div>
               )}
+        </li>
+      );
+    }
+    if (p.need === 'confirm' || p.need === 'connect') {
+      return (
+        <li key={p.id} className="ap-card">
+          <span className="ap-tag stuck">{p.need === 'confirm' ? 'Email not confirmed' : 'Not connected'}</span>
+          <h2>{p.name}</h2>
+          <p className="ap-sub">
+            {p.need === 'confirm'
+              ? `${p.site_name || 'The creator'} has until ${p.confirm_by ? day(p.confirm_by) : 'soon'} to answer the registrar's email, or the domain stops working. Ask them to look for it.`
+              : `It was bought over a day ago and doesn't open ${p.site_name || 'the site'} yet. Check it in Vercel. We keep trying.`}
+          </p>
         </li>
       );
     }

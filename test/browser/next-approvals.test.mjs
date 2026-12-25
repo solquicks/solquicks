@@ -14,7 +14,7 @@ const buy = (id, name, state, more = {}) => ({
   approved_until: null, buying_at: null, order_id: null, error_code: null, bought_at: null, created_at: NOW - 3600e3, ...more,
 });
 const who = { plan: 'fox', paid_units: 211_900_000, site_name: 'Ripple Art' };
-const NEED = { waiting: 'approve', unknown: 'stuck', refused: 'not_bought', failed: 'not_bought' };
+const NEED = { waiting: 'approve', unknown: 'stuck', refused: 'not_bought', failed: 'not_bought', late: 'confirm', off: 'connect' };
 
 function fake({ live = true, domains = [], refunds = [], refuse = false } = {}) {
   const s = { domains, refunds, refuse, down: false };
@@ -126,8 +126,11 @@ try {
   {
     const b = await page(fake({ live: false, domains: [
       buy('t', 'taken.com', 'refused', { error_code: 'name_taken', who: { site_name: null, plan: null, paid_units: null } }),
-      buy('r', 'retry.com', 'refused', { error_code: 'price_changed' })] }));
-    await title(b, '2 things need you');
+      buy('r', 'retry.com', 'refused', { error_code: 'price_changed' }),
+      buy('l', 'late.com', 'late', { confirm_by: Date.UTC(2027, 0, 9, 12) }), buy('o', 'off.com', 'off')] }));
+    await title(b, '4 things need you');
+    ok('an email nobody answered says who and by when', /Ripple Art has until Jan 9/.test(await card(b, 'late.com').innerText()), await card(b, 'late.com').innerText());
+    ok('one not connected says so', /doesn't open Ripple Art yet/.test(await card(b, 'off.com').innerText()));
     const t = await card(b, 'taken.com').innerText();
     ok('a taken name says so and is not offered again', t.includes('somebody else') && !t.includes('Try again'), t);
     ok('with no site yet it shows the wallet', t.includes('7xKp…9dQm') && !t.includes('null'), t);
