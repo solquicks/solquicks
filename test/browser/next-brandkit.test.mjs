@@ -17,6 +17,8 @@ import path from 'node:path';
 import { start, open, connect, ok, eq, done, ROOT, WALLET } from './next-harness.mjs';
 
 const PFP = path.join(ROOT, 'public/avatar.png');
+/** A dark picture, which picks a face other than the two the page preloads. */
+const DARK = path.join(ROOT, 'public/img/home/moon-rangers-foxes.webp');
 
 const site = () => ({
   slug: 'ripple', name: 'Ripple', handle: '@ripple', tagline: 'Waves', avatar: null, socials: [],
@@ -117,6 +119,38 @@ try {
   });
   eq('the warning strip keeps the house card colour', house.bg, 'rgb(255, 255, 255)');
   eq('the warning strip keeps the house text colour', house.ink, 'rgb(46, 36, 64)');
+
+  // A picture whose kit is NOT Baloo 2, because Baloo 2 is one of only two
+  // faces the page already loads: a preview that does not fetch the other
+  // five showed every creator Baloo 2 while naming something else, and only
+  // a non-default picture can catch that.
+  // Wait for THIS picture's answer, not merely for a preview to exist: the
+  // fox's kit is already on screen, so anything already true of it is no
+  // signal that the second picture has been read.
+  const firstWhy = await b.page.textContent('.bk2-why');
+  await b.page.setInputFiles('.bk2-file', DARK);
+  await b.page.waitForFunction(
+    (before) => (document.querySelector('.bk2-why')?.textContent || '') !== before, firstWhy);
+  const named = (await b.page.textContent('.bk2-why')).split('—')[0].trim();
+  ok('this picture picks a different typeface', named !== 'Baloo 2', named);
+  const head = await b.page.evaluate(() =>
+    getComputedStyle(document.querySelector('.bk2-screen')).getPropertyValue('--font-head').trim());
+  ok('the preview is drawn in the typeface it names', head.includes(named), named + ' / ' + head);
+  const fetched = await b.page.evaluate((f) =>
+    [...document.querySelectorAll('link[rel=stylesheet]')].some((l) => l.href.includes(f.replace(/ /g, '+'))),
+    named);
+  ok('and that typeface is actually fetched', fetched, named);
+
+  // The live site puts the creator's face on headings only; a preview that
+  // styled every word would be showing a page they will never get.
+  const bodyFace = await b.page.evaluate(() => {
+    const el = document.querySelector('.bk2-pair em') || document.querySelector('.bk2-tile');
+    return el ? getComputedStyle(el).fontFamily : '';
+  });
+  ok('body text in the preview keeps the house face', !bodyFace.includes(named), bodyFace);
+
+  await b.page.setInputFiles('.bk2-file', PFP);
+  await b.page.waitForFunction(() => /Baloo 2/.test(document.querySelector('.bk2-why')?.textContent || ''));
 
   // Only when asked for, and never into the repository: the other suites use
   // the same switch, and a test that drops a PNG in the working tree gets it

@@ -92,13 +92,30 @@ export function applyBrand(brand: CreatorBrand | null | undefined): void {
   if (brand.pixel === true) root.dataset.pixel = '1';
   for (const [name, value] of Object.entries(brandShades({ bg, card, ink, accent }))) root.style.setProperty(name, value);
 
-  const id = String(brand.font);
+  const stack = headingFont(String(brand.font));
+  if (stack) root.style.setProperty('--font-head', stack);
+}
+
+/**
+ * Fetch a heading typeface if it is not already on the page, and give back
+ * the stack to set `--font-head` to. Null for an id not on the list.
+ *
+ * Shared with the brand kit preview, which otherwise showed every creator
+ * Baloo 2 while telling them it had chosen something else: only two of the
+ * seven are loaded by the page head, so a preview that does not fetch the
+ * rest is describing a typeface it is not actually drawing.
+ */
+export function headingFont(id: string): string | null {
   const family = Object.hasOwn(FONTS, id) ? FONTS[id] : null;
-  if (!family) return;
-  root.style.setProperty('--font-head', `'${family}', 'Baloo 2', sans-serif`);
-  if (LOADED.includes(id)) return;
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = 'https://fonts.googleapis.com/css2?family=' + family.replace(/ /g, '+') + ':wght@600;700&display=swap';
-  document.head.appendChild(link);
+  if (!family) return null;
+  const href = 'https://fonts.googleapis.com/css2?family=' + family.replace(/ /g, '+') + ':wght@600;700&display=swap';
+  // Once per page however many times this is called: a creator trying six
+  // pictures should not add six copies of the same stylesheet.
+  if (!LOADED.includes(id) && !document.querySelector(`link[href="${href}"]`)) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.appendChild(link);
+  }
+  return `'${family}', 'Baloo 2', sans-serif`;
 }

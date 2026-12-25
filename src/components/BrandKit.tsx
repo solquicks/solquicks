@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { brandShades, contrast, onAccent } from '@/lib/brand';
+import { brandShades, contrast, headingFont, onAccent } from '@/lib/brand';
 import { kitFromFile, kitProblem, type Kit, type KitNotes } from '@/lib/brandkit';
 
 /**
@@ -13,10 +13,6 @@ import { kitFromFile, kitProblem, type Kit, type KitNotes } from '@/lib/brandkit
  * which is what §4.1b means by preview only.
  */
 
-const FONT_FAMILY: Record<string, string> = {
-  baloo: "'Baloo 2'", nunito: "'Nunito'", inter: "'Inter'", space: "'Space Grotesk'",
-  dm: "'DM Sans'", fraunces: "'Fraunces'", jet: "'JetBrains Mono'",
-};
 const FONT_LABEL: Record<string, string> = {
   baloo: 'Baloo 2', nunito: 'Nunito', inter: 'Inter', space: 'Space Grotesk',
   dm: 'DM Sans', fraunces: 'Fraunces', jet: 'JetBrains Mono',
@@ -52,7 +48,12 @@ export function BrandKitBuilder({ onUse }: Props) {
       if (wrong) { setError('We could not get a usable kit out of that picture: ' + wrong); setBusy(false); return; }
       setKit(made);
       setNotes(why);
-      setPicture(URL.createObjectURL(chosen));
+      setPicture((was) => {
+        // Each createObjectURL pins the file in memory until it is revoked,
+        // and somebody trying six pictures would pin all six.
+        if (was) URL.revokeObjectURL(was);
+        return URL.createObjectURL(chosen);
+      });
     } catch {
       setError('We could not read that picture.');
     }
@@ -91,7 +92,9 @@ export function BrandKitBuilder({ onUse }: Props) {
                 ))}
               </div>
               <p className="bk2-why">
-                <strong>{FONT_LABEL[kit.font]}</strong> — {notes.fontWhy}.
+                <strong style={{ fontFamily: headingFont(kit.font) || undefined }}>
+                  {FONT_LABEL[kit.font]}
+                </strong> — {notes.fontWhy}.
                 {kit.pixel && ' Treated as pixel art, so its edges stay sharp.'}
               </p>
               {(notes.inkMoved || notes.surfaceMoved || notes.accentMoved) && (
@@ -140,14 +143,17 @@ export function BrandKitBuilder({ onUse }: Props) {
  * cannot show a readable page that then ships unreadable.
  */
 function Preview({ kit, title, children }: { kit: Kit; title: string; children: React.ReactNode }) {
-  const vars = brandShades(kit) as React.CSSProperties;
+  const vars = brandShades(kit) as Record<string, string>;
+  // Headings only, through the same variable the live site uses. Putting the
+  // typeface on every word made the preview show a page the creator would
+  // never get: on their real site the body text keeps the house face.
+  const head = headingFont(kit.font);
+  const style = { ...vars, background: kit.bg, color: kit.ink } as React.CSSProperties;
+  if (head) (style as Record<string, string>)['--font-head'] = head;
   return (
     <figure className="bk2-frame">
       <figcaption>{title}</figcaption>
-      <div
-        className="bk2-screen"
-        style={{ ...vars, background: kit.bg, color: kit.ink, fontFamily: `${FONT_FAMILY[kit.font]}, 'Baloo 2', sans-serif` }}
-      >
+      <div className="bk2-screen" style={style}>
         {children}
       </div>
     </figure>

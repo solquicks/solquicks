@@ -3404,3 +3404,5 @@
 .bk2-use { margin-top: 16px; }
 
 @media (max-width: 560px) { .bk2-previews { grid-template-columns: 1fr; } }
+/* Headings only, as on a real site: --font-head is set on the preview box. */
+.bk2-screen b { font-family: var(--font-head), 'Baloo 2', sans-serif; }
