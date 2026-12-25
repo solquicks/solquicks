@@ -52,7 +52,7 @@ function hasSwapLink(): boolean {
 let started = false; // session/wallet restore runs once, even under React StrictMode
 
 export default function SiteApp() {
-  const { creator, noSite, wallet } = useSiteState();
+  const { creator, noSite, siteFailed, wallet } = useSiteState();
   const [active, setActive] = useState('links');
   // Somebody asked for the contact details, not the front page: it opens with the card turned over.
   const [contact, setContact] = useState(false);
@@ -264,10 +264,19 @@ export default function SiteApp() {
           }}
         >
           <div className="soon">
-            <div className="soon-tag">Nothing here yet</div>
-            <div className="soon-lead">No site at this address</div>
+            <div className="soon-tag">{siteFailed ? 'Not loading' : 'Nothing here yet'}</div>
+            <div className="soon-lead">
+              {siteFailed ? "This site can't load right now" : 'No site at this address'}
+            </div>
             <p className="soon-what">
-              This name has not been claimed. <a href="https://solquicks.com/launch.html">Launch your own website</a>.
+              {siteFailed ? (
+                'Something went wrong reaching it. Try again in a moment.'
+              ) : (
+                <>
+                  This name has not been claimed.{' '}
+                  <a href="https://solquicks.com/launch.html">Launch your own website</a>.
+                </>
+              )}
             </p>
           </div>
         </div>

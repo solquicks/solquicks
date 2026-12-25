@@ -283,6 +283,9 @@
     /* ── their look: four colours and a typeface ── */
     .looks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .looks .go { font-size: 0.86rem; padding: 8px 15px; }
+    /* Which address the creator picked, and which choice is not ready yet. */
+    .looks .go.on { background: var(--orange-soft); color: var(--ink); border-color: var(--orange); }
+    .looks .go[disabled] { opacity: 0.5; cursor: not-allowed; }
     .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px; }
     .swatch span { display: block; font-size: 0.78rem; font-weight: 800; color: var(--ink-soft); margin-bottom: 5px; }
     .swatch input[type=color] {
@@ -438,7 +441,7 @@
     </div>
     <section class="pl-scout">
       <div><h2>Scout</h2><div class="pl-price">Free</div></div>
-      <p>Every feature that is live, on a yourname.solquicks.com address. We keep 50% of what your site earns, swaps included. Move to a paid plan and that drops to 1%, and 25% of swap fees.</p>
+      <p>Every feature that is live, on a free solquicks.com/c/yourname address. We keep 50% of what your site earns, swaps included. Move to a paid plan and that drops to 1%, and 25% of swap fees.</p>
       <span class="pl-soon">Opens soon</span>
     </section>
 
@@ -625,9 +628,9 @@
       <!-- ── 4. domain ── -->
       <div class="card" id="s-domain" hidden>
         <div class="step-head"><span class="step-no">4</span><span class="step-title">Your address</span></div>
-        <p class="step-sub">Your site goes live straight away on a solquicks.com address. The domain
-           below is yours to tokenize on Solana with D3 — we check it against the registry now so you
-           know it is really free.</p>
+        <p class="step-sub">Every site gets a free address on solquicks.com — solquicks.com/c/yourname —
+           and it works the moment you launch. A yourname.solquicks.com address and your own
+           domain are both coming; neither is offered yet, because neither would answer.</p>
         <label class="fld">
           <span>Site address</span>
           <div class="row">
@@ -635,12 +638,31 @@
           </div>
         </label>
         <div class="msg" id="slug-msg"></div>
-        <label class="fld" style="margin-top:14px">
-          <span>Domain to tokenize</span>
-          <div class="row">
-            <input type="text" id="f-domain" placeholder="yourname.io" spellcheck="false" autocomplete="off"/>
-          </div>
-        </label>
+
+        <div class="step-title" style="font-size:1rem;margin-top:18px">Your own domain</div>
+        <div class="looks">
+          <button type="button" class="go ghost" id="dom-none" data-click="domainMode('none')">Just the free solquicks.com address</button>
+          <!-- Both off until a domain can actually carry traffic. Proving one
+               is built and tested; pointing it here is not. A domain needs an
+               A or CNAME record and has to be added to the hosting project
+               before anything is served on it, and neither exists yet, so
+               offering this would promise an address that answers nothing. -->
+          <button type="button" class="go ghost" id="dom-own" disabled
+            title="Nearly — we can prove a domain is yours, but not serve your site on it yet">I already own one · soon</button>
+          <button type="button" class="go ghost" id="dom-buy" disabled
+            title="Not yet — we need a registrar account first">Buy one through us · soon</button>
+        </div>
+        <div id="dom-own-box" hidden>
+          <label class="fld" style="margin-top:12px">
+            <span>Your domain</span>
+            <div class="row">
+              <input type="text" id="f-domain" placeholder="yourname.com" spellcheck="false" autocomplete="off"/>
+            </div>
+          </label>
+          <p class="step-sub" style="margin-top:8px">You keep it where it is and you stay the owner. After
+             you launch we give you one DNS record to add, and your site answers on it once that record
+             is live. Nothing changes about your site until then.</p>
+        </div>
         <div class="msg" id="domain-msg"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('wallet')">Back</button>
@@ -653,15 +675,17 @@
         <div class="step-head"><span class="step-no">5</span><span class="step-title">Launch</span></div>
         <p class="step-sub">This makes your site and it is live the moment you press it.
            Your wallet asks you to sign one sign-in message, to prove the money goes to you —
-           no transaction is sent and nothing is spent. The domain you gave is noted with your
-           site. It is not bought or connected yet.</p>
+           no transaction is sent and nothing is spent.</p>
         <div id="review"></div>
         <div class="actions">
           <button class="go ghost" data-click="toStep('domain')">Back</button>
           <!-- Not "Launch on Solana". Nothing touches Solana when this is
-               pressed: the site is made and the domain is only noted. A button that promises
-               a signature and gives none is the one thing on this site that
-               would claim something it does not do. -->
+               pressed: the site is made, and that is all. A button that
+               promises a signature and gives none is the one thing on this
+               site that would claim something it does not do. The same goes
+               for the words around it: this step used to say the domain was
+               "reserved to you now and tokenized on Solana with D3 after
+               that", and none of that happened. -->
           <button class="go" id="launch-go" data-click="launchSite()">Launch my site</button>
         </div>
         <div class="msg" id="launch-msg"></div>
@@ -707,7 +731,7 @@
           </span>
         </div>
       </div>
-      <div class="pv-url" id="pv-url">yourname.solquicks.com</div>
+      <div class="pv-url" id="pv-url">solquicks.com/c/yourname</div>
     </aside>
   </div>
 
