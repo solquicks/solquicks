@@ -3370,3 +3370,39 @@
 .cd-domain .cd-quiet { font-size: 0.86rem; }
 .cd-domain [aria-invalid="true"] { border-color: var(--crimson); }
 @media (max-width: 520px) { .cd-domain .cd-socials { grid-template-columns: 1fr; } .cd-domain input, .cd-domain select { font-size: 16px; } }
+/* ---- Brand kit from a picture (§4.1b). The preview screens carry their own
+   colour variables on the box, never on <html>, so the dashboard around them
+   keeps the house look while the creator decides. ---- */
+.bk2 { margin-bottom: 18px; }
+.bk2-file { display: none; }
+.bk2-bad { color: var(--crimson); font-size: 0.82rem; font-weight: 700; margin: 8px 0 0; }
+.bk2-head { display: flex; gap: 12px; align-items: flex-start; margin-top: 14px; }
+.bk2-pic { width: 64px; height: 64px; border-radius: 12px; object-fit: cover; border: var(--line); flex: 0 0 auto; }
+.bk2-swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+.bk2-sw { font-size: 0.68rem; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 5px; }
+.bk2-sw i { width: 20px; height: 20px; border-radius: 6px; border: 2px solid var(--ink); display: inline-block; }
+.bk2-why { font-size: 0.8rem; color: var(--ink-soft); margin: 8px 0 0; }
+.bk2-moved { color: var(--muted); }
+.bk2-label { font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 16px 0 8px; }
+.bk2-previews { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.bk2-frame figcaption { font-size: 0.68rem; font-weight: 800; color: var(--muted); margin-bottom: 4px; text-align: center; }
+.bk2-screen { border: var(--line); border-radius: 12px; padding: 8px; min-height: 148px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.bk2-bar { display: flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 7px; font-size: 0.6rem; }
+.bk2-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+.bk2-card { padding: 6px; border-radius: 7px; font-size: 0.6rem; display: flex; flex-direction: column; gap: 4px; }
+.bk2-line { height: 4px; border-radius: 2px; background: currentColor; opacity: 0.3; display: block; }
+.bk2-line.short { width: 55%; }
+.bk2-row { display: flex; gap: 6px; }
+.bk2-tile, .bk2-slot { flex: 1; padding: 8px 4px; border-radius: 7px; font-size: 0.58rem; font-weight: 800; text-align: center; }
+.bk2-btn { margin-top: auto; padding: 7px; border-radius: 999px; font-size: 0.6rem; font-weight: 800; text-align: center; }
+.bk2-pair { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.62rem; }
+.bk2-pair em { font-style: normal; opacity: 0.75; }
+.bk2-note { font-size: 0.78rem; color: var(--ink-soft); margin: 16px 0 6px; }
+/* Fixed on purpose: this strip shows the creator what will not follow their
+   colours, so it must not follow their colours here either. */
+.bk2-house { background: #FFFFFF; color: #2E2440; border: 2.5px solid #2E2440; border-radius: 12px; padding: 10px; font-size: 0.76rem; font-weight: 700; }
+.bk2-use { margin-top: 16px; }
+
+@media (max-width: 560px) { .bk2-previews { grid-template-columns: 1fr; } }
+/* Headings only, as on a real site: --font-head is set on the preview box. */
+.bk2-screen b { font-family: var(--font-head), 'Baloo 2', sans-serif; }
