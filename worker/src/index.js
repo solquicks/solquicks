@@ -1549,7 +1549,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'domain-approvals-2026-12-25';
+const BUILD = 'domain-connect-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3872,7 +3872,7 @@ function checkoutDeps(ctx) {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
     verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT,
-    siteHost, ourOwnHost, sendEmail,
+    siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved,
     waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
   };

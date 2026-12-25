@@ -847,7 +847,14 @@ CREATE TABLE IF NOT EXISTS domain_purchases (
   error_code TEXT,
   bought_at INTEGER,
   checked_at INTEGER,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- after it is bought: see migration 030
+  dns_proof TEXT,
+  attached_at INTEGER,
+  confirm_by INTEGER,
+  confirmed_at INTEGER,
+  expires_at INTEGER,
+  looked_at INTEGER
 );
 -- One live purchase of a name, whoever asked for it.
 CREATE UNIQUE INDEX IF NOT EXISTS domain_purchases_name

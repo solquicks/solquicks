@@ -3362,3 +3362,11 @@
 .ap-ask input { width: 100%; box-sizing: border-box; min-height: 44px; padding: 8px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--card); border: 2px solid var(--ink); border-radius: 10px; }
 .ap .ap-said:not(:empty) { margin-top: 12px; font-weight: 800; color: #14532F; }
 .ap .ap-err { margin-top: 12px; font-weight: 800; color: #7A1836; }
+
+/* A domain bought through us, on the dashboard. */
+.cd-domain { padding: 12px 0; border-top: 1px solid rgba(46, 36, 64, 0.12); }
+.cd-domain:first-of-type { border-top: 0; }
+.cd-domain > b { display: block; font-family: var(--font-head); font-size: 1.15rem; margin-bottom: 4px; overflow-wrap: anywhere; }
+.cd-domain .cd-quiet { font-size: 0.86rem; }
+.cd-domain [aria-invalid="true"] { border-color: var(--crimson); }
+@media (max-width: 520px) { .cd-domain .cd-socials { grid-template-columns: 1fr; } .cd-domain input, .cd-domain select { font-size: 16px; } }

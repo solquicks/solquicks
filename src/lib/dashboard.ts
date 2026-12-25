@@ -58,9 +58,30 @@ async function send<T>(path: string, token: string | null, method: string, body?
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const out = await res.json().catch(() => null);
-  if (!res.ok) throw new Error((out && out.error) || 'Something went wrong — try again in a moment.');
+  // `field` says which box to look at, where the Worker knows.
+  if (!res.ok) throw Object.assign(new Error((out && out.error) || 'Something went wrong — try again in a moment.'), { field: out && out.field });
   return out as T;
 }
+
+/** A domain paid for through us. See view() in worker/src/domains.js. */
+export interface MyDomain {
+  id: string; name: string; priceCents: number; renewCents: number;
+  state: 'waiting' | 'details' | 'buying' | 'bought' | 'refused' | 'failed' | 'returned' | 'cancelled';
+  problem: string | null; refundable: boolean; boughtAt: number | null;
+  site: string | null; connected: boolean; confirmBy: number | null; expiresAt: number | null;
+}
+export interface Contact {
+  firstName: string; lastName: string; companyName: string; email: string; phone: string;
+  address1: string; address2: string; city: string; state: string; zip: string; country: string;
+}
+export const myDomains = (t: string) => send<{ domains: MyDomain[] }>('/api/domains/mine', t, 'GET');
+export const domainForm = (t: string, id: string) =>
+  send<{ additional: { properties?: Record<string, unknown> } | null }>('/api/domains/form', t, 'POST', { id });
+export const buyDomain = (t: string, id: string, contact: Partial<Contact>) =>
+  send<{ domain: MyDomain }>('/api/domains/buy', t, 'POST', { id, contact });
+export const returnDomain = (t: string, id: string) => send<{ domain: MyDomain }>('/api/domains/return', t, 'POST', { id });
+export const claimDomain = (t: string, site: string, domain: string) =>
+  send<{ ok: true }>('/api/site/domain', t, 'POST', { site, domain });
 
 export const mySites = (t: string) => send<{ sites: Site[] }>('/api/site/mine', t, 'GET');
 export const myServices = (t: string, site: string) =>

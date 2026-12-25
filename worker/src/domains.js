@@ -21,6 +21,9 @@ export const INCLUDED_MAX_CENTS = 3000;
 const SEARCH_URL = 'https://api.vercel.com/v1/registrar/domains/search';
 /// Tried when somebody types a word with no ending.
 const ENDINGS = ['com', 'xyz', 'fun', 'app', 'me', 'site', 'org', 'net'];
+/// The endings we sell. None of these asks a buyer for more than a name and an
+/// address; one that does (.us, .ca, .fr) would be paid for and then stuck.
+const SOLD = ENDINGS.concat(['co', 'io', 'dev', 'art', 'club', 'shop', 'store', 'online', 'live', 'world', 'studio', 'games', 'info']);
 const NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z]{2,24}$/;
 
 export function domainsLive(env) { return env.DOMAINS_LIVE === 'true'; }
@@ -91,7 +94,7 @@ export async function askPrices(d, env, names) {
     const buy = toCents(r.price), renew = toCents(r.renewalPrice);
     // A name sold two years at a time, or at a collector's price, has terms
     // this does not handle yet. Better said than guessed.
-    if (r.years !== 1 || r.premium !== false || !buy || !renew || Math.max(buy, renew) > most) {
+    if (SOLD.indexOf(name.split('.')[1]) < 0 || r.years !== 1 || r.premium !== false || !buy || !renew || Math.max(buy, renew) > most) {
       return { name: name, available: true, sellable: false };
     }
     return {
@@ -362,7 +365,6 @@ async function follow(d, env, p) {
   }
 }
 
-/// From the scheduled job. Never looks at DOMAINS_LIVE.
 /// Everything only a person can move on, oldest first. The page and the email
 /// both read this, so neither can know about something the other does not.
 async function needsYou(env, now) {
@@ -374,8 +376,11 @@ async function needsYou(env, now) {
       'LEFT JOIN entitlements e ON e.source_ref = p.plan_ref LEFT JOIN sites s ON s.slug = e.spent_by_site ' +
       "WHERE p.state IN ('waiting', 'unknown', 'refused', 'failed') " +
       "OR (p.state = 'approved' AND p.approved_until <= ?1) " +
-      "OR (p.state = 'buying' AND p.order_id IS NOT NULL AND p.buying_at < ?2) ORDER BY p.created_at LIMIT 100"
-    ).bind(now, now - HOUR).all(),
+      "OR (p.state = 'buying' AND p.order_id IS NOT NULL AND p.buying_at < ?2) " +
+      "OR (p.state = 'bought' AND p.confirmed_at IS NULL AND p.confirm_by < ?3) " +
+      "OR (p.state = 'bought' AND p.attached_at IS NULL AND p.bought_at < ?4 AND (s.domain IS NULL AND s.slug IS NOT NULL OR s.domain = p.name)) " +
+      'ORDER BY p.created_at LIMIT 100'
+    ).bind(now, now - HOUR, now + 5 * DAY, now - DAY).all(),
     // Plans and the domains bought with them. Other sales have their own list.
     env.DB.prepare(
       // A domain's own debt is its order's ref with -domain on the end.
@@ -385,7 +390,9 @@ async function needsYou(env, now) {
   ]);
   const why = { waiting: 'approve', approved: 'approve', unknown: 'stuck', buying: 'stuck', refused: 'not_bought', failed: 'not_bought' };
   return {
-    domains: (domains.results || []).map(function (p) { return Object.assign({ need: why[p.state] }, p); }),
+    domains: (domains.results || []).map(function (p) {
+      return Object.assign({ need: why[p.state] || (!p.confirmed_at && p.confirm_by && p.confirm_by < now + 5 * DAY ? 'confirm' : 'connect') }, p);
+    }),
     refunds: refunds.results || []
   };
 }
@@ -396,7 +403,8 @@ async function tellOwner(d, env) {
   if (!env.OWNER_EMAIL) return;
   const now = Date.now();
   const n = await needsYou(env, now);
-  const said = { approve: 'to approve', stuck: 'stuck, look for it in Vercel', not_bought: 'not bought, needs a new name or the money sent back' };
+  const said = { approve: 'to approve', stuck: 'stuck, look for it in Vercel', not_bought: 'not bought, needs a new name or the money sent back',
+    confirm: 'its owner has not answered the confirmation email, and it is suspended if they do not', connect: 'bought but not connected to the site yet' };
   const lines = n.domains.map(function (p) {
     return { key: 'owner:' + p.id + ':' + p.need + ':' + (p.error_code || '') + ':' + (p.approved_until || 0),
       text: p.name + ', ' + usd(p.price_cents) + ': ' + said[p.need] };
@@ -420,6 +428,7 @@ async function tellOwner(d, env) {
   }));
 }
 
+/// From the scheduled job. Never looks at DOMAINS_LIVE.
 export async function sweepDomains(d, env) {
   const now = Date.now();
   const stuck = await env.DB.prepare(
@@ -431,7 +440,89 @@ export async function sweepDomains(d, env) {
   const waiting = await env.DB.prepare(
     "SELECT * FROM domain_purchases WHERE state = 'waiting' OR (state = 'approved' AND approved_until <= ?) ORDER BY created_at LIMIT 10").bind(now).all();
   for (const p of waiting.results || []) await askApproval(d, env, p);
+  await connect(d, env);
+  await watch(d, env);
   await tellOwner(d, env);
+}
+
+/// Told to slow down: stop for this run, and leave this one until they said.
+async function later(env, id, column, seconds) {
+  await env.DB.prepare('UPDATE domain_purchases SET ' + (column === 'looked_at' ? 'looked_at' : 'checked_at') + ' = ? WHERE id = ?')
+    .bind(Date.now() + (Number(seconds) || 60) * 1000, id).run();
+}
+
+/// Puts a bought domain in front of the site its plan was used on: claim it,
+/// write the proof into its DNS, see the proof, then point it at the website.
+/// Each run takes it as far as it will go and the next carries on, so nothing
+/// here has to be waited for.
+///
+/// Only a site with no domain is given one. A creator who already uses their
+/// own chooses this one from the dashboard, which claims it, and from there it
+/// is the same.
+async function connect(d, env) {
+  const now = Date.now();
+  const rows = await env.DB.prepare(
+    'SELECT p.id, p.name, p.dns_proof, p.attached_at, s.slug, s.domain, s.domain_proof, s.domain_verified_at ' +
+    'FROM domain_purchases p JOIN entitlements e ON e.source_ref = p.plan_ref JOIN sites s ON s.slug = e.spent_by_site ' +
+    "WHERE p.state = 'bought' AND ((s.domain IS NULL AND p.attached_at IS NULL) " +
+    'OR (s.domain = p.name AND (p.attached_at IS NULL OR s.domain_verified_at IS NULL))) ' +
+    'AND COALESCE(p.checked_at, 0) <= ?1 ORDER BY COALESCE(p.checked_at, 0) LIMIT 2').bind(now).all();
+  for (const r of rows.results || []) {
+    await env.DB.prepare('UPDATE domain_purchases SET checked_at = ? WHERE id = ?').bind(now, r.id).run();
+    let proof = r.domain_proof;
+    if (!r.domain || !proof) {
+      proof = d.newDomainProof();
+      const got = await env.DB.prepare(
+        'UPDATE sites SET domain = ?1, domain_proof = ?2, domain_verified_at = NULL, domain_checked_at = NULL, ' +
+        'domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?3 AND (domain IS NULL OR (domain = ?1 AND domain_proof IS NULL))'
+      ).bind(r.name, proof, r.slug).run();
+      if (got.meta.changes !== 1) continue;
+    }
+    if (!r.domain_verified_at) {
+      if (r.dns_proof !== proof) {
+        const w = await registrar(env, '/prove', { name: r.name, proof: proof });
+        if (w.code === 'busy') return later(env, r.id, 'checked_at', w.wait);
+        if (w.added !== true) continue;
+        await env.DB.prepare('UPDATE domain_purchases SET dns_proof = ? WHERE id = ?').bind(proof, r.id).run();
+      }
+      // The same look at the public record that a domain bought anywhere else
+      // gets. Having bought it is not the proof.
+      if (await d.domainProved(r.name, proof) !== true) continue;
+      try {
+        const w = await env.DB.prepare(
+          'UPDATE sites SET domain_verified_at = ?1, domain_checked_at = ?1, domain_misses = 0, domain_unknown_since = NULL ' +
+          'WHERE slug = ?2 AND domain = ?3 AND domain_proof IS ?4').bind(now, r.slug, r.name, proof).run();
+        if (w.meta.changes !== 1) continue;
+      } catch (e) {
+        if (!/UNIQUE/i.test(String(e && e.message))) throw e;
+        await d.alertOnce(env, 'domaintwo:' + r.id, '⚠️ ' + r.name + ' was bought for ' + r.slug + ' but another site here already uses it.');
+        continue;
+      }
+    }
+    if (r.attached_at) continue;
+    const a = await registrar(env, '/attach', { name: r.name });
+    if (a.code === 'busy') return later(env, r.id, 'checked_at', a.wait);
+    if (a.attached === true) await env.DB.prepare('UPDATE domain_purchases SET attached_at = ? WHERE id = ?').bind(Date.now(), r.id).run();
+  }
+}
+
+/// Whether its owner has answered the registrar's email, and when it runs out.
+/// The registrar has no answer for the first half hour.
+async function watch(d, env) {
+  const now = Date.now();
+  const rows = await env.DB.prepare(
+    "SELECT id, name, confirmed_at FROM domain_purchases WHERE state = 'bought' AND bought_at < ?1 " +
+    'AND COALESCE(looked_at, 0) < CASE WHEN confirmed_at IS NULL OR expires_at IS NULL THEN ?2 ELSE ?3 END ' +
+    'ORDER BY COALESCE(looked_at, 0) LIMIT 2').bind(now - HOUR, now - 6 * HOUR, now - 7 * DAY).all();
+  for (const r of rows.results || []) {
+    const mail = r.confirmed_at ? {} : await registrar(env, '/confirmed', { name: r.name });
+    const own = await registrar(env, '/owned', { name: r.name });
+    if (mail.code === 'busy' || own.code === 'busy') return later(env, r.id, 'looked_at', mail.wait || own.wait);
+    await env.DB.prepare(
+      'UPDATE domain_purchases SET looked_at = ?, confirmed_at = COALESCE(confirmed_at, ?), confirm_by = COALESCE(?, confirm_by), ' +
+      'expires_at = COALESCE(?, expires_at) WHERE id = ?'
+    ).bind(now, mail.confirmed === true ? now : null, Number(mail.by) || null, Number(own.expiresAt) || null, r.id).run();
+  }
 }
 
 /// What the creator sees. "unknown" is ours to sort out, so it reads as buying.
@@ -441,7 +532,8 @@ function view(p) {
     id: p.id, name: p.name, priceCents: p.price_cents, renewCents: p.renewal_cents + RENEWAL_FEE_CENTS,
     state: ready ? 'details' : p.state === 'approved' ? 'waiting' : p.state === 'unknown' ? 'buying' : p.state,
     problem: p.state === 'refused' && p.error_code === 'name_taken' ? 'that name went to somebody else' : ready && p.error_code && TYPE_AGAIN.indexOf(p.error_code) >= 0 ? 'the registrar did not accept those details' : null,
-    refundable: p.state === 'refused', boughtAt: p.bought_at || null
+    refundable: p.state === 'refused', boughtAt: p.bought_at || null,
+    site: p.site || null, connected: !!p.attached_at, confirmBy: p.confirmed_at ? null : p.confirm_by || null, expiresAt: p.expires_at || null
   };
 }
 
@@ -562,6 +654,7 @@ export async function handleDomainRequest(path, request, env, d) {
     if (!r.schema) return say(d, request, env, { error: 'could not load the form just now. Try again in a minute.' }, 503);
     return say(d, request, env, { needed: NEEDED, additional: r.schema });
   }
-  const rows = await env.DB.prepare('SELECT * FROM domain_purchases WHERE account_wallet = ? ORDER BY created_at DESC LIMIT 20').bind(wallet).all();
+  const rows = await env.DB.prepare('SELECT p.*, e.spent_by_site AS site FROM domain_purchases p LEFT JOIN entitlements e ON e.source_ref = p.plan_ref ' +
+    'WHERE p.account_wallet = ? ORDER BY p.created_at DESC LIMIT 20').bind(wallet).all();
   return say(d, request, env, { domains: (rows.results || []).map(view) });
 }

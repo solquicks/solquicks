@@ -13,6 +13,7 @@ import {
   type EditorProps,
 } from './DashboardEditors';
 import DashboardAttention from './DashboardAttention';
+import DashboardDomain from './DashboardDomain';
 import DashboardEarnings from './DashboardEarnings';
 import DashboardWallets from './DashboardWallets';
 
@@ -129,6 +130,8 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
       )}
 
       {error && <div className="sw-card cd-card"><div className="cd-note">{error}</div></div>}
+
+      {token && sites && <DashboardDomain token={token} sites={sites} onChanged={load} />}
 
       {token && sites && !sites.length && (
         <div className="sw-card cd-card cd-empty">

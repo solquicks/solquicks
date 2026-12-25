@@ -25,7 +25,7 @@ const CONTACT = {
 };
 
 // ── a stand-in for Vercel, behind the real registrar Worker ─────────────────
-const vercel = { free: {}, calls: [], buys: 0, onBuy: null, orders: {}, owned: new Set() };
+const vercel = { free: {}, calls: [], buys: 0, onBuy: null, orders: {}, owned: new Set(), dns: {}, project: {}, confirm: null, expires: null };
 const name = (n, buy = 11.9, renew = 11.9, more) => { vercel.free[n] = Object.assign({ years: 1, price: buy, renewalPrice: renew, premium: false }, more); };
 const answer = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const mail = { sent: [], fail: false };
@@ -49,10 +49,23 @@ chain.web = async (url, init) => {
     return o ? answer({ orderId: 'x', status: o.status, domains: [{ domainName: o.name, status: o.line, error: o.error }] }) : answer({ code: 'not_found' }, 404);
   }
   if (url.pathname.endsWith('/schema')) return answer({ type: 'object', properties: {} });
-  if (url.pathname.startsWith('/v5/domains/')) return answer({}, vercel.owned.has(url.pathname.split('/').pop()) ? 200 : 404);
+  if (url.pathname.startsWith('/v5/domains/')) return answer({ domain: { expiresAt: vercel.expires } }, vercel.owned.has(url.pathname.split('/').pop()) ? 200 : 404);
+  if (vercel.busy && vercel.busy.test(url.pathname)) return new Response('{}', { status: 429, headers: { 'Retry-After': '7200' } });
+  if (url.pathname.endsWith('/records')) {
+    if (vercel.recordsDown) return answer({}, 500);
+    const n = url.pathname.split('/')[3];
+    vercel.dns[n] = (vercel.dns[n] || []).concat(body.value);
+    return answer({ uid: 'rec' });
+  }
+  if (url.pathname.endsWith('/contact-verification')) return vercel.confirm ? answer(vercel.confirm) : answer({ code: 'bought_too_recently' }, 400);
+  if (url.pathname.includes('/projects/prj_site/domains')) {
+    const n = init.method === 'POST' ? body.name : url.pathname.split('/').pop();
+    if (init.method === 'POST') vercel.project[n] = { name: n, verified: vercel.attachOk !== false, redirect: body.redirect };
+    return vercel.project[n] ? answer(vercel.project[n]) : answer({}, 404);
+  }
   return undefined;
 };
-const REG = { REGISTRAR_LIVE: 'true', VERCEL_TEAM_ID: 'team_x', VERCEL_REGISTRAR_TOKEN: 'key', MAX_CENTS: '6000' };
+const REG = { REGISTRAR_LIVE: 'true', VERCEL_TEAM_ID: 'team_x', VERCEL_REGISTRAR_TOKEN: 'key', MAX_CENTS: '6000', VERCEL_PROJECT_ID: 'prj_site' };
 // One ledger for each stand-in, answering one question at a time as the real one does.
 const ledgerFor = (env) => {
   const kept = new Map(); let line = Promise.resolve();
@@ -88,7 +101,7 @@ const buy = (env, who, d, contact = CONTACT) => call(env, who, 'POST', '/api/dom
 async function ready(env, who, n) { const p = await paid(env, who, n); await approve(env, p.d); return p; }
 
 for (const n of ['one.com', 'two.com', 'three.com', 'four.com', 'five.com', 'six.com', 'seven.com']) name(n);
-name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.ai', 20, 20, { years: 2 });
+name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.xyz', 20, 20, { years: 2 }); name('cheap.us');
 
 section('switched off');
 {
@@ -124,7 +137,8 @@ section('prices');
   eq('cheap now and dear later is judged on later', (await look('dear.io'))[0].sellable, false);
   eq('Founder is judged on the higher price too', (await look('mid.co'))[0].founderCovers, true);
   eq('a collector price is not sold', (await look('fancy.com'))[0].sellable, false);
-  eq('nor two years at a time', (await look('pair.ai'))[0].sellable, false);
+  eq('nor an ending that asks for more than an address', (await look('cheap.us'))[0].sellable, false);
+  eq('nor two years at a time', (await look('pair.xyz'))[0].sellable, false);
   eq('taken is taken', (await look('gone.com'))[0].available, false);
   ok('a bare word tries several endings', (await look('one')).length > 3);
   eq('searching needs no key', vercel.calls.filter((c) => c.path.endsWith('/search') && c.auth).length, 0);
@@ -713,4 +727,145 @@ section('what needs a person');
 }
 
 eq('no stray calls', chain.unexpected.join(), '');
+section('after it is bought');
+{
+  chain.dns = (n) => vercel.dns[n.replace(/^_solquicks\./, '')] || [];
+  const reset = () => { vercel.dns = {}; vercel.project = {}; vercel.confirm = null; vercel.attachOk = true; vercel.recordsDown = false; vercel.expires = null; };
+  const site = (env, slug, ref, who, domain = null) => {
+    env._db.prepare("INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, usdc_pct, token_pct, platform_pct, domain, created_at) VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, ?, ?)").run(slug, who, slug, 'c' + slug, domain, clock);
+    if (ref) env._db.prepare('UPDATE entitlements SET spent_by_site = ? WHERE source_ref = ?').run(slug, ref);
+  };
+  const at = (env, slug) => env._db.prepare('SELECT * FROM sites WHERE slug = ?').get(slug);
+  const bought = async (env, who, n) => {
+    const p = await ready(env, who, n); await buy(env, who, p.d);
+    Object.assign(vercel.orders['ord_' + vercel.buys], { status: 'completed', line: 'completed' });
+    return p;
+  };
+  const posts = (end) => vercel.calls.filter((c) => c.method === 'POST' && c.path.endsWith(end)).length;
+
+  reset();
+  let env = live();
+  let p = await bought(env, A, 'one.com');
+  await runScheduled(env);
+  eq('with no site yet it waits', row(env, p.d.id).state + ' ' + row(env, p.d.id).attached_at, 'bought null');
+  eq('and tells the owner nothing', (await admin(env)).body.count, 0);
+  site(env, 'ripple', p.ref, A);
+  let n = posts('/records');
+  await runScheduled(env);
+  ok('the site has the name, proved and connected', at(env, 'ripple').domain === 'one.com' && at(env, 'ripple').domain_verified_at > 0 && row(env, p.d.id).attached_at > 0, JSON.stringify(row(env, p.d.id)));
+  eq('www goes to it', vercel.project['www.one.com'].redirect, 'one.com');
+  eq('one record for one proof', posts('/records') - n, 1);
+  n = vercel.calls.filter((c) => c.path.includes('/projects/')).length;
+  await runScheduled(env);
+  eq('finished, it is left alone', vercel.calls.filter((c) => c.path.includes('/projects/')).length, n);
+  const theirs = (await call(env, A, 'GET', '/api/domains/mine')).body.domains[0];
+  eq('the creator sees it connected, and to which site', theirs.connected + ' ' + theirs.site, 'true ripple');
+
+  // They disconnect it on purpose, then choose it again.
+  await call(env, A, 'POST', '/api/site/domain', { site: 'ripple', domain: '' });
+  await runScheduled(env);
+  eq('one taken off on purpose stays off', at(env, 'ripple').domain, null);
+  await call(env, A, 'POST', '/api/site/domain', { site: 'ripple', domain: 'one.com' });
+  await runScheduled(env);
+  ok('chosen again, it is proved again', at(env, 'ripple').domain_verified_at > 0);
+
+  reset(); env = live();
+  p = await bought(env, A, 'one.com');
+  site(env, 'ripple', p.ref, A, 'mine.com');
+  await runScheduled(env); await runScheduled(env);
+  eq('a domain they already use is not replaced', at(env, 'ripple').domain, 'mine.com');
+  env._db.prepare("UPDATE sites SET domain_proof = ?, domain_verified_at = ?, domain_checked_at = ? WHERE slug = 'ripple'").run('b'.repeat(32), clock, clock);
+  await runScheduled(env);
+  eq('nor is the bought one connected behind it', Object.keys(vercel.project).length + ' ' + row(env, p.d.id).attached_at, '0 null');
+
+  // They type in their own at the very moment the bought one is being claimed.
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  const prepare = env.DB.prepare;
+  env.DB.prepare = function (sql) {
+    if (sql.startsWith('UPDATE sites SET domain = ?1, domain_proof')) env._db.prepare("UPDATE sites SET domain = 'mine.com' WHERE slug = 'ripple'").run();
+    return prepare.call(env.DB, sql);
+  };
+  await runScheduled(env); env.DB.prepare = prepare;
+  eq('their own choice wins', at(env, 'ripple').domain, 'mine.com');
+
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  vercel.recordsDown = true;
+  await runScheduled(env);
+  eq('no record, not served', at(env, 'ripple').domain_verified_at, null);
+  vercel.recordsDown = false; const real = chain.dns; chain.dns = () => null;
+  await runScheduled(env);
+  eq('nobody could look, not served', at(env, 'ripple').domain_verified_at, null);
+  chain.dns = () => ['solquicks-site-verification=' + '0'.repeat(32)];
+  await runScheduled(env);
+  eq('somebody else\'s proof, not served', at(env, 'ripple').domain_verified_at, null);
+  chain.dns = real; vercel.attachOk = false; n = posts('/records');
+  await runScheduled(env);
+  ok('proved but not connected is not called connected', at(env, 'ripple').domain_verified_at > 0 && row(env, p.d.id).attached_at === null);
+  eq('and the record is not written again', posts('/records') - n, 0);
+  advance(DAY + HOUR);
+  eq('a day of that goes to the owner', (await admin(env)).body.needs.domains.map((x) => x.need).join(), 'connect');
+  vercel.project = {}; vercel.attachOk = true; await runScheduled(env);
+  eq('and clears itself', (await admin(env)).body.count, 0);
+
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  vercel.busy = /records/; await runScheduled(env);
+  n = vercel.calls.length; advance(HOUR); await runScheduled(env);
+  eq('told to wait two hours, it does', vercel.calls.length - n, 0);
+  vercel.busy = /projects/; advance(HOUR + MIN); await runScheduled(env);
+  ok('proved, and told to wait before connecting', at(env, 'ripple').domain_verified_at > 0 && row(env, p.d.id).attached_at === null);
+  n = vercel.calls.length; advance(HOUR); await runScheduled(env);
+  eq('it waits there too', vercel.calls.length - n, 0);
+  vercel.busy = null; advance(HOUR + MIN); await runScheduled(env);
+  eq('then carries on, still bought', row(env, p.d.id).state + ' ' + (row(env, p.d.id).attached_at > 0), 'bought true');
+  eq('and there is nothing to refund or buy again', (await call(env, A, 'POST', '/api/domains/return', { id: p.d.id })).status + ' ' + (await buy(env, A, p.d)).status, '409 409');
+
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  env._db.prepare("INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, usdc_pct, token_pct, platform_pct, domain, domain_verified_at, domain_checked_at, created_at) VALUES ('other', ?, 'o', '[]', '[]', 'x', 99, 0, 1, 'one.com', ?, ?, ?)").run(B, clock, clock, clock);
+  await runScheduled(env);
+  eq('two sites are never served on one name', at(env, 'ripple').domain_verified_at, null);
+
+  // The confirmation email.
+  reset(); env = live({ OWNER_EMAIL: 'owner@example.test', RESEND_API_KEY: 'k' });
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  vercel.owned.add('one.com'); vercel.expires = clock + 365 * DAY;
+  vercel.confirm = { verified: false, verifyBy: new Date(clock + 15 * DAY).toISOString(), email: CONTACT.email };
+  await runScheduled(env);
+  eq('not asked in the first hour', row(env, p.d.id).looked_at, null);
+  advance(2 * HOUR); await runScheduled(env);
+  const mine = async () => (await call(env, A, 'GET', '/api/domains/mine')).body.domains[0];
+  ok('they are told by when', (await mine()).confirmBy === Date.parse(vercel.confirm.verifyBy) && (await mine()).expiresAt === vercel.expires, JSON.stringify(await mine()));
+  eq('the owner is not, with two weeks left', (await admin(env)).body.count, 0);
+  mail.sent.length = 0; advance(11 * DAY); await runScheduled(env);
+  eq('with four days left, the owner is', (await admin(env)).body.needs.domains.map((x) => x.need).join(), 'confirm');
+  ok('by mail too, once', mail.sent.length === 1 && /one\.com.*confirmation email/.test(mail.sent[0].text), JSON.stringify(mail.sent));
+  ok('the address is kept nowhere', !JSON.stringify([rows(env, 'domain_purchases'), rows(env, 'kv_cache'), rows(env, 'error_log'), mail.sent, chain.alerts]).includes(CONTACT.email));
+  vercel.confirm = { verified: true }; advance(7 * HOUR); await runScheduled(env);
+  eq('answered, it goes away', (await admin(env)).body.count + ' ' + (await mine()).confirmBy, '0 null');
+  vercel.owned.clear();
+  chain.dns = null;
+}
+
+section('what the buying Worker can write');
+{
+  const ask = (path, body, over) => registrar(over).fetch('https://registrar' + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  const good = 'a'.repeat(32);
+  const n = vercel.calls.length;
+  for (const v of ['v=spf1 +all', good + 'a', good + ' x', '', undefined, { a: 1 }, [good]]) eq(JSON.stringify(v) + ' is not a proof', (await ask('/prove', { name: 'one.com', proof: v })).code, 'bad_proof');
+  for (const host of ['solquicks.com', 'one.com']) for (const act of ['/prove', '/attach']) eq(act + ' leaves ' + host + ' alone, never ordered here', (await ask(act, { name: host, proof: good })).code, 'not_ours');
+  eq('no project, no connecting', (await ask('/attach', { name: 'one.com' }, { VERCEL_PROJECT_ID: '' })).code, 'not_set_up');
+  eq('none of that left here', vercel.calls.length, n);
+  const same = registrar(), post = (path, body) => same.fetch('https://registrar' + path, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
+  vercel.onBuy = null; await post('/buy', { name: 'one.com', priceCents: 1190, contact: CONTACT });
+  advance(40 * DAY);
+  await post('/prove', { name: 'one.com', proof: good, value: 'v=spf1', type: 'NS', host: '@' });
+  const sent = vercel.calls.at(-1).body;
+  eq('one it ordered, however long ago: always the same record', [sent.type, sent.name, sent.value].join(' '), 'TXT _solquicks solquicks-site-verification=' + good);
+  vercel.confirm = { verified: false, verifyBy: '2027-01-09T00:00:00Z', email: 'zelda@example.test' };
+  eq('the address stays inside', JSON.stringify(await ask('/confirmed', { name: 'one.com' })).includes('zelda'), false);
+}
+
 finish();
