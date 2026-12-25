@@ -15,9 +15,11 @@ const ORDER_RE = /^[A-Za-z0-9_-]{1,120}$/;
 const reply = (body) => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
 const codeOf = (v) => (typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v) ? v : 'unclear');
 
+// The main Worker gets 30 seconds once a buyer has closed the page, so the wait
+// here ends well before that.
 async function ask(env, method, path, body) {
   const res = await fetch(API + path + '?teamId=' + encodeURIComponent(env.VERCEL_TEAM_ID), {
-    method, redirect: 'manual', signal: AbortSignal.timeout(25000),
+    method, redirect: 'manual', signal: AbortSignal.timeout(20000),
     headers: Object.assign({ Authorization: 'Bearer ' + env.VERCEL_REGISTRAR_TOKEN },
       body ? { 'Content-Type': 'application/json' } : {}),
     body: body ? JSON.stringify(body) : undefined
@@ -50,9 +52,10 @@ const ACTIONS = {
     const line = r.status === 200 && r.body && Array.isArray(r.body.domains)
       ? r.body.domains.find((d) => d && String(d.domainName).toLowerCase() === b.name) : null;
     if (!line) return { status: 'unclear' };
-    // Both have to say so: an order can finish with its name still failed.
+    // The order and the name on it have to agree. Anything else stays open, and
+    // a person is told when it stays open too long.
     if (r.body.status === 'completed' && line.status === 'completed') return { status: 'completed' };
-    if (r.body.status === 'failed' || (r.body.status === 'completed' && /fail|refund/.test(String(line.status)))) {
+    if (r.body.status === 'failed' && /fail|refund/.test(String(line.status))) {
       const why = line.error || r.body.error;
       return { status: 'failed', code: codeOf(why && why.code) };
     }

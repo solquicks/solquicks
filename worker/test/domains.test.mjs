@@ -6,6 +6,7 @@ import {
   wallet, signIn, eq, ok, section, finish
 } from './harness.mjs';
 import { looksLikeUs, cleanName } from '../src/domains.js';
+import worker from '../src/index.js';
 import registrarWorker from '../../worker-registrar/src/index.js';
 
 const DAY = 24 * HOUR;
@@ -53,6 +54,7 @@ const call = (env, who, method, path, body) => rawCall(env, method, path, { body
 const admin = (env, what, body) => rawCall(env, what ? 'POST' : 'GET', '/api/domains/admin' + (what ? '/' + what : ''), { body, token: 'admin-test' });
 const rows = (env, t) => env._db.prepare('SELECT * FROM ' + t).all();
 const row = (env, id) => env._db.prepare('SELECT * FROM domain_purchases WHERE id = ?').get(id);
+const order1 = (env, ref) => env._db.prepare('SELECT * FROM plan_orders WHERE ref = ?').get(ref);
 const cents = (n) => { const p = vercel.free[n]; return { domain: n, domainCents: Math.round(p.price * 100), domainRenewCents: Math.round(p.renewalPrice * 100) + 1000 }; };
 const hold = (env, who, n, more) => call(env, who, 'POST', '/api/checkout/hold', Object.assign({ plan: 'pro', agreement: 'v1' }, n ? cents(n) : {}, more));
 async function paid(env, who, n, more) {
@@ -339,6 +341,153 @@ for (let i = 0; i < 4; i++) {
   await Promise.all(i % 2 ? [refund(), buy(env, A, p.d)] : [buy(env, A, p.d), refund()]);
   const owed = rows(env, 'refunds_owed').reduce((s, o) => s + o.usdc, 0);
   eq('never both bought and refunded', owed, vercel.buys > n ? 100000000 : 111900000);
+}
+
+section('the buyer closes the page');
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  let go; const gate = new Promise((r) => { go = r; });
+  let arrived; const there = new Promise((r) => { arrived = r; });
+  vercel.onBuy = async () => { arrived(); await gate; return answer({ orderId: 'ord_left' }); };
+  const kept = [];
+  const req = new Request('https://api.test/api/domains/buy', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://solquicks.com', Authorization: 'Bearer ' + signIn(env, A), 'CF-Connecting-IP': '10.9.9.9' },
+    body: JSON.stringify({ id: d.id, contact: CONTACT })
+  });
+  const reply = worker.fetch(req, env, { waitUntil: (p) => kept.push(p), passThroughOnException() {} });
+  await there;
+  let over = false;
+  const all = Promise.allSettled(kept).then(() => { over = true; });
+  await new Promise((r) => setTimeout(r, 20));
+  eq('the runtime has been asked to wait for it', over, false);
+  go(); await all;
+  eq('and by then the number is saved', row(env, d.id).order_id, 'ord_left');
+  await reply;
+}
+
+section('the database fails as the number arrives');
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  env.DB.failBefore(/SET order_id = \?/);
+  await buy(env, A, d);
+  eq('one failure is tried again', row(env, d.id).order_id, 'ord_' + vercel.buys);
+}
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  for (let i = 0; i < 4; i++) env.DB.failBefore(/SET order_id = \?/);
+  const said = []; const real = console.error; console.error = (m) => said.push(String(m));
+  const r = await buy(env, A, d);
+  console.error = real;
+  const id = 'ord_' + vercel.buys;
+  eq('four failures still answer', r.status, 200);
+  ok('the number is in an alert', chain.alerts.some((t) => JSON.stringify(t).includes(id)));
+  ok('and in the log', rows(env, 'error_log').some((e) => e.route === 'domainOrder' && e.message.includes(id) && e.message.includes(d.id)));
+  ok('and in the runtime log, with nothing personal', said.some((t) => t.includes(id)) && !/Zelda|Secret/.test(said.join()));
+}
+
+section('the plan is refunded while the domain is being bought');
+for (const [what, code, end] of [
+  ['details refused', 'invalid_contact_info'], ['price moved', 'expected_price_mismatch'], ['the order fails', null, true]
+]) {
+  const env = live();
+  const p = await ready(env, A, 'one.com');
+  let go; const gate = new Promise((r) => { go = r; });
+  let arrived; const there = new Promise((r) => { arrived = r; });
+  vercel.onBuy = async () => { arrived(); await gate; if (code) return answer({ code }, 400); vercel.orders.f = { name: 'one.com', status: 'purchasing', line: 'pending' }; return answer({ orderId: 'f' }); };
+  const slow = buy(env, A, p.d);
+  await there;
+  await call(env, A, 'POST', '/api/checkout/refund', { ref: p.ref });
+  eq(what + ': the plan part first', rows(env, 'refunds_owed').map((x) => x.usdc).join(), '100000000');
+  go(); await slow;
+  if (end) { Object.assign(vercel.orders.f, { status: 'failed', line: 'failed' }); await runScheduled(env); }
+  eq('then the rest, so all of it is owed', rows(env, 'refunds_owed').reduce((s, x) => s + x.usdc, 0), 111900000);
+  eq('and nobody is asked to approve it', row(env, p.d.id).state, 'returned');
+}
+{
+  const env = live();
+  const p = await ready(env, A, 'one.com');
+  vercel.onBuy = () => answer({}, 500);
+  await buy(env, A, p.d);
+  await call(env, A, 'POST', '/api/checkout/refund', { ref: p.ref });
+  eq('nobody knows if it was bought: that part is kept back', rows(env, 'refunds_owed').map((x) => x.usdc).join(), '100000000');
+  await admin(env, 'close', { id: p.d.id, as: 'failed' });
+  eq('and owed once a person says it was not', rows(env, 'refunds_owed').reduce((s, x) => s + x.usdc, 0), 111900000);
+}
+
+section('an order and its name disagree');
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  await buy(env, A, d);
+  const v = vercel.orders['ord_' + vercel.buys];
+  for (const [status, line] of [['failed', 'completed'], ['completed', 'failed'], ['failed', 'pending']]) {
+    Object.assign(v, { status, line });
+    await runScheduled(env);
+    eq(status + ' with ' + line + ' decides nothing', row(env, d.id).state, 'buying');
+  }
+  const before = chain.alerts.length;
+  advance(HOUR + MIN); await runScheduled(env);
+  ok('and a person hears after an hour', chain.alerts.length > before);
+}
+
+section('the name went to somebody else');
+{
+  const env = live();
+  const x = (await hold(env, A, 'one.com')).body, y = (await hold(env, B, 'one.com')).body;
+  const got = [];
+  for (const [w, h] of [[A, x], [B, y]]) {
+    pay({ from: w, usdc: h.usdc, reference: h.reference }); await call(env, w, 'GET', '/api/checkout/order?ref=' + h.ref);
+    const d = env._db.prepare('SELECT * FROM domain_purchases WHERE plan_ref = ?').get(h.ref); await approve(env, d); got.push(d);
+  }
+  await buy(env, A, got[0]);
+  const r = await buy(env, B, got[1]);
+  ok('they are told so', /somebody else/.test(r.body.error) && /somebody else/.test(r.body.domain.problem), JSON.stringify(r.body));
+  eq('nobody else can send their money back', (await call(env, A, 'POST', '/api/domains/return', { id: got[1].id })).status, 404);
+  eq('they can', (await call(env, B, 'POST', '/api/domains/return', { id: got[1].id })).body.domain.state, 'returned');
+  eq('for the domain part', rows(env, 'refunds_owed').map((o) => o.usdc).join(), '11900000');
+  eq('once', (await call(env, B, 'POST', '/api/domains/return', { id: got[1].id })).status, 409);
+  eq('and not for one being bought', (await call(env, A, 'POST', '/api/domains/return', { id: got[0].id })).status, 409);
+}
+
+section('limits, after the fact');
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  env.DOMAIN_MAX_USD_EACH = '5';
+  const n = vercel.buys;
+  await buy(env, A, d);
+  eq('a limit lowered after payment still holds', vercel.buys, n);
+}
+{
+  const env = live({ DOMAIN_MAX_USD_MONTH: '15' });
+  const { d } = await ready(env, A, 'one.com');
+  await buy(env, A, d);
+  Object.assign(vercel.orders['ord_' + vercel.buys], { status: 'failed', line: 'failed' });
+  await runScheduled(env);
+  await admin(env, 'return', { id: d.id });
+  const b = await ready(env, B, 'two.com');
+  eq('a failed one still counts after the creator is paid back', (await buy(env, B, b.d)).status, 409);
+  eq('a person says the money came back', (await admin(env, 'released', { id: d.id })).status, 200);
+  eq('and then it does not', (await buy(env, B, b.d)).status, 200);
+  eq('one under way cannot be released', (await admin(env, 'released', { id: b.d.id })).status, 409);
+}
+
+section('only the payment that settled the order opens a purchase');
+{
+  const env = live();
+  const h = (await hold(env, A, 'one.com')).body;
+  pay({ from: A, usdc: h.usdc, reference: h.reference });
+  await call(env, A, 'GET', '/api/checkout/order?ref=' + h.ref);
+  env._db.prepare('DELETE FROM domain_purchases').run();
+  const { openPurchaseStmt } = await import('../src/domains.js');
+  const dd = { newId: () => 'dom_x' };
+  await openPurchaseStmt(dd, env, h.ref, 'some-other-signature', clock).run();
+  eq('another signature opens nothing', rows(env, 'domain_purchases').length, 0);
+  await openPurchaseStmt(dd, env, h.ref, order1(env, h.ref).signature, clock).run();
+  eq('its own does', rows(env, 'domain_purchases').length, 1);
 }
 
 section('the switch does not strand a purchase');

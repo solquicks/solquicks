@@ -1103,7 +1103,8 @@ const RATE_RULES = [
   { match: ['domains:all'], name: 'domainall', by: 'global', limit: 600, windowMs: 3600000 },
   { match: ['/api/domains/buy'], name: 'domainbuy', by: 'ip', limit: 10, windowMs: 3600000 },
   { match: ['/api/domains/mine', '/api/domains/form', '/api/domains/admin', '/api/domains/admin/approve',
-    '/api/domains/admin/check', '/api/domains/admin/close', '/api/domains/admin/return'], name: 'domainread', by: 'ip', limit: 30, windowMs: 60000 },
+    '/api/domains/admin/check', '/api/domains/admin/close', '/api/domains/admin/return',
+    '/api/domains/admin/released', '/api/domains/return'], name: 'domainread', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/market/tokens', '/api/market/trending', '/api/market/movers'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
@@ -3861,11 +3862,12 @@ async function rpcCall(env, method, params) {
 }
 
 /// The helpers finance.js borrows from this file.
-function checkoutDeps() {
+function checkoutDeps(ctx) {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
     verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT,
     siteHost, ourOwnHost,
+    waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
   };
 }
@@ -13091,7 +13093,7 @@ export default {
       // ── buying a domain (domains.js) ──
       if (path.startsWith('/api/domains/')) {
         if (path === '/api/domains/search' && await rateLimited(request, env, 'domains:all', null)) return tooMany(request, env);
-        const domainRes = await handleDomainRequest(path, request, env, checkoutDeps());
+        const domainRes = await handleDomainRequest(path, request, env, checkoutDeps(ctx));
         return domainRes || json(request, env, { error: 'not found' }, 404);
       }
 

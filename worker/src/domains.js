@@ -193,7 +193,8 @@ function contactOf(raw) {
 /// Nothing was spent and nothing is wrong with the order: they can type again.
 const TYPE_AGAIN = ['invalid_contact_info', 'invalid_additional_contact_info', 'additional_contact_info_required'];
 
-const SPENT = "state IN ('buying', 'unknown', 'bought', 'failed')";
+// Whatever became of it since: a purchase that failed may still have cost us,
+// until a person has seen the money come back. A clear no clears buying_at.
 
 /// Starts a purchase, or says why not. Everything that could stop it is in the
 /// one statement that marks it as started, so two at once cannot both pass.
@@ -205,9 +206,9 @@ async function claim(env, id, wallet, now) {
       "WHERE id = ?2 AND account_wallet = ?3 AND state = 'approved' AND approved_until > ?1 AND price_cents <= ?4 " +
       "AND EXISTS (SELECT 1 FROM plan_orders o WHERE o.ref = plan_ref AND o.status = 'paid') " +
       'AND EXISTS (SELECT 1 FROM entitlements e WHERE e.source_ref = plan_ref AND e.voided_at IS NULL) ' +
-      'AND (SELECT COUNT(*) FROM domain_purchases x WHERE x.' + SPENT + ' AND x.buying_at > ?5) < ?6 ' +
-      'AND (SELECT COALESCE(SUM(x.price_cents), 0) FROM domain_purchases x WHERE x.' + SPENT + ' AND x.buying_at > ?7) + price_cents <= ?8 ' +
-      'AND (SELECT COUNT(*) FROM domain_purchases x WHERE x.' + SPENT + ' AND x.account_wallet = ?3) < ?9'
+      'AND (SELECT COUNT(*) FROM domain_purchases x WHERE x.buying_at > ?5) < ?6 ' +
+      'AND (SELECT COALESCE(SUM(x.price_cents), 0) FROM domain_purchases x WHERE x.buying_at > ?7) + price_cents <= ?8 ' +
+      'AND (SELECT COUNT(*) FROM domain_purchases x WHERE x.buying_at IS NOT NULL AND x.account_wallet = ?3) < ?9'
     ).bind(now, id, wallet, L.eachCents, now - DAY, L.perDay, now - 30 * DAY, L.monthCents, L.perCreator).run();
     return r.meta.changes === 1;
   } catch (e) {
@@ -226,31 +227,99 @@ async function buy(d, request, env, wallet) {
   const c = contactOf(body.contact);
   if (!c.contact) return say(d, request, env, { error: 'check this field', field: c.missing }, 400);
 
-  if (!env.REGISTRAR || !await claim(env, id, wallet, Date.now())) {
-    const now = await env.DB.prepare('SELECT * FROM domain_purchases WHERE id = ?').bind(id).first();
-    if (now.state === 'approved' && now.approved_until > Date.now()) {
-      await d.alertOnce(env, 'domainlimit:' + id + ':' + Math.floor(Date.now() / DAY),
-        '⚠️ ' + p.name + ' was approved but a spending limit, or a missing connection, stopped it.');
-    } else if (now.state === 'approved') await askApproval(d, env, now);
-    return say(d, request, env, { error: 'this is waiting on us. Nothing is lost, and we have been told.', domain: view(now) }, 409);
-  }
+  // One promise from the claim to the last write, and the runtime is asked to
+  // finish it. Somebody closing the page must not cost us the order number.
+  const work = purchase(d, env, p, wallet, c.contact);
+  d.waitUntil(work.catch(function () { /* reported to the request below */ }));
+  const done = await work;
+  return say(d, request, env, done.body, done.status);
+}
 
-  const r = await registrar(env, '/buy', { name: p.name, priceCents: p.price_cents, contact: c.contact });
-  if (typeof r.orderId === 'string' && r.orderId) {
-    // First, and on its own: it is the only thing that can ever find this again.
-    // Unknown is allowed because the sweep may have given up waiting.
-    await env.DB.prepare(
-      "UPDATE domain_purchases SET order_id = ?, state = 'buying' WHERE id = ? AND state IN ('buying', 'unknown') AND order_id IS NULL"
-    ).bind(r.orderId.slice(0, 120), id).run();
-  } else if (r.sent === false || r.refused === true) {
+const reread = function (env, id) { return env.DB.prepare('SELECT * FROM domain_purchases WHERE id = ?').bind(id).first(); };
+
+async function purchase(d, env, p, wallet, contact) {
+  const id = p.id;
+  if (!env.REGISTRAR || !await claim(env, id, wallet, Date.now())) return notStarted(d, env, p);
+
+  const r = await registrar(env, '/buy', { name: p.name, priceCents: p.price_cents, contact: contact });
+  if (typeof r.orderId === 'string' && r.orderId) await keepOrder(d, env, p, r.orderId.slice(0, 120));
+  else if (r.sent === false || r.refused === true) {
     const code = codeOf(r.code);
     const again = r.sent === false || TYPE_AGAIN.indexOf(code) >= 0;
-    await env.DB.prepare("UPDATE domain_purchases SET state = ?, error_code = ?, buying_at = NULL WHERE id = ? AND state = 'buying'")
-      .bind(again ? 'approved' : 'refused', code, id).run();
-    if (!again) await d.alert(env, '⚠️ Domain refused — ' + p.name + ' — ' + code + '. Nothing was bought. New name, or send that part back.');
+    // No buying_at, because nothing was spent.
+    const done = await endAs(d, env, id, "state = ?, error_code = ?, buying_at = NULL", [again ? 'approved' : 'refused', code]);
+    if (done && !again) await d.alert(env, '⚠️ Domain refused — ' + p.name + ' — ' + code + '. Nothing was bought. New name, or send that part back.');
   } else await lost(d, env, p, codeOf(r.code));
-  const after = await env.DB.prepare('SELECT * FROM domain_purchases WHERE id = ?').bind(id).first();
-  return say(d, request, env, { domain: view(after) });
+  return { body: { domain: view(await reread(env, id)) }, status: 200 };
+}
+
+/// Why an approved purchase did not start, and who has to do something about it.
+async function notStarted(d, env, p) {
+  const other = await env.DB.prepare(
+    "SELECT 1 FROM domain_purchases WHERE name = ? AND id <> ? AND state IN ('buying', 'unknown', 'bought')").bind(p.name, p.id).first();
+  if (other) {
+    await env.DB.prepare("UPDATE domain_purchases SET state = 'refused', error_code = 'name_taken' WHERE id = ? AND state = 'approved'")
+      .bind(p.id).run();
+    return { body: { error: 'that name went to somebody else', domain: view(await reread(env, p.id)) }, status: 409 };
+  }
+  const now = await reread(env, p.id);
+  if (now.state === 'approved' && now.approved_until > Date.now()) {
+    await d.alertOnce(env, 'domainlimit:' + p.id + ':' + Math.floor(Date.now() / DAY),
+      '⚠️ ' + p.name + ' was approved but a spending limit, or a missing connection, stopped it.');
+  } else if (now.state === 'approved') await askApproval(d, env, now);
+  return { body: { error: 'this is waiting on us. Nothing is lost, and we have been told.', domain: view(now) }, status: 409 };
+}
+
+/// The order number is the only thing that can ever find a purchase again, so
+/// it is written first, on its own, and more than once if it has to be.
+async function keepOrder(d, env, p, orderId) {
+  for (let i = 0; i < 4; i++) {
+    try {
+      // Unknown is allowed because the sweep may have given up waiting.
+      await env.DB.prepare(
+        "UPDATE domain_purchases SET order_id = ?, state = 'buying' WHERE id = ? AND state IN ('buying', 'unknown') AND order_id IS NULL"
+      ).bind(orderId, p.id).run();
+      return;
+    } catch (e) { await new Promise(function (r) { setTimeout(r, 100 * Math.pow(3, i)); }); }
+  }
+  // Three places, since the first has just failed. The number and our own
+  // reference only.
+  console.error('domainOrder ' + p.id + ' ' + orderId);
+  await d.alert(env, '🚨 Write this down: ' + p.name + ' was ordered as ' + orderId + ' and it could not be saved. Reference ' + p.id);
+  await d.logError(env, 'domainOrder', p.id + ' ' + orderId);
+}
+
+/// Sends back what was paid for a domain that will not be bought. Written as
+/// owed in the same batch, and once: the reference is the debt's primary key.
+/// `when` narrows it further.
+function giveBackStmts(env, id, states, when) {
+  const inStates = "('" + states.join("', '") + "')";
+  return [
+    env.DB.prepare(
+      'INSERT INTO refunds_owed (ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      "SELECT o.ref || '-domain', 'plan', NULL, o.paid_from, o.reference, o.domain_units, o.pay_to, o.signature, ? " +
+      'FROM plan_orders o JOIN domain_purchases x ON x.plan_ref = o.ref ' +
+      'WHERE x.id = ? AND x.state IN ' + inStates + ' AND o.domain_units > 0 AND o.paid_from IS NOT NULL ' + (when || '')
+    ).bind(Date.now(), id),
+    env.DB.prepare(
+      "UPDATE domain_purchases SET state = 'returned' WHERE id = ? AND state IN " + inStates +
+      " AND EXISTS (SELECT 1 FROM refunds_owed WHERE ref = plan_ref || '-domain')"
+    ).bind(id)
+  ];
+}
+
+/// Ends a purchase that was under way without a domain. If the plan was
+/// refunded meanwhile, that refund kept this part back, so it is owed now.
+async function endAs(d, env, id, set, binds, from) {
+  const done = await env.DB.batch([
+    env.DB.prepare('UPDATE domain_purchases SET ' + set + " WHERE id = ? AND state = '" + (from || 'buying') + "'").bind(...binds, id),
+    ...giveBackStmts(env, id, ['approved', 'refused', 'failed'], "AND o.status = 'refunded'")
+  ]);
+  if (done[2].meta.changes === 1) {
+    const p = await reread(env, id);
+    await d.alert(env, '↩️ Domain refund to send — ' + p.plan_ref + '-domain — ' + usd(p.price_cents) + '. Their plan was already refunded.');
+  }
+  return done[0].meta.changes === 1;
 }
 
 /// Nobody knows whether it was bought. Never tried again by code.
@@ -271,9 +340,7 @@ async function follow(d, env, p) {
     await env.DB.prepare("UPDATE domain_purchases SET state = 'bought', bought_at = ?, error_code = NULL WHERE id = ? AND state = 'buying'")
       .bind(Date.now(), p.id).run();
   } else if (r.status === 'failed') {
-    const done = await env.DB.prepare("UPDATE domain_purchases SET state = 'failed', error_code = ? WHERE id = ? AND state = 'buying'")
-      .bind(codeOf(r.code), p.id).run();
-    if (done.meta.changes === 1) {
+    if (await endAs(d, env, p.id, "state = 'failed', error_code = ?", [codeOf(r.code)])) {
       await d.alert(env, '⚠️ Domain purchase failed — ' + p.name + ' — ' + codeOf(r.code) + '. Check Vercel gave the ' +
         usd(p.price_cents) + ' back, then send the creator theirs.');
     }
@@ -302,8 +369,8 @@ function view(p) {
   return {
     id: p.id, name: p.name, priceCents: p.price_cents, renewCents: p.renewal_cents + RENEWAL_FEE_CENTS,
     state: ready ? 'details' : p.state === 'approved' ? 'waiting' : p.state === 'unknown' ? 'buying' : p.state,
-    problem: ready && p.error_code && TYPE_AGAIN.indexOf(p.error_code) >= 0 ? 'the registrar did not accept those details' : null,
-    boughtAt: p.bought_at || null
+    problem: p.state === 'refused' && p.error_code === 'name_taken' ? 'that name went to somebody else' : ready && p.error_code && TYPE_AGAIN.indexOf(p.error_code) >= 0 ? 'the registrar did not accept those details' : null,
+    refundable: p.state === 'refused', boughtAt: p.bought_at || null
   };
 }
 
@@ -340,28 +407,24 @@ async function admin(d, request, env, route) {
 
   if (route === 'POST /api/domains/admin/close') {
     if (b.as !== 'bought' && b.as !== 'failed') return out({ error: 'as is bought or failed' }, 400);
-    const r = await env.DB.prepare(
-      'UPDATE domain_purchases SET state = ?, bought_at = ?, order_id = COALESCE(order_id, ?) WHERE id = ? AND state = \'unknown\''
-    ).bind(b.as, b.as === 'bought' ? now : null, typeof b.orderId === 'string' && b.orderId ? b.orderId.slice(0, 120) : null, p.id).run();
-    return r.meta.changes === 1 ? fresh() : out({ error: 'only an unknown one is closed by hand', state: p.state }, 409);
+    const orderId = typeof b.orderId === 'string' && b.orderId ? b.orderId.slice(0, 120) : null;
+    const closed = await endAs(d, env, p.id, 'state = ?, bought_at = ?, order_id = COALESCE(order_id, ?)',
+      [b.as, b.as === 'bought' ? now : null, orderId], 'unknown');
+    return closed ? fresh() : out({ error: 'only an unknown one is closed by hand', state: p.state }, 409);
   }
 
   if (route === 'POST /api/domains/admin/return') {
-    // The domain part goes back and the plan stays. Written as owed in the
-    // same batch, and once: the reference is the debt's primary key.
-    const done = await env.DB.batch([
-      env.DB.prepare(
-        'INSERT INTO refunds_owed (ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
-        "SELECT o.ref || '-domain', 'plan', NULL, o.paid_from, o.reference, o.domain_units, o.pay_to, o.signature, ? " +
-        'FROM plan_orders o JOIN domain_purchases x ON x.plan_ref = o.ref ' +
-        "WHERE x.id = ? AND x.state IN ('waiting', 'approved', 'refused', 'failed') AND o.domain_units > 0 AND o.paid_from IS NOT NULL"
-      ).bind(now, p.id),
-      env.DB.prepare(
-        "UPDATE domain_purchases SET state = 'returned' WHERE id = ? AND state IN ('waiting', 'approved', 'refused', 'failed') " +
-        "AND EXISTS (SELECT 1 FROM refunds_owed WHERE ref = plan_ref || '-domain')"
-      ).bind(p.id)
-    ]);
+    // The domain part goes back and the plan stays.
+    const done = await env.DB.batch(giveBackStmts(env, p.id, ['waiting', 'approved', 'refused', 'failed']));
     return done[1].meta.changes === 1 ? fresh() : out({ error: 'there is nothing to send back', state: p.state }, 409);
+  }
+
+  if (route === 'POST /api/domains/admin/released') {
+    // A person has seen Vercel give the money back, so it stops counting.
+    const r = await env.DB.prepare(
+      "UPDATE domain_purchases SET buying_at = NULL WHERE id = ? AND buying_at IS NOT NULL AND state IN ('failed', 'returned', 'cancelled')"
+    ).bind(p.id).run();
+    return r.meta.changes === 1 ? fresh() : out({ error: 'it is not counted, or not finished', state: p.state }, 409);
   }
   return null;
 }
@@ -387,10 +450,21 @@ export async function handleDomainRequest(path, request, env, d) {
     return admin(d, request, env, route);
   }
 
-  if (['GET /api/domains/mine', 'POST /api/domains/form', 'POST /api/domains/buy'].indexOf(route) < 0) return null;
+  if (['GET /api/domains/mine', 'POST /api/domains/form', 'POST /api/domains/buy',
+    'POST /api/domains/return'].indexOf(route) < 0) return null;
   const wallet = await d.getSession(request, env);
   if (!wallet) return d.signInFirst(request, env);
   if (route === 'POST /api/domains/buy') return buy(d, request, env, wallet);
+  if (route === 'POST /api/domains/return') {
+    // Theirs to ask for once it is certain the name will not be bought.
+    const id = String((await bodyOf(request)).id || '').slice(0, 60);
+    const p = await env.DB.prepare('SELECT * FROM domain_purchases WHERE id = ? AND account_wallet = ?').bind(id, wallet).first();
+    if (!p) return say(d, request, env, { error: 'no domain with that reference' }, 404);
+    const done = await env.DB.batch(giveBackStmts(env, id, ['refused']));
+    if (done[1].meta.changes !== 1) return say(d, request, env, { error: 'there is nothing to send back', domain: view(p) }, 409);
+    await d.alert(env, '↩️ Domain refund to send — ' + p.plan_ref + '-domain — ' + usd(p.price_cents));
+    return say(d, request, env, { domain: view(await reread(env, id)) });
+  }
   if (route === 'POST /api/domains/form') {
     const id = String((await bodyOf(request)).id || '').slice(0, 60);
     const p = await env.DB.prepare('SELECT * FROM domain_purchases WHERE id = ? AND account_wallet = ?').bind(id, wallet).first();
