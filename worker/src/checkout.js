@@ -67,6 +67,26 @@ export const PLANS = {
   }
 };
 
+/// A site opened before there were plans, on the terms its owner agreed to.
+const BEFORE_PLANS = { platformPct: 1, swapPct: 25 };
+
+/// What we may take from a site: { cut, swap } in per cent.
+///
+/// A stored rate counts only if it is the one this file gives that plan. Any
+/// other comes back null, and the caller takes nothing and says so: guessing
+/// the nearest would be charging somebody a rate they never agreed to.
+/// `swap` may also still be 25, where every site stays until Scout's own swap
+/// rate is switched on.
+export function siteRates(site) {
+  const has = site && site.plan && Object.prototype.hasOwnProperty.call(PLANS, site.plan);
+  const terms = !site ? null : has ? PLANS[site.plan] : site.plan ? null : BEFORE_PLANS;
+  if (!terms) return { cut: null, swap: null };
+  return {
+    cut: site.platform_pct === terms.platformPct ? terms.platformPct : null,
+    swap: site.swap_pct === terms.swapPct || site.swap_pct === BEFORE_PLANS.swapPct ? site.swap_pct : null
+  };
+}
+
 const forSale = function (id) {
   return Object.prototype.hasOwnProperty.call(PLANS, id) && PLANS[id].prices ? PLANS[id] : null;
 };
