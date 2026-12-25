@@ -893,21 +893,20 @@ try {
   eq('the preview takes the address', await pv.url(), 'ripple.solquicks.com');
   eq('and now you can go on — a domain is optional', await page.locator('#domain-go').isDisabled(), false);
 
-  await page.fill('#f-domain', 'google.io');
-  await page.waitForFunction(() => /already owns/.test(document.getElementById('domain-msg').textContent), null, { timeout: 10000 });
-  ok('a domain somebody owns is refused', true);
-  eq('which blocks the way on', await page.locator('#domain-go').isDisabled(), true);
+  // Both ways of giving a domain are switched off. Proving one is built and
+  // tested; pointing one here is not, so offering it would promise an address
+  // that answers nothing.
+  eq('bringing your own domain is not offered yet',
+    await page.locator('#dom-own').isDisabled(), true);
+  eq('nor is buying one through us', await page.locator('#dom-buy').isDisabled(), true);
+  eq('and the field behind them is out of reach',
+    await page.locator('#dom-own-box').isHidden(), true);
+  eq('the solquicks.com address is the one on offer',
+    await page.locator('#dom-none').evaluate((el) => el.classList.contains('on')), true);
+  eq('which is enough to go on with', await page.locator('#domain-go').isDisabled(), false);
+  ok('and the step says so rather than going quiet',
+    /coming next/.test(await page.textContent('#s-domain')), await page.textContent('#s-domain'));
 
-  // The honest case: a registry that will not answer must never read as free.
-  await page.fill('#f-domain', 'offline.io');
-  await page.waitForFunction(() => /did not answer/.test(document.getElementById('domain-msg').textContent), null, { timeout: 10000 });
-  ok('a registry that will not answer says so rather than guessing', true);
-  eq('and is not treated as available', await page.locator('#domain-go').isDisabled(), true);
-
-  await page.fill('#f-domain', 'ripple.io');
-  await page.waitForFunction(() => /is free/.test(document.getElementById('domain-msg').textContent), null, { timeout: 10000 });
-  ok('a free one is free, and says what happens to it',
-    /tokenize with D3/.test(await page.textContent('#domain-msg')), await page.textContent('#domain-msg'));
   await page.click('#domain-go');
   await page.waitForSelector('#s-launch:not([hidden])', { timeout: 10000 });
 
@@ -915,18 +914,20 @@ try {
   const review = await page.textContent('#review');
   ok('the review names the site', /Ripple/.test(review));
   ok('its address', /ripple\.solquicks\.com/.test(review));
-  ok('the domain being reserved', /ripple\.io/.test(review));
+  // Nothing can give a domain here now, so the review must not list one.
+  ok('and no domain, because none can be given yet', !/\.io|\.com\b/.test(review.replace(/ripple\.solquicks\.com/g, '')), review);
   ok('what goes in the bar', /Token Swap, Merch, Bookings/.test(review), review);
   ok('and the split, one more time', /99% cash · 1% fee/.test(review) && !/token ·/.test(review), review);
 
-  // Nothing touches Solana when this is pressed — the site is made and the
-  // domain reserved, and tokenization happens with D3 afterwards. A button
-  // promising a signature that never comes is the one claim this site would
-  // be making that it does not keep.
+  // Nothing touches Solana when this is pressed — the site is made, and that
+  // is all. A button promising a signature that never comes is the one claim
+  // this site would be making that it does not keep, and the words around it
+  // used to make two more: that the domain was reserved, and that D3 would
+  // tokenize it afterwards. Neither happened.
   eq('the button says what it actually does', (await page.textContent('#launch-go')).trim(), 'Launch my site');
   const sub = (await page.textContent('#s-launch .step-sub')).replace(/\s+/g, ' ');
   ok('and says the one signature is a sign-in, not a transaction', /sign one sign-in message/.test(sub) && /no transaction is sent/.test(sub), sub);
-  ok('and it does not claim to have bought the domain', /not bought or connected yet/.test(sub), sub);
+  ok('and claims nothing at all about a domain', !/domain|tokeniz|reserved/i.test(sub), sub);
 
   await page.click('#launch-go');
   await page.waitForSelector('#s-done:not([hidden])', { timeout: 10000 });
@@ -945,12 +946,14 @@ try {
   eq('paying into the wallet they connected', net.created.wallet, WALLET);
   eq('with three in the bar', net.created.topTabs.join(','), 'swap,store,book');
   eq('and the rest in the menu', net.created.moreTabs.join(','), 'cleanup');
-  eq('and the domain reserved to them', net.created.domain, 'ripple.io');
+  eq('and no domain sent, since the page cannot take one', net.created.domain || null, null);
 
   eq('they are given the address it is live at', (await page.textContent('#done-url')).trim(), 'ripple.solquicks.com');
   eq('as a link they can open', await page.locator('#done-url').getAttribute('href'), 'https://ripple.solquicks.com');
   ok('told what works right now', /pay straight to your wallet/.test(await page.textContent('#done-note')));
-  ok('and what is still to come', /not bought or connected yet/.test(await page.textContent('#done-note')),
+  // There is no domain to report on any more, so the note must not invent one.
+  ok('and says nothing about a domain nobody gave',
+    !/domain|noted|connected/i.test(await page.textContent('#done-note')),
     await page.textContent('#done-note'));
 
   section('the draft is spent with the invite code');
