@@ -1500,10 +1500,16 @@ async function healthCheck(env) {
     const since = Date.now() - 3600000;
     // Client-reported swap failures are anyone's to send, so they do not count
     // towards an outage (security fix 2026-10-29, L4): a flood of them used to
-    // trip the threshold and page the owner for nothing.
-    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM error_log WHERE ts > ? AND route IS NOT 'swap.client'").bind(since).first();
+    // trip the threshold and page the owner for nothing. Nor does the shop feed:
+    // store.fun only answers its own website, so the page runs on kept numbers
+    // and nothing is down. It has its own line in the detail below.
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM error_log WHERE ts > ? " +
+      "AND route IS NOT 'swap.client' AND route IS NOT 'store.feed'").bind(since).first();
     detail.errorsLastHour = r ? r.n : 0;
     if (detail.errorsLastHour > 25) ok = false;
+    const shop = await env.DB.prepare("SELECT 1 FROM error_log WHERE ts > ? AND route = 'store.feed' LIMIT 1")
+      .bind(Date.now() - 86400000).first();
+    detail.shopFeed = shop ? 'refused, using kept numbers' : 'ok';
   } catch (e) { /* already covered by the db check */ }
 
   // Reported but never fails the check: bookings work perfectly well without a
@@ -1522,7 +1528,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'merch-link-and-travel-wording-2026-12-24';
+const BUILD = 'shop-feed-is-not-an-outage-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -8290,9 +8296,14 @@ export default {
         if (hit) return hit;
 
         const product = await storeProduct();
-        // Worth a line in the log every time the feed is still refusing us, so
-        // "the numbers are hand-kept" does not quietly become permanent.
-        if (!product.live) await logError(env, 'store.feed', product.why || 'using fallback');
+        // Worth a line in the log while the feed is still refusing us, so "the
+        // numbers are hand-kept" does not quietly become permanent. Once an
+        // hour says that as well as once a look.
+        if (!product.live) {
+          const said = await env.DB.prepare("SELECT 1 FROM error_log WHERE route = 'store.feed' AND ts > ? LIMIT 1")
+            .bind(Date.now() - 3600000).first().catch(function () { return null; });
+          if (!said) await logError(env, 'store.feed', product.why || 'using fallback');
+        }
         // `products` as well as `product`, so a page can read the same shape
         // whichever shop it is drawing. `product` stays for what already
         // reads it.
