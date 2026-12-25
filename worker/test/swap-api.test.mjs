@@ -1022,7 +1022,7 @@ section('the cleanup fee belongs to whoever\'s storefront reclaimed it');
   const makeSite = (slug, w, status) => env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
-    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, ?, ?)"
+    "VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, ?, ?)"
   ).run(slug, w, slug, 'inv-' + slug, status, Date.now());
   makeSite('nova', theirs, 'live');
   makeSite('draft', wallet(65), 'pending');
@@ -1562,7 +1562,7 @@ section('a swap on a creator storefront pays them three quarters, in the same tr
   const site = (slug, w, status) => env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
-    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, ?, ?)"
+    "VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, ?, ?)"
   ).run(slug, w, slug, 'inv-' + slug, status, Date.now());
   site('nova', theirs, 'live');
   site('draft', wallet(92), 'pending');
@@ -1639,14 +1639,14 @@ section('a swap on a creator storefront pays them three quarters, in the same tr
 section('the split never rounds in our favour');
 {
   const { splitLamports } = _internals;
-  eq('an even fee halves cleanly', JSON.stringify(splitLamports(2000000)), JSON.stringify({ ours: 500000, creator: 1500000 }));
-  eq('an odd one rounds to the creator', JSON.stringify(splitLamports(7)), JSON.stringify({ ours: 1, creator: 6 }));
-  eq('one lamport goes to the creator', JSON.stringify(splitLamports(1)), JSON.stringify({ ours: 0, creator: 1 }));
-  eq('three lamports keep nothing back', JSON.stringify(splitLamports(3)), JSON.stringify({ ours: 0, creator: 3 }));
-  eq('nothing splits to nothing', JSON.stringify(splitLamports(0)), JSON.stringify({ ours: 0, creator: 0 }));
+  eq('an even fee halves cleanly', JSON.stringify(splitLamports(2000000, 25)), JSON.stringify({ ours: 500000, creator: 1500000 }));
+  eq('an odd one rounds to the creator', JSON.stringify(splitLamports(7, 25)), JSON.stringify({ ours: 1, creator: 6 }));
+  eq('one lamport goes to the creator', JSON.stringify(splitLamports(1, 25)), JSON.stringify({ ours: 0, creator: 1 }));
+  eq('three lamports keep nothing back', JSON.stringify(splitLamports(3, 25)), JSON.stringify({ ours: 0, creator: 3 }));
+  eq('nothing splits to nothing', JSON.stringify(splitLamports(0, 25)), JSON.stringify({ ours: 0, creator: 0 }));
   ok('and the two always add up to the whole fee',
     [1, 3, 7, 99, 100, 12345, 2000000, 999999999].every((n) => {
-      const s = splitLamports(n);
+      const s = splitLamports(n, 25);
       return s.ours + s.creator === n && s.creator >= s.ours;
     }), 'a split lost or gained lamports');
 }
@@ -1672,7 +1672,7 @@ section('a creator who has stopped their till stops earning everywhere');
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
-    "VALUES ('halt', ?, 'Halt', '[]', '[]', 'inv-halt', 100, 0, 10, 'live', ?)"
+    "VALUES ('halt', ?, 'Halt', '[]', '[]', 'inv-halt', 99, 0, 1, 'live', ?)"
   ).run(theirs, Date.now());
 
   const pause = (on) => env._db.prepare('UPDATE sites SET payments_paused_at = ? WHERE slug = ?')

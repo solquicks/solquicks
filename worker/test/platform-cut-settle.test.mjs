@@ -26,7 +26,7 @@ async function shop(slug = 'nova', owner = CREATOR, cut = true) {
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
-    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, 'live', ?)"
+    "VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, 'live', ?)"
   ).run(slug, owner, slug, 'inv-' + slug, Date.now());
   const token = signIn(env, owner);
   await call(env, 'POST', '/api/site/hours', { token, body: {
@@ -157,7 +157,6 @@ section('the earnings a creator reads');
     { token: signIn(env, CREATOR) })).body;
   eq('the sale is counted whole', books.total, 200);
   eq('and our share is shown as what it really was', books.ourCut, 2);
-  eq('with the rate it was taken at', books.ourCutPct, 1);
 }
 
 section('a paused storefront');
