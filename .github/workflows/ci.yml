@@ -278,7 +278,7 @@ jobs:
       - name: The creator split
         working-directory: worker
         run: |
-          for suite in checkout domains site-rates platform-cut platform-cut-settle pay-request; do
+          for suite in checkout domains site-hosts site-rates platform-cut platform-cut-settle pay-request; do
             node "test/$suite.test.mjs"
           done
 
