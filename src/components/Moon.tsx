@@ -13,7 +13,19 @@ import { short } from '@/lib/wallet/wallet';
 // collection analytics (stats, holders, market, sales, charts, taking part,
 // explore with trait filters, wallet lookup).
 
-const STAKE_RATE_PER_DAY = 100;
+const STAKE_RATE_PER_DAY = 1000;
+// Mirrors the worker: time staked before the rate rose is still worth 100 a
+// day, so the figure on the page matches the balance the server will pay.
+const STAKE_OLD_RATE_PER_DAY = 100;
+const STAKE_RATE_CHANGED_AT = Date.UTC(2026, 11, 23, 0, 0, 0);   // 2026-12-23T00:00:00Z
+
+function stakePointsPerRanger(since: number, now: number): number {
+  if (!since || now <= since) return 0;
+  const cut = STAKE_RATE_CHANGED_AT;
+  const before = Math.max(0, Math.min(now, cut) - since);
+  const after = Math.max(0, now - Math.max(since, cut));
+  return (before / DAY_MS) * STAKE_OLD_RATE_PER_DAY + (after / DAY_MS) * STAKE_RATE_PER_DAY;
+}
 const DAY_MS = 86400000;
 
 function shortWallet(w: string): string {
@@ -61,7 +73,7 @@ function loadStake(pubkey: string | null): LocalStake {
   }
   if (!s) return { ...EMPTY_STAKE };
   if (s.claimed !== undefined && s.banked === undefined) {
-    const earned = s.staked && s.since ? Math.max(0, Math.floor(((Date.now() - s.since) / DAY_MS) * STAKE_RATE_PER_DAY) - s.claimed) : 0;
+    const earned = s.staked && s.since ? Math.max(0, Math.floor(stakePointsPerRanger(s.since, Date.now())) - s.claimed) : 0;
     s = { staked: !!s.staked, since: s.staked ? Date.now() : 0, count: 1, banked: earned };
   }
   if (s.count === undefined) s.count = 1;
@@ -78,8 +90,8 @@ function saveStake(pubkey: string | null, s: LocalStake) {
 const stakeRate = (s: LocalStake) => STAKE_RATE_PER_DAY * (s.count || 0);
 function stakeAccrued(s: LocalStake): number {
   if (!s.staked) return s.banked || 0;
-  const elapsed = Date.now() - (s.since || Date.now());
-  return (s.banked || 0) + Math.max(0, Math.floor((elapsed / DAY_MS) * stakeRate(s)));
+  return (s.banked || 0) +
+    Math.max(0, Math.floor(stakePointsPerRanger(s.since || Date.now(), Date.now()) * (s.count || 0)));
 }
 
 /** How many Moon Rangers a wallet holds (DAS searchAssets through the RPC proxy). */
@@ -839,13 +851,13 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
     // The page's own wording, until a wallet has been and gone.
     sub = (
       <>
-        Connect your wallet, stake your Moon Ranger, and earn <strong>100 Fox Points every day</strong> it stays staked.
+        Connect your wallet, stake your Moon Ranger, and earn <strong>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points every day</strong> it stays staked.
       </>
     );
   } else if (!pubkey) {
     sub = (
       <>
-        Connect your wallet and stake your Moon Rangers — <strong>100 Fox Points a day, for every Ranger you stake</strong>.
+        Connect your wallet and stake your Moon Rangers — <strong>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points a day, for every Ranger you stake</strong>.
       </>
     );
   } else if (rangerCount === -2) {
@@ -894,7 +906,9 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
     rate = 'points earned · ' + stakeRate(s).toLocaleString() + ' / day';
     btnText = picked.size > 0 ? 'Stake ' + picked.size + ' more' : 'Unstake all';
   } else {
-    rate = rangerCount !== null && rangerCount > 0 ? 'would earn ' + (STAKE_RATE_PER_DAY * rangerCount).toLocaleString() + ' / day' : '100 / day, per Ranger';
+    rate = rangerCount !== null && rangerCount > 0
+      ? 'would earn ' + (STAKE_RATE_PER_DAY * rangerCount).toLocaleString() + ' / day'
+      : STAKE_RATE_PER_DAY.toLocaleString() + ' / day, per Ranger';
     statusText = rangerCount !== null && rangerCount > 0 ? 'Ready to stake' : rangerCount === null ? 'Checking wallet…' : 'Not staked yet';
     earned = '0';
     btnText = picked.size > 1 ? 'Stake ' + picked.size + ' Rangers' : 'Stake Moon Ranger';
@@ -994,11 +1008,11 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
     if (token && player) {
       const r = await api<Any>('/api/claim', { method: 'POST' });
       if (r && r.player) setPlayer(r.player);
-      if (r && r.awarded === 0) window.alert('Nothing to claim yet — points accrue at 100 per day, per Ranger.');
+      if (r && r.awarded === 0) window.alert('Nothing to claim yet — points accrue at ' + STAKE_RATE_PER_DAY.toLocaleString() + ' per day, per Ranger.');
       return;
     }
     // A wallet that never signed in has nowhere to put points.
-    window.alert('Nothing to claim yet — points accrue at 100 per day, per Ranger.');
+    window.alert('Nothing to claim yet — points accrue at ' + STAKE_RATE_PER_DAY.toLocaleString() + ' per day, per Ranger.');
   };
 
   const claimReward = async (id: number) => {
@@ -1024,17 +1038,17 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
 
   let cost: React.ReactNode = '';
   if (picked.size === 0) {
-    cost = data.staked.length ? data.staked.length + ' staked · earning ' + data.staked.length * 100 + ' / day' : '';
+    cost = data.staked.length ? data.staked.length + ' staked · earning ' + (data.staked.length * STAKE_RATE_PER_DAY).toLocaleString() + ' / day' : '';
   } else if (data.feeLamports > 0) {
     cost = (
       <>
-        Stake {picked.size} · <strong>{((data.feeLamports * picked.size) / 1e9).toFixed(3)} SOL</strong> · +{picked.size * 100} pts/day
+        Stake {picked.size} · <strong>{((data.feeLamports * picked.size) / 1e9).toFixed(3)} SOL</strong> · +{(picked.size * STAKE_RATE_PER_DAY).toLocaleString()} pts/day
       </>
     );
   } else {
     cost = (
       <>
-        Stake {picked.size} · <strong>+{picked.size * 100} pts/day</strong>
+        Stake {picked.size} · <strong>+{(picked.size * STAKE_RATE_PER_DAY).toLocaleString()} pts/day</strong>
       </>
     );
   }
@@ -1074,7 +1088,8 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
                 <div className="rg-name">{r.name}</div>
                 {days !== null && (
                   <div className="rg-stat">
-                    {(days === 0 ? 'staked today' : days + ' day' + (days === 1 ? '' : 's')) + ' · ' + (days * STAKE_RATE_PER_DAY).toLocaleString() + ' pts'}
+                    {(days === 0 ? 'staked today' : days + ' day' + (days === 1 ? '' : 's')) + ' · ' +
+                      Math.floor(stakePointsPerRanger(Date.now() - days * DAY_MS, Date.now())).toLocaleString() + ' pts'}
                   </div>
                 )}
                 <div className="rg-tick">✓</div>
@@ -1123,7 +1138,7 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
         <div className="moon-perk">
           <span className="moon-perk-mark">◆</span>
           <span>
-            <b>100 Fox Points a day</b>, for every Ranger you stake.
+            <b>{STAKE_RATE_PER_DAY.toLocaleString()} Fox Points a day</b>, for every Ranger you stake.
           </span>
         </div>
         <div className="moon-perk">
@@ -1155,7 +1170,7 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
       <div className="moon-teaser" id="moon-teaser" hidden={!!mission}>
         <div className="moon-teaser-title">Quarterly missions</div>
         <p>
-          Staked Rangers collect entries for a prize draw each quarter, and a longer streak counts for more. The first mission is planned for Q1 2027 —
+          Staked Rangers collect entries for a prize draw each quarter, and a longer streak counts for more. Season 1 starts on 1 April 2027 —
           days staked before then still count.
         </p>
       </div>

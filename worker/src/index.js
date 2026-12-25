@@ -6,7 +6,28 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 
 const DAY_MS = 86400000;
-const STAKE_RATE_PER_DAY = 100;
+const STAKE_RATE_PER_DAY = 1000;
+// What a Ranger earned before the rate went up, and the moment it changed.
+//
+// Accrual is worked out from `since` every time it is read, so simply
+// changing the number above would have paid every existing staker ten times
+// over for days they had already earned at 100. Splitting the clock at a
+// fixed instant keeps the past worth what it was worth, and needs no write
+// to the stakes table — nothing is banked, migrated or backed up, so there
+// is no window in which a deploy and a database step disagree.
+const STAKE_OLD_RATE_PER_DAY = 100;
+const STAKE_RATE_CHANGED_AT = Date.UTC(2026, 11, 23, 0, 0, 0);   // 2026-12-23T00:00:00Z
+
+/// Points one Ranger earns between two instants, at whichever rate applied.
+/// Not rounded: callers multiply by the number of Rangers and floor once, so
+/// the result matches what a single floor at the end always gave.
+function stakePointsPerRanger(since, now) {
+  if (!since || now <= since) return 0;
+  const cut = STAKE_RATE_CHANGED_AT;
+  const before = Math.max(0, Math.min(now, cut) - since);
+  const after = Math.max(0, now - Math.max(since, cut));
+  return (before / DAY_MS) * STAKE_OLD_RATE_PER_DAY + (after / DAY_MS) * STAKE_RATE_PER_DAY;
+}
 // Was 30 days with no way to end one early (L6). A week, and /api/logout now
 // ends it on the server when someone disconnects.
 const SESSION_TTL_MS = 7 * DAY_MS;
@@ -114,6 +135,175 @@ function signInMessage(wallet, nonce, expires) {
     'Wallet: ' + wallet + '\n' +
     'Nonce: ' + nonce + '\n' +
     'Issued at: ' + new Date(expires - NONCE_TTL_MS).toISOString();
+}
+
+/// Ten minutes. Short on purpose: both wallets are expected to be in front of
+/// the same person at the same moment, and a request to redirect somebody's
+/// income should not sit around waiting to be replayed.
+const PAYOUT_NONCE_TTL_MS = 10 * 60 * 1000;
+
+/// How long a payout change waits when there is something to lose.
+///
+/// Not the seven days a lost owner wallet takes. The owner is signing here, so
+/// ownership is proven; the day exists so whoever holds the payout wallet
+/// today can notice and stop it, and so a freshly stolen owner wallet cannot
+/// redirect the money in the same minute it is stolen.
+const PAYOUT_HOLD_MS = 24 * 60 * 60 * 1000;
+
+/// What the owner, and any wallet being newly named, sign to change where a
+/// site's money goes.
+///
+/// Deliberately different words from payoutChangeMessage: that one hands the
+/// whole site over, this one only moves the money. A signature collected for
+/// one must never read as a signature for the other.
+function payeeChangeMessage(site, owner, payee, nonce, expires) {
+  return 'solquicks.com — change where ' + site + ' receives money.\n\n' +
+    (payee
+      ? 'Future payments for this site go to the wallet below. It receives money only: ' +
+        'it cannot sign in to this site, change it, or moderate it.\n\n' +
+        'Paid to: ' + payee + '\n'
+      : 'This site goes back to being paid at the wallet that signs in.\n\n') +
+    'Site: ' + site + '\n' +
+    'Signed in as: ' + owner + '\n' +
+    'Nonce: ' + nonce + '\n' +
+    'Expires: ' + new Date(expires).toISOString();
+}
+
+/// What both wallets sign to move a site's income.
+///
+/// It names the site and the action, so neither signature can be lifted onto
+/// another site or mistaken for a sign-in. The nonce makes it work once and
+/// the expiry makes it work briefly.
+function payoutChangeMessage(site, oldWallet, newWallet, nonce, expires) {
+  return 'solquicks.com — change where ' + site + ' is paid.\n\n' +
+    'Every future payment for this site goes to the new wallet. This signature ' +
+    'moves no funds by itself.\n\n' +
+    'Site: ' + site + '\n' +
+    'From: ' + oldWallet + '\n' +
+    'To: ' + newWallet + '\n' +
+    'Nonce: ' + nonce + '\n' +
+    'Expires: ' + new Date(expires).toISOString();
+}
+
+/// Whether an address could ever sign for itself.
+///
+/// isWallet only says the text decodes to 32 bytes. A program address decodes
+/// too and has no private key, so sending somebody's income to one would be
+/// sending it nowhere. The new wallet signing proves this anyway; checking it
+/// first turns a baffling "bad signature" into a sentence that says what is
+/// wrong.
+function canSign(w) {
+  if (!isWallet(w)) return false;
+  try { return isOnCurve(b58decode(w)); } catch (e) { return false; }
+}
+
+/// Rows quoted before pay_to existed that somebody could still be paying.
+///
+/// Those settle against whatever the site's wallet is at the time, which is
+/// only correct while it has never moved. Changing it with one of them
+/// outstanding would check a customer's payment against an address they were
+/// never shown.
+///
+/// Only held rows count, and that is the whole point of the filter: a held row
+/// lapses within the hold window, so the creator is being asked to wait for
+/// something that definitely ends. Expired and enquiry rows never clear by
+/// themselves, so counting them would tell a creator to wait for a thing that
+/// may never happen -- a wall, not a wait. An expired row is already a manual
+/// refund if money turns up late, and no row of this kind exists on any
+/// creator site: checked against the live database, all four tables, nothing
+/// with a site and no payee.
+async function unpricedRowsFor(env, site) {
+  const tables = ['bookings', 'cart_groups', 'bundles', 'banner_bookings'];
+  let n = 0;
+  for (const t of tables) {
+    const row = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM ' + t +
+      " WHERE site_slug = ? AND pay_to IS NULL AND status = 'held'"
+    ).bind(site).first();
+    n += (row && row.n) || 0;
+  }
+  return n;
+}
+
+/// The payout change this site is waiting on, if any.
+async function pendingPayoutChange(env, site) {
+  return env.DB.prepare(
+    'SELECT * FROM payout_changes WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL ' +
+    'ORDER BY effective_at LIMIT 1'
+  ).bind(site).first();
+}
+
+/// Put every payout change that has waited its day into effect.
+///
+/// Runs on the schedule rather than when somebody next looks, so a creator who
+/// never opens the dashboard still gets paid where they asked to be. Marking
+/// the row applied is conditional, so two runs overlapping cannot both do it.
+async function applyDuePayoutChanges(env) {
+  const due = await env.DB.prepare(
+    'SELECT * FROM payout_changes WHERE applied_at IS NULL AND cancelled_at IS NULL AND held_at IS NULL ' +
+    'AND effective_at <= ? LIMIT 50'
+  ).bind(Date.now()).all();
+  for (const row of (due.results || [])) {
+    // The ownership check is part of the claim, not a read before it.
+    //
+    // Whoever asked for this has to still own the site at the moment it takes
+    // effect. Without that, an owner could request a change to their own
+    // wallet, hand the site over, and have this redirect the new owner's
+    // income a day later -- a sale with a tap left running. Handover cancels
+    // waiting changes too; this is the backstop for any route that forgets.
+    const claimed = await env.DB.prepare(
+      'UPDATE payout_changes SET applied_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL ' +
+      'AND requested_by = (SELECT wallet FROM sites WHERE slug = payout_changes.site_slug)'
+    ).bind(Date.now(), row.id).run();
+    if (claimed.meta.changes !== 1) {
+      // Either another run of this got there first, or the owner has changed.
+      // Re-read rather than guess: a row still sitting here untouched failed
+      // the ownership test, and leaving it would retry it every minute for
+      // ever.
+      const still = await env.DB.prepare(
+        'SELECT applied_at, cancelled_at FROM payout_changes WHERE id = ?'
+      ).bind(row.id).first();
+      if (still && !still.applied_at && !still.cancelled_at) {
+        await env.DB.prepare(
+          'UPDATE payout_changes SET cancelled_at = ? WHERE id = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+        ).bind(Date.now(), row.id).run();
+        await alert(env, '🛑 Payout change dropped — ' + row.site_slug + '\n' +
+          'the wallet that asked for it no longer owns the site');
+      }
+      continue;
+    }
+    await env.DB.prepare('UPDATE sites SET payout_wallet = ? WHERE slug = ?')
+      .bind(row.new_wallet || null, row.site_slug).run();
+    await alert(env, '💸 Payout address changed — ' + row.site_slug + '\n' +
+      (row.new_wallet ? 'now paid to ' + row.new_wallet : 'back to the owner wallet'));
+  }
+}
+
+/// Stop everything in flight for a site's payout address.
+///
+/// Called when the site changes hands. A waiting change was signed by a wallet
+/// that is about to stop being the owner, and an unused nonce was raised by
+/// one, so neither means anything any more -- and leaving either alive is how
+/// a seller keeps a tap running into their own wallet after the sale.
+async function clearPayoutRequests(env, site) {
+  const now = Date.now();
+  await env.DB.prepare(
+    'UPDATE payout_changes SET cancelled_at = ? WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL'
+  ).bind(now, site).run();
+  await env.DB.prepare(
+    'UPDATE payee_nonces SET used_at = ? WHERE site_slug = ? AND used_at IS NULL'
+  ).bind(now, site).run();
+}
+
+/// Is this site refusing new orders?
+///
+/// Its own read rather than a flag on payeeFor, because settling an order that
+/// was already quoted must keep working: pausing stops money arriving, it does
+/// not strand money somebody has already sent.
+async function paymentsPaused(env, site) {
+  if (!site) return false;
+  const row = await env.DB.prepare('SELECT payments_paused_at FROM sites WHERE slug = ?').bind(site).first();
+  return !!(row && row.payments_paused_at);
 }
 
 async function verifySignature(wallet, message, signatureB64) {
@@ -336,7 +526,7 @@ async function ownsAnnouncements(request, env, site) {
   const wallet = await getSession(request, env);
   if (!wallet) return false;
   if (!site) return !!env.TREASURY_WALLET && wallet === env.TREASURY_WALLET;
-  const owner = await treasuryFor(env, site).catch(function () { return null; });
+  const owner = await ownerOf(env, site).catch(function () { return null; });
   return !!owner && owner === wallet;
 }
 
@@ -781,8 +971,7 @@ async function loadStake(env, wallet) {
 function stakeAccrued(s) {
   const banked = s.banked || 0;
   if (!s.staked || !s.since) return banked;
-  const elapsed = Date.now() - s.since;
-  return banked + Math.max(0, Math.floor((elapsed / DAY_MS) * STAKE_RATE_PER_DAY * (s.count || 0)));
+  return banked + Math.max(0, Math.floor(stakePointsPerRanger(s.since, Date.now()) * (s.count || 0)));
 }
 
 async function saveStake(env, wallet, s) {
@@ -808,10 +997,10 @@ async function dropStakedMints(env, wallet, drop) {
   const kept = rows.length - gone.length;
   let banked = s.banked || 0;
   if (s.staked && s.since) {
-    banked += Math.max(0, Math.floor(((now - s.since) / DAY_MS) * STAKE_RATE_PER_DAY * kept));
+    banked += Math.max(0, Math.floor(stakePointsPerRanger(s.since, now) * kept));
     for (const g of gone) {
       const until = Math.min(now, g.verified_at || 0);
-      if (until > s.since) banked += Math.floor(((until - s.since) / DAY_MS) * STAKE_RATE_PER_DAY);
+      if (until > s.since) banked += Math.floor(stakePointsPerRanger(s.since, until));
     }
   }
   if (gone.length) {
@@ -867,9 +1056,10 @@ async function playerState(env, wallet) {
 
 
 // ── RATE LIMITING ──
-// Counted in D1 rather than the Workers rate-limit binding: that binding
-// accepted 16 calls against a limit of 10 in testing, so it is not enforcing
-// here. Keyed by wallet when the caller is signed in (so one wallet cannot
+// Two counters. Cloudflare's own rate-limit binding is approximate (it let 16
+// calls through a limit of 10 in testing) but costs the database nothing, so
+// it guards the front door and the plain public reads. Everything guarding
+// money, points, a secret or a paid upstream is counted exactly, in D1. Keyed by wallet when the caller is signed in (so one wallet cannot
 // spread abuse across IPs) and by IP otherwise. The window is folded into the
 // key, which makes each window self-contained and cheap to expire.
 //
@@ -900,10 +1090,16 @@ const RATE_RULES = [
   { match: ['/api/cart/checkout', '/api/cart/confirm'], name: 'cartwrite', by: 'ip', limit: 12, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
-  { match: ['/api/market/tokens', '/api/market/trending'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/market/tokens', '/api/market/trending', '/api/market/movers'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
   // Live GeckoTerminal calls from a route, site-wide: its free tier counts per
   // IP, and a Worker's IPs are shared, so the cron is meant to do the fetching.
   { match: ['market:refresh'], name: 'marketrefresh', by: 'global', limit: 4, windowMs: 60000 },
+  // The key allows 10,000 calls a month and the cron spends about 6,700 of them.
+  // Everything a page view can set off shares what is left, and a token nobody
+  // has heard of can only use half of it.
+  { match: ['market:daily'], name: 'marketdaily', by: 'global', limit: 100, windowMs: 86400000 },
+  { match: ['market:stranger'], name: 'marketstranger', by: 'global', limit: 50, windowMs: 86400000 },
+  { match: ['/api/market/chart'], name: 'chartread', by: 'ip', limit: 40, windowMs: 60000 },
   { match: ['/api/booking/watch', '/api/banner/watch', '/api/bundle/watch'], name: 'paywatch', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/quote'], name: 'swapquote', by: 'ip', limit: 90, windowMs: 60000 },
   { match: ['/api/swap/build'], name: 'swapbuild', by: 'ip', limit: 20, windowMs: 60000 },
@@ -929,6 +1125,12 @@ const RATE_RULES = [
   { match: ['/api/wishlist/claim'], name: 'wishclaim', by: 'wallet', limit: 10, windowMs: 60000 },
   // The address form is reached from a link in an email, so it is capped by
   // IP: a guessed claim id should not be worth grinding at.
+  { match: ['/api/profile', '/api/profile/avatar', '/api/wishlist/remove', '/api/wishlist/edit'], name: 'profile', by: 'ip', limit: 40, windowMs: 60000 },
+  // Each call is a Helius lookup.
+  { match: ['/api/profile/nfts'], name: 'profilenfts', by: 'ip', limit: 10, windowMs: 60000 },
+  // Every sign-in email together. Rotating IPs gets round the per-IP limit, and
+  // mail to strangers costs the domain its reputation.
+  { match: ['email:global'], name: 'emailbudget', by: 'global', limit: 100, windowMs: 3600000 },
   { match: ['/api/wishlist/address'], name: 'wishaddr', by: 'ip', limit: 15, windowMs: 600000 },
   { match: ['/api/wishlist/pay'], name: 'wishpay', by: 'wallet', limit: 20, windowMs: 60000 },
   { match: ['/api/wishlist/paid'], name: 'wishpaid', by: 'wallet', limit: 30, windowMs: 60000 },
@@ -943,11 +1145,19 @@ const RATE_RULES = [
   { match: ['/api/launch/invite'], name: 'launchinvite', by: 'ip', limit: 8, windowMs: 60000 },
   { match: ['/api/launch/create'], name: 'launchcreate', by: 'ip', limit: 5, windowMs: 3600000 },
   { match: ['/api/launch/features', '/api/site'], name: 'launchread', by: 'ip', limit: 60, windowMs: 60000 },
+  // A creator reading and changing their own site. Reading happens on every
+  // visit to the dashboard; changing is a deliberate act and far rarer.
+  { match: ['/api/site/mine', '/api/site/attention', '/api/site/earnings'], name: 'siteread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/site/attention/done', '/api/site/attention/confirm'], name: 'siteattention', by: 'ip', limit: 30, windowMs: 60000 },
+  { match: ['/api/site/edit'], name: 'siteedit', by: 'ip', limit: 20, windowMs: 60000 },
+  { match: ['/api/site/services', '/api/site/services/remove', '/api/site/products', '/api/site/products/remove', '/api/site/hours'], name: 'siteservices', by: 'ip', limit: 30, windowMs: 60000 },
+  // Tighter than the rest of the dashboard: this one moves where money goes.
+  { match: ['/api/site/payout', '/api/site/payout/start', '/api/site/payee', '/api/site/payee/start', '/api/site/payee/cancel', '/api/site/pause'], name: 'sitepayout', by: 'ip', limit: 10, windowMs: 60000 },
   // Public: anyone can read a site's announcements without signing in.
   { match: ['/api/announcements'], name: 'announce', by: 'ip', limit: 60, windowMs: 60000 },
   // Reflect. The rate is read on every visit to the tab; building a deposit
   // transaction is a deliberate act and far rarer.
-  { match: ['/api/reflect/apy', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
+  { match: ['/api/reflect/apy', '/api/reflect/rates', '/api/reflect/quote'], name: 'reflectread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/reflect/deposit', '/api/reflect/withdraw'], name: 'reflectwrite', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['/api/reflect/record', '/api/reflect/history'], name: 'reflectlog', by: 'ip', limit: 30, windowMs: 60000 },
   // A code is 31^4, and guessing one only ever gives a stranger a referee —
@@ -955,6 +1165,17 @@ const RATE_RULES = [
   // is here so nobody can hammer it anyway.
   { match: ['/api/invite/bind', '/api/invite/claim'], name: 'invitewrite', by: 'wallet', limit: 10, windowMs: 60000 },
   { match: ['/api/banner/hold', '/api/banner/confirm', '/api/banner/creative'], name: 'adwrite', by: 'ip', limit: 12, windowMs: 60000 },
+  // A scanned QR: one GET for the label, one POST for the transaction, and a
+  // retry or two if the phone's first attempt times out. Counted exactly in
+  // D1 rather than at the edge, because it builds a transaction that moves
+  // money and a near-enough count is not good enough for that.
+  // Per order, not per address: 20 a minute for one order is plenty, while a
+  // flat per-IP cap punished everybody behind one address -- an event, a
+  // mobile carrier -- for each other's scans, at two requests a scan.
+  { match: ['pay:request'], name: 'payrequest', by: 'ip', limit: 20, windowMs: 60000 },
+  // And a looser cap on the address itself, so one address still cannot grind
+  // through orders without limit.
+  { match: ['pay:any'], name: 'payany', by: 'ip', limit: 120, windowMs: 60000 },
   { match: ['/api/leaderboard', '/api/banner/stats'], name: 'read', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/game/leaderboard', '/api/game/ranked/leaderboard'], name: 'gameboard', by: 'ip', limit: 60, windowMs: 60000 },
   // Each claim is once per period anyway; this only stops anyone hammering it.
@@ -1025,10 +1246,50 @@ function ipKey(ip) {
 /// Limits that guard money, points or a secret refuse when the counter cannot
 /// be read, rather than waving everyone through (security fix 2026-10-29).
 /// Read-only routes still fail open so a D1 hiccup does not take the site down.
-const FAIL_CLOSED = ['auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
+const FAIL_CLOSED = ['marketdaily', 'auth', 'admin', 'flip', 'write', 'mission', 'bookwrite', 'bundlewrite',
+  'payrequest', 'payany',
   'pointsbuy', 'bundleredeem', 'bookbrief', 'cartwrite', 'adwrite', 'cleanaward', 'swapaward',
   'swapfail', 'launchinvite', 'launchcreate', 'invitewrite', 'gameplayer', 'plushie',
-  'collectibleclaim', 'eventdedupe', 'swapfailall'];
+  'collectibleclaim', 'eventdedupe', 'swapfailall', 'emailstart', 'emailverify', 'emailbudget',
+  'wishclaim', 'wishaddr', 'wishpay', 'wishpaid'];
+
+/// Public reads that cost nothing upstream. These use Cloudflare's counter, so
+/// a flood of them writes nothing to D1.
+const EDGE_LIMITED = ['read', 'gameboard', 'announce', 'bookread', 'bundleread', 'pointsread',
+  'adread', 'marketread', 'launchread', 'wishlist', 'store', 'analytics', 'collection', 'draw',
+  'finread', 'swapread', 'swapboard', 'swaphistory', 'health'];
+
+/// Matches the limits declared in wrangler.toml.
+function edgeLimiter(env, rule) {
+  if (EDGE_LIMITED.indexOf(rule.name) < 0 || rule.windowMs !== 60000) return null;
+  return (rule.limit === 60 && env.RL_READ_60) || (rule.limit === 30 && env.RL_READ_30) || null;
+}
+
+/// true = over the limit, false = under it, null = no answer, so count in D1.
+async function edgeRefused(limiter, key) {
+  if (!limiter) return null;
+  try { return !(await limiter.limit({ key: key })).success; } catch (e) { return null; }
+}
+
+/// Callers already refused in this window, remembered so that carrying on
+/// costs them nothing but a 429: no D1 write. Held per database binding.
+const refusedKeys = new WeakMap();
+const REFUSED_MAX = 5000;
+
+function alreadyRefused(env, key, now) {
+  const map = refusedKeys.get(env.DB);
+  return !!map && map.get(key) > now;
+}
+
+function rememberRefused(env, key, expires, now) {
+  let map = refusedKeys.get(env.DB);
+  if (!map) { map = new Map(); refusedKeys.set(env.DB, map); }
+  if (map.size >= REFUSED_MAX) {
+    for (const [k, until] of map) if (until <= now) map.delete(k);
+    if (map.size >= REFUSED_MAX) map.clear();
+  }
+  map.set(key, expires);
+}
 
 /// `extra` narrows the key further, for "once per thing per caller" limits.
 async function rateLimited(request, env, path, wallet, extra) {
@@ -1041,10 +1302,14 @@ async function rateLimited(request, env, path, wallet, extra) {
   const who = rule.by === 'global'
     ? 'all'
     : (rule.by === 'wallet' && wallet) ? 'w:' + wallet : 'i:' + ip;
+  const edge = await edgeRefused(edgeLimiter(env, rule), rule.name + ':' + who);
+  if (edge !== null) return edge;
+
   const now = Date.now();
   const window = Math.floor(now / rule.windowMs);
   const key = rule.name + ':' + who + (extra ? ':' + String(extra).slice(0, 80) : '') + ':' + window;
   const expires = (window + 1) * rule.windowMs;
+  if (alreadyRefused(env, key, now)) return true;
 
   try {
     // RETURNING gives the post-increment count from the write itself; a
@@ -1055,7 +1320,9 @@ async function rateLimited(request, env, path, wallet, extra) {
       'ON CONFLICT(k) DO UPDATE SET n = n + 1 ' +
       'RETURNING n'
     ).bind(key, expires).first();
-    return !!row && row.n > rule.limit;
+    const over = !!row && row.n > rule.limit;
+    if (over) rememberRefused(env, key, expires, now);
+    return over;
   } catch (e) {
     return FAIL_CLOSED.indexOf(rule.name) >= 0;
   }
@@ -1073,19 +1340,50 @@ function tooMany(request, env) {
 }
 
 // Expired nonces, sessions and rate-limit windows would otherwise accumulate
-// forever. Swept opportunistically to keep this to a single worker.
+// forever. Swept by the half-hourly cron, never by a visitor's request.
 async function sweepExpired(env) {
-  if (Math.random() > 0.02) return;
   const now = Date.now();
   try {
     await env.DB.batch([
       env.DB.prepare('DELETE FROM nonces WHERE expires < ?').bind(now),
       env.DB.prepare('DELETE FROM sessions WHERE expires < ?').bind(now),
-      env.DB.prepare('DELETE FROM rate_limits WHERE expires < ?').bind(now)
+      env.DB.prepare('DELETE FROM rate_limits WHERE expires < ?').bind(now),
+      env.DB.prepare('DELETE FROM profile_sessions WHERE expires < ?').bind(now),
+      env.DB.prepare("DELETE FROM market_cache WHERE k >= 'chart:' AND k < 'chart;' AND fetched_at < ?").bind(now - 86400000),
+      env.DB.prepare("DELETE FROM market_cache WHERE k >= 'pool:' AND k < 'pool;' AND fetched_at < ?").bind(now - 30 * 86400000),
+      // Kept an hour past sending, because the hourly cap per address counts them.
+      env.DB.prepare('DELETE FROM email_codes WHERE created_at < ?').bind(now - 2 * 3600000)
     ]);
   } catch (e) { /* housekeeping only */ }
 }
 
+
+// An abandoned checkout must not hold a slot hostage. For the ad slot this
+// matters even more: the next campaign starts when the last held or paid one
+// ends, so one abandoned four-week hold would push every later advertiser back
+// four weeks, for good. Baskets and bundles are retired with their lines.
+const HOLD_TABLES = ['bookings', 'banner_bookings', 'cart_groups', 'bundles', 'point_purchases'];
+const HOLD_SWEEP_MS = 30000;
+const HOLD_PATHS = /^\/api\/(booking|banner|bundle|cart|points|admin|pay)\//;
+const lastHoldSweep = new WeakMap();
+
+async function expireHolds(env) {
+  const now = Date.now();
+  lastHoldSweep.set(env.DB, now);
+  await Promise.all(HOLD_TABLES.map(function (table) {
+    return env.DB.prepare(
+      'UPDATE ' + table + " SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
+    ).bind(now).run().catch(function () {});
+  }));
+}
+
+/// Only the routes that read holds need them current, and twice a minute is
+/// plenty. The cron covers the rest. This used to run on every request.
+async function expireHoldsIfDue(env, path) {
+  if (!HOLD_PATHS.test(path)) return;
+  if (Date.now() - (lastHoldSweep.get(env.DB) || 0) < HOLD_SWEEP_MS) return;
+  await expireHolds(env);
+}
 
 // ── OPERATIONS ──
 // Errors were previously swallowed into a 500 with no record, so a fault only
@@ -1098,17 +1396,75 @@ async function logError(env, route, message) {
   } catch (e) { /* logging must never itself break a request */ }
 }
 
+/// The customer's line in an alert, or a note that they are not mine to pass on.
+///
+/// Every alert goes to one Telegram chat -- this site's -- so a row booked on
+/// a creator's site must never carry the name, the contact or anything the
+/// customer wrote. Knowing a sale happened on the platform is a different
+/// thing from being handed somebody else's customer.
+///
+/// It is one function on purpose. Six alerts built this line by hand and
+/// three of them leaked; written out again, a seventh would have leaked too.
+/// Anything with a site_slug goes through here.
+function customerLine(row) {
+  if (!row) return '';
+  if (row.site_slug) return '\non ' + row.site_slug + ' — their customer, so no details here';
+  // The column was not selected, so whose customer this is cannot be known.
+  // Fail closed: a query that forgets site_slug must not become a leak, which
+  // is exactly how /api/booking/brief leaked.
+  if (row.site_slug === undefined) return '\n(cannot tell whose customer this is — details withheld)';
+  return '\n' + (row.name || 'no name given') + ' · ' + (row.contact || 'no contact given');
+}
+
 /// Optional: set TELEGRAM_ALERT_TOKEN and TELEGRAM_ALERT_CHAT and failures get
 /// pushed to Telegram. Without them everything still records, just silently.
+/// Returns whether the message actually went out. Nothing is thrown either
+/// way -- an alert failing must not take a payment down with it -- but
+/// alertOnce needs to tell "said already" from "never said at all".
 async function alert(env, text) {
-  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return;
+  if (!env.TELEGRAM_ALERT_TOKEN || !env.TELEGRAM_ALERT_CHAT) return false;
   try {
-    await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
+    const res = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_ALERT_TOKEN + '/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: env.TELEGRAM_ALERT_CHAT, text: text.slice(0, 3500) })
     });
+    return !!(res && res.ok);
   } catch (e) { /* an alert failing must not cascade */ }
+  return false;
+}
+
+/// The same alert, said once per subject however many times it happens.
+///
+/// For things a poll or a half-hourly sweep reaches over and over: without
+/// this, one order that cannot be finished sent an identical message every few
+/// seconds and buried everything worth reading.
+///
+/// The marker lives in the database, so it holds across requests and deploys,
+/// and the insert is the lock -- only the request that writes the row sends
+/// anything. It does not expire: the point is to say it once.
+async function alertOnce(env, key, text) {
+  let claimed = false;
+  try {
+    const first = await env.DB.prepare(
+      "INSERT INTO kv_cache (k, n, ts) VALUES ('alert:' || ?, 1, ?) ON CONFLICT(k) DO NOTHING"
+    ).bind(key, Date.now()).run();
+    if (first && first.meta && first.meta.changes === 0) return;
+    claimed = true;
+  } catch (e) {
+    // If the marker cannot be written, say it anyway. A repeated alert is a
+    // nuisance; a silent one is the thing this is for.
+  }
+  const sent = await alert(env, text);
+  // The marker is written FIRST, so that two requests arriving together do not
+  // both send -- which means a send that then fails would have been marked as
+  // said and never tried again. Taking the marker back makes the next attempt
+  // say it. Worst case it is said twice; the alternative is never.
+  if (claimed && !sent) {
+    try {
+      await env.DB.prepare("DELETE FROM kv_cache WHERE k = 'alert:' || ?").bind(key).run();
+    } catch (e) { /* nothing more to do: the next attempt simply stays quiet */ }
+  }
 }
 
 const REQUIRED_SETTINGS = ['HELIUS_API_KEY', 'JUPITER_API_KEY', 'ADMIN_TOKEN', 'TREASURY_WALLET', 'ALLOWED_ORIGINS'];
@@ -1166,7 +1522,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'creator-branding-2026-12-22';
+const BUILD = 'charts-recover-from-an-empty-answer-2026-12-24';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -1177,9 +1533,20 @@ const SESSION_ROUTES = new Set([
 ]);
 
 const TICKETS_PER_RANGER_DAY = 1;
-// Missions launch with Q1 2027. Until then the card shows the rules and a
-// countdown rather than a quarter nobody could have entered from the start.
-const FIRST_MISSION_ID = '2027-Q1';
+// Missions launch with Season 1 on 1 April 2027. Until then the card shows the
+// rules and a countdown rather than a quarter nobody could have entered from
+// the start. Staking stays open throughout; only the draw waits.
+const FIRST_MISSION_ID = '2027-Q2';
+
+// A mission is still a calendar quarter underneath — that is what the ids,
+// the streaks and the previous-quarter maths all run on. The name is only
+// what it is called on the page, because "Season 1" means something to a
+// member and "Q2 2027" is an accounting period.
+const MISSION_NAMES = { '2027-Q2': 'Season 1' };
+
+function missionLabel(id, fallback) {
+  return MISSION_NAMES[id] || fallback;
+}
 const STREAK_MULTIPLIERS = [1, 1.5, 2];   // 1st, 2nd, 3rd+ consecutive quarter
 
 /// Calendar quarters. If the fiscal year ever differs from the calendar year,
@@ -1188,9 +1555,10 @@ function quarterFor(ts) {
   const d = new Date(ts);
   const y = d.getUTCFullYear();
   const q = Math.floor(d.getUTCMonth() / 3);
+  const id = y + '-Q' + (q + 1);
   return {
-    id: y + '-Q' + (q + 1),
-    label: 'Q' + (q + 1) + ' ' + y,
+    id: id,
+    label: missionLabel(id, 'Q' + (q + 1) + ' ' + y),
     starts: Date.UTC(y, q * 3, 1),
     ends: Date.UTC(y, q * 3 + 3, 1) - 1
   };
@@ -1200,7 +1568,7 @@ function quarterById(id) {
   const [y, q] = id.split('-Q').map(Number);
   return {
     id: id,
-    label: 'Q' + q + ' ' + y,
+    label: missionLabel(id, 'Q' + q + ' ' + y),
     starts: Date.UTC(y, (q - 1) * 3, 1),
     ends: Date.UTC(y, q * 3, 1) - 1
   };
@@ -1421,19 +1789,28 @@ const STORE_PRODUCT = 'quicks-plushie';
 // "This API only accepts requests from the website", 403 — and a Worker calls
 // it server to server with no browser headers, so the whole card went to
 // "stock unavailable" while the plushie was plainly in stock. Sending an
-// Origin, a Referer and a browser User-Agent all still get 403, so there is
-// nothing to satisfy from here.
+// Origin, a Referer and a browser User-Agent all still get 403.
 //
-// These numbers are MAINTAINED BY HAND and will drift as the plushie sells.
-// That is tolerable only because the Buy button goes to store.fun, which
-// enforces real stock at the point of sale — the worst this can do is show a
-// count a little behind. Update `sold` when you notice, and delete the whole
-// fallback the moment the feed works again.
+// Checked again on 2026-12-24, and the earlier note was too hopeful about why.
+// The same 403 comes back from a laptop on a home connection sending full
+// browser headers, so it is neither our server headers nor a Worker IP being
+// blocked: they are gating on something the site's own page holds that we
+// cannot send. There is nothing to satisfy from here, and no header worth
+// trying next.
+//
+// The numbers below were read off store.fun's own product page on 2026-12-24
+// and are MAINTAINED BY HAND. `saleEnded` is the one that matters: the run is
+// CLOSED with 92 of 100 unsold, so a page that offers it for sale is wrong
+// about the only fact a shopper acts on. The old note here said the worst this
+// could do was show a count a little behind; that was not the worst, and this
+// is what it looked like. Re-read the page when you touch this, and delete the
+// whole fallback the moment the feed works again.
 const STORE_FALLBACK = {
   name: 'quicks Plushie',
   priceUsdc: 40,
   quantity: 100,
-  sold: 8
+  sold: 8,
+  saleEnded: true
 };
 
 function shapeProduct(name, priceUsdc, quantity, sold, saleEnded) {
@@ -1445,6 +1822,14 @@ function shapeProduct(name, priceUsdc, quantity, sold, saleEnded) {
     quantity: quantity,
     sold: sold,
     available: Math.max(0, quantity - sold),
+    // Two different facts that a page has to word differently. Sold out means
+    // there is nothing left. A closed sale can have most of the run still
+    // sitting there and simply cannot be bought — calling that "Sold out"
+    // tells a shopper the opposite of what is true about the stock, and
+    // calling it available tells them the opposite of what is true about
+    // buying. soldOut keeps its old meaning for callers that only ask "can
+    // this be bought", which is why a closed sale still sets it.
+    saleEnded: !!saleEnded,
     soldOut: !!saleEnded || (quantity > 0 && sold >= quantity)
   };
 }
@@ -1468,12 +1853,72 @@ async function storeProduct() {
     return out;
   } catch (e) {
     const out = shapeProduct(STORE_FALLBACK.name, STORE_FALLBACK.priceUsdc,
-      STORE_FALLBACK.quantity, STORE_FALLBACK.sold, false);
+      STORE_FALLBACK.quantity, STORE_FALLBACK.sold, STORE_FALLBACK.saleEnded);
     out.live = false;
     out.why = (e && e.message) || 'store feed unavailable';
     return out;
   }
 }
+/// A creator's own shop.
+///
+/// This site's shop is one product from store.fun's feed; a creator's is the
+/// rows they have listed. There is no fallback to mine, deliberately: a
+/// creator who has listed nothing has an empty shop, rather than a shop full
+/// of my plushies pointing at my checkout.
+async function siteProducts(env, site) {
+  if (!site) return [];
+  const got = await env.DB.prepare(
+    'SELECT ref, name, price_usdc, url, image, quantity, sold FROM site_products ' +
+    'WHERE site_slug = ? AND active = 1 ORDER BY sort, created_at'
+  ).bind(site).all();
+  return (got.results || []).map(function (r) {
+    const q = r.quantity === null || r.quantity === undefined ? null : Number(r.quantity);
+    // No count is published, and this is why: buying happens on the creator's
+    // own linked site, so nothing here ever learns that something sold. A
+    // number we cannot maintain would say "3 left" forever, including after
+    // the last one went -- a shopper would be reading a promise nobody is
+    // keeping. The creator marks a thing gone by setting its quantity to 0,
+    // which is the only stock fact this side actually knows.
+    //
+    // When a real checkout exists, sold becomes a count of what happened here
+    // and the number can come back.
+    return {
+      ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+      url: r.url || null, image: r.image || null,
+      soldOut: q !== null && q <= 0,
+      // Where the money actually changes hands, so a page never implies we
+      // take it.
+      paidOn: 'the linked site'
+    };
+  });
+}
+
+/// What a creator may call a product. Same rule as a service's short name, so
+/// a link made from one reads like a link made from the other.
+function productProblem(body) {
+  const ref = String((body && body.ref) || '').trim().toLowerCase();
+  const bad = serviceRefProblem(ref);
+  if (bad) return bad;
+  if (!String((body && body.name) || '').trim()) return 'give it a name people will read';
+  const price = Number(body && body.price);
+  if (!isFinite(price) || price <= 0) return 'give it a price';
+  if (price > 100000) return 'that price is too high to list here';
+  if (body.url !== undefined && body.url !== null && body.url !== '' &&
+      !/^https:\/\/[^\s]+$/i.test(String(body.url))) {
+    return 'the link where it is bought must be https';
+  }
+  // Same rule as an avatar: an https picture or one sent directly, never SVG.
+  const badImage = avatarProblem(String((body && body.image) || '').trim());
+  if (badImage) return badImage;
+  if (body.quantity !== undefined && body.quantity !== null && body.quantity !== '') {
+    const q = Number(body.quantity);
+    if (!isFinite(q) || q < 0 || q > 1000000) return 'that is not a number of items';
+  }
+  return null;
+}
+
+const PRODUCT_MAX_PER_SITE = 60;
+
 // Bucket edges for a 436-piece collection. Whale is deliberately reachable —
 // the point is to show the shape of the holder base, not to flatter anyone.
 const WHALE_MIN = 10;
@@ -2055,6 +2500,23 @@ function savingsApyFromHistory(data) {
   if (!(avg > 0) || avg > SAVINGS_APY_MAX) return null;
   const last = rows[rows.length - 1];
   return { apy: Math.round(avg * 100) / 100, at: last && last.timestamp ? last.timestamp : null };
+}
+
+const SAVINGS_CHART_DAYS = 30;
+
+/// Reflect's daily rates as [{ at, rate }] for the chart, as published, bad
+/// days included. Today is left off: it is not over, and half a day can read as
+/// a dip that never happened.
+function savingsRatesFromHistory(data, now) {
+  const rows = data && Array.isArray(data.data) ? data.data : [];
+  const today = new Date(now).toISOString().slice(0, 10);
+  return rows.filter(function (d) {
+    return d && typeof d.daily_rate_bps === 'number' && d.daily_rate_bps >= 0 &&
+      d.daily_rate_bps / 100 <= SAVINGS_APY_MAX && isFinite(Date.parse(d.timestamp)) &&
+      String(d.timestamp).slice(0, 10) < today;
+  }).map(function (d) {
+    return { at: Date.parse(d.timestamp), rate: Math.round(d.daily_rate_bps) / 100 };
+  });
 }
 
 async function derivedSavingsApy(env) {
@@ -2752,6 +3214,13 @@ const LAUNCH_FEATURES = [
   { id: 'games',     name: 'Games',     earns: true,  live: false, blurb: 'Games worth playing, with something real to win.' },
   { id: 'referrals', name: 'Referrals', earns: true,  live: false, blurb: 'Platforms you use, and what your audience gets for joining.' }
 ];
+/// The features a site may actually carry. The ones marked `live: false` are
+/// published to the setup page so it can show what is coming, but a site that
+/// listed one would render a tab leading nowhere -- so they are not accepted.
+function liveFeatureIds() {
+  return LAUNCH_FEATURES.filter(function (f) { return f.live; }).map(function (f) { return f.id; });
+}
+
 // IANA's RDAP bootstrap: every TLD mapped to its registry, republished daily.
 // rdap.org was used for this and only ever answered with a 302 to the real
 // registry, which the lookup read as "the registry did not answer" — so every
@@ -2837,6 +3306,51 @@ function brandProblem(brand) {
 
 /// What gets stored, and what is sent out again. Built field by field, so
 /// nothing extra can ride along into the page. Null for anything not right.
+// A wishlist picture. Stricter than an avatar on purpose: an avatar may be an
+// https link because an NFT's art lives on somebody else's CDN, but a wishlist
+// item has no such case, so only a data URL is taken. That removes the whole
+// question of what is behind a link -- we never fetch it, it cannot rot, and
+// it cannot quietly become something else after it was approved.
+//
+// Checked here as well as in the browser, because the browser is where a
+// member is helped and the server is where they are stopped. Never SVG: that
+// is a document that can carry script, and it would be rendered on a page that
+// strangers read.
+// Measured, not guessed. What the browser actually produces at 256px webp
+// q0.85: a flat graphic ~1 KB, a realistic product shot ~7 KB, and pure
+// incompressible noise ~67 KB. 96 KB is therefore ample headroom over the
+// worst honest case, and a tenth of what the first version let through.
+// The cap is the real control, because the browser's resizing can be skipped
+// by anyone posting to the endpoint directly.
+const WISHLIST_IMAGE_MAX_BYTES = 96000;
+const WISHLIST_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/// The cache key for a picture: whatever the database can cheaply tell us
+/// about it, reduced to characters that are safe in a URL and an ETag.
+function photoTag(fingerprint) {
+  return String(fingerprint).replace(/[^A-Za-z0-9]/g, '').slice(0, 24);
+}
+
+function wishlistImageProblem(image) {
+  if (image === null || image === undefined || image === '') return null;
+  if (typeof image !== 'string') return 'that is not a picture';
+  if (image.length > WISHLIST_IMAGE_MAX_BYTES) return 'that picture is too big — try a smaller one';
+  if (!WISHLIST_IMAGE_RE.test(image)) return 'that is not a picture we can show — use a PNG, JPEG or WebP';
+  return null;
+}
+
+/// The member's own rough figure. Null when they leave it out, which is fine:
+/// the row simply shows no number rather than showing a wrong one.
+function cleanWishPrice(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!isFinite(n) || n <= 0) return null;
+  // Above this it is a typo or a joke, and either way not something anybody is
+  // buying a stranger off a wishlist.
+  if (n > 100000) return null;
+  return Math.round(n * 100) / 100;
+}
+
 function cleanBrand(raw) {
   if (brandProblem(raw)) return null;
   const out = {};
@@ -3431,7 +3945,7 @@ async function awardWeeklySwapPrizes(env) {
 
 /// `siteSlug` decides who the cleanup fee belongs to. On a creator's storefront
 /// the rent they help their own audience reclaim earns them, not us — the same
-/// rule every other paid thing on a site follows (treasuryFor). A site that is
+/// rule every other paid thing on a site follows (payeeFor). A site that is
 /// not live resolves to no treasury, and no treasury means no fee is added at
 /// all, so the holder simply keeps the whole of their rent.
 /// Things that look like junk and are not.
@@ -3582,6 +4096,7 @@ async function scanWallet(env, wallet, siteSlug) {
     };
   });
 
+  const cleanupPayee = await payeeState(env, siteSlug);
   return {
     accounts: out,
     // False means a price lookup failed, not that these tokens are worthless.
@@ -3590,8 +4105,20 @@ async function scanWallet(env, wallet, siteSlug) {
     pricesOk: pricesOk,
     rentPerAccount: 2039280,
     emptyRentLamports: emptyRent,
-    feePct: CLEANUP_FEE_PCT,
-    treasury: await treasuryFor(env, siteSlug),
+    // The whole cleanup fee is the storefront's, so a paused site charges
+    // none of it rather than letting us keep a cut the creator stopped.
+    feePct: cleanupPayee.paused ? 0 : CLEANUP_FEE_PCT,
+    treasury: cleanupPayee.wallet,
+    // Our one per cent comes out of the STOREFRONT'S cleanup fee, not off the
+    // rent: the wallet reclaims exactly as much either way. A percentage
+    // rather than an amount, because how much rent a batch actually reclaims
+    // is only known once the page has built it. Null while the site is
+    // paused: the fee is already zero there, and saying so outright beats
+    // relying on a percentage of nothing coming out as nothing.
+    ourFee: cleanupPayee.paused ? null : await (async function () {
+      const ours = await platformCutFor(env, siteSlug, 100, wallet);
+      return ours ? { to: ours.to, pct: PLATFORM_CUT_PCT } : null;
+    })(),
     pointsPerBurn: BURN_POINTS_PER_ACCOUNT,
     // so the page can show what the reclaimed rent is actually worth
     solUsd: await solUsd(env)
@@ -3632,11 +4159,61 @@ function siteOrigin(siteSlug) {
   return siteSlug ? 'https://' + siteSlug + '.solquicks.com' : 'https://solquicks.com';
 }
 
-async function treasuryFor(env, siteSlug) {
+/// Whether this wallet owns this site. One place, so an endpoint added later
+/// cannot get the check subtly wrong.
+async function ownsSite(env, siteSlug, wallet) {
+  if (!siteSlug || !wallet) return false;
+  const row = await env.DB.prepare(
+    'SELECT 1 AS yes FROM sites WHERE slug = ? AND wallet = ?'
+  ).bind(siteSlug, wallet).first();
+  return !!row;
+}
+
+/// Who OWNS a site: signs in, edits it, moderates its lists.
+///
+/// Split from payeeFor deliberately. These were one function, which was safe
+/// only while a site's owner and its payee were the same wallet by definition.
+/// They are not any more -- a creator can be paid somewhere else -- and one
+/// function answering both questions would have handed owner and moderator
+/// powers to a wallet whose only job is to receive money, or taken them from
+/// an owner who moved where they are paid.
+///
+/// A storefront that is not live resolves to the main site, same as before, so
+/// the two answers still cannot disagree about whose storefront this is.
+async function ownerOf(env, siteSlug) {
   if (!siteSlug) return env.TREASURY_WALLET || null;
   const row = await env.DB.prepare("SELECT wallet FROM sites WHERE slug = ? AND status = 'live'")
     .bind(siteSlug).first();
   return row ? row.wallet : null;
+}
+
+/// Who GETS PAID for a site. The owner, unless they have named somewhere else.
+///
+/// Receives money and nothing more: this answer must never decide whether
+/// somebody may sign in, edit a site or moderate it. See ownerOf.
+async function payeeFor(env, siteSlug) {
+  if (!siteSlug) return env.TREASURY_WALLET || null;
+  const row = await env.DB.prepare(
+    "SELECT wallet, payout_wallet FROM sites WHERE slug = ? AND status = 'live'"
+  ).bind(siteSlug).first();
+  if (!row) return null;
+  // Null payout_wallet is the ordinary case: the owner is paid.
+  return row.payout_wallet || row.wallet;
+}
+
+/// Who gets paid AND whether the owner has stopped their till, in one read.
+///
+/// Pausing has to reach every fee a site earns, not only the ones that quote a
+/// price through a hold. A creator who pauses because they are unsure where
+/// their money is going should not keep earning into that same wallet from
+/// swaps, wallet cleanups and wishlist buys in the meantime.
+async function payeeState(env, siteSlug) {
+  if (!siteSlug) return { wallet: env.TREASURY_WALLET || null, paused: false };
+  const row = await env.DB.prepare(
+    "SELECT wallet, payout_wallet, payments_paused_at FROM sites WHERE slug = ? AND status = 'live'"
+  ).bind(siteSlug).first();
+  if (!row) return { wallet: null, paused: false };
+  return { wallet: row.payout_wallet || row.wallet, paused: !!row.payments_paused_at };
 }
 
 /// A swap on a creator's storefront earns both of us.
@@ -3657,6 +4234,78 @@ async function treasuryFor(env, siteSlug) {
 ///
 /// The swapper pays the same rate as on solquicks.com itself. A Moon Ranger
 /// still pays half.
+/// Our 1% of a creator's sale.
+///
+/// Decided 2026-12-23: one per cent of whatever is on its way to the creator,
+/// on every income type EXCEPT swaps -- those have their own 75/25 split
+/// above, and charging both would take twice. It is a cut of the creator's
+/// money, not a surcharge: the customer pays the same price either way, and
+/// the order's total never changes shape because of it.
+///
+/// Worked out when the price is quoted and written onto the order, never
+/// recomputed at settlement. The rate could change, our wallet could change,
+/// and the customer must be checked against the terms they were actually
+/// shown.
+const PLATFORM_CUT_PCT = 1;
+
+/// Integer micro-USDC throughout, and our side floors, so the two parts
+/// always add back to exactly the total and the rounding falls to the
+/// creator rather than to us. On $0.50 our penny rounds to 0.005, which
+/// floors to 5000 micro-USDC; on a total small enough that it floors to
+/// nothing we take nothing rather than a dust transfer.
+function platformCutUnits(totalUnits) {
+  const total = Math.floor(Number(totalUnits) || 0);
+  if (total <= 0) return 0;
+  return Math.floor((total * PLATFORM_CUT_PCT) / 100);
+}
+
+/// The terms to write onto an order, or null for no split at all.
+///
+/// Null is the safe answer everywhere, because null means the order behaves
+/// exactly as it did before any of this existed: one recipient, the full
+/// total, verified the way it always was. Every reason to return null is a
+/// reason a split would be wrong rather than merely unnecessary:
+///
+///   no site            solquicks.com's own sale -- we are already the payee
+///   no payee           nothing to split FROM; such an order is refused
+///                      elsewhere, and must never fall back to our wallet
+///   payee is us        one owner would receive both halves, and the two
+///                      exact checks could not tell them apart
+///   nothing to take    a total so small our one per cent floors to zero
+///
+/// Paused is deliberately NOT a reason: a paused site takes no orders at all,
+/// so there is no order here to split. The pause check belongs where money
+/// arrives without an order -- swaps, cleanups, wishlist buys.
+/// Which storefronts the share is actually taken from.
+///
+/// Off unless PLATFORM_CUT_SITES says otherwise, because merging this would
+/// otherwise switch it on for every creator at once -- and the agreement is
+/// that nothing is charged until a split payment has been proved on real
+/// phones. Unset means off; a comma-separated list of slugs means only those;
+/// 'all' means everyone.
+function platformCutOn(env, siteSlug) {
+  const setting = String(env.PLATFORM_CUT_SITES || '').trim();
+  if (!setting) return false;
+  if (setting === 'all') return true;
+  return setting.split(',').map(function (s) { return s.trim(); }).indexOf(siteSlug) >= 0;
+}
+
+async function platformCutFor(env, siteSlug, totalUnits, buyer) {
+  if (!siteSlug) return null;
+  if (!platformCutOn(env, siteSlug)) return null;
+  const ours = env.TREASURY_WALLET;
+  if (!ours || !isWallet(ours)) return null;
+  const payee = await payeeFor(env, siteSlug);
+  if (!payee || payee === ours) return null;
+  // We are the one buying. Our balance would fall by the price and rise by
+  // our own cut, so "our share arrived" could never be told apart from the
+  // money going out. We pay the creator in full, like anyone else.
+  if (buyer && buyer === ours) return null;
+  const units = platformCutUnits(totalUnits);
+  if (units <= 0) return null;
+  return { units: units, to: ours };
+}
+
 const CREATOR_SWAP_SHARE_PCT = 75;
 
 /// Floor our side, so the rounding of an odd total falls to the creator rather
@@ -3678,12 +4327,22 @@ function splitLamports(lamports) {
 /// and pay the difference to no one, which is a discount we never agreed to.
 async function swapCreatorWallet(env, siteSlug) {
   if (!siteSlug) return null;
-  const wallet = await treasuryFor(env, siteSlug).catch(function () { return null; });
+  const st = await payeeState(env, siteSlug).catch(function () { return { wallet: null }; });
+  const wallet = st.wallet;
   if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
-  return wallet;
+  // Still a creator storefront while paused, so the fee stays in SOL and the
+  // swapper's price does not change shape. Only the creator's share stops.
+  return { wallet: wallet, paused: !!st.paused };
 }
 
-async function inspectPayment(env, signature, treasury) {
+/// The text of every memo in a parsed transaction.
+function memosIn(tx) {
+  return ((tx.transaction && tx.transaction.message && tx.transaction.message.instructions) || [])
+    .filter(function (i) { return i && i.program === 'spl-memo' && typeof i.parsed === 'string'; })
+    .map(function (i) { return i.parsed; });
+}
+
+async function inspectPayment(env, signature, treasury, also) {
   let tx;
   try {
     tx = await paymentRpc(env, 'getTransaction',
@@ -3701,32 +4360,61 @@ async function inspectPayment(env, signature, treasury) {
   const idx = keys.indexOf(treasury);
   if (idx >= 0) sol = (tx.meta.postBalances[idx] || 0) - (tx.meta.preBalances[idx] || 0);
 
-  // Every USDC account the treasury owns, summed by account index — not just
+  // Every USDC account an owner holds, summed by account index — not just
   // the first row found (security fix 2026-10-29). Moving USDC between two of
-  // the treasury's own accounts then nets to zero instead of looking like a
+  // one owner's own accounts then nets to zero instead of looking like a
   // payment. The "before" row is absent when this very transaction created
   // the account, which reads as zero.
-  const byIndex = function (rows) {
-    const out = {};
-    for (const r of rows || []) {
-      if (r.mint === USDC_MINT && r.owner === treasury) {
-        out[r.accountIndex] = Number((r.uiTokenAmount && r.uiTokenAmount.amount) || 0);
+  const usdcFor = function (owner) {
+    const byIndex = function (rows) {
+      const out = {};
+      for (const r of rows || []) {
+        if (r.mint === USDC_MINT && r.owner === owner) {
+          out[r.accountIndex] = Number((r.uiTokenAmount && r.uiTokenAmount.amount) || 0);
+        }
       }
+      return out;
+    };
+    const pre = byIndex(tx.meta.preTokenBalances);
+    const post = byIndex(tx.meta.postTokenBalances);
+    let sum = 0;
+    const seen = {};
+    for (const k of Object.keys(pre).concat(Object.keys(post))) {
+      if (seen[k]) continue;
+      seen[k] = true;
+      sum += (post[k] || 0) - (pre[k] || 0);
     }
-    return out;
+    return sum;
   };
-  const pre = byIndex(tx.meta.preTokenBalances);
-  const post = byIndex(tx.meta.postTokenBalances);
-  let usdc = 0;
-  const seen = {};
-  for (const k of Object.keys(pre).concat(Object.keys(post))) {
-    if (seen[k]) continue;
-    seen[k] = true;
-    usdc += (post[k] || 0) - (pre[k] || 0);
+
+  // `also` is read from the SAME fetched transaction, so a split payment is
+  // never two RPC calls that could see different states, and never two
+  // verifyInvoice calls (the second would say the signature was already used).
+  const extra = {};
+  for (const owner of also || []) {
+    if (owner && owner !== treasury) extra[owner] = usdcFor(owner);
   }
 
+  // Who actually parted with the USDC, which is not always who signed. `payer`
+  // is the first account -- the fee payer -- and with a relayer paying fees
+  // that is the relayer, not the customer. A refund has to go back to the
+  // wallet the money LEFT, so that owner is reported separately: the one whose
+  // USDC balance fell, and only when exactly one did.
+  const fell = {};
+  for (const rows of [tx.meta.preTokenBalances, tx.meta.postTokenBalances]) {
+    for (const r of rows || []) if (r.mint === USDC_MINT && r.owner) fell[r.owner] = true;
+  }
+  let usdcPayer = null;
+  let payers = 0;
+  for (const owner of Object.keys(fell)) {
+    if (usdcFor(owner) < 0) { payers++; usdcPayer = owner; }
+  }
+  if (payers !== 1) usdcPayer = null;
+
   return {
-    found: true, payer: payer, sol: sol, usdc: usdc, keys: keys,
+    found: true, payer: payer, usdcPayer: usdcPayer, sol: sol,
+    usdc: usdcFor(treasury), to: extra,
+    keys: keys, memos: memosIn(tx),
     blockTime: typeof tx.blockTime === 'number' ? tx.blockTime * 1000 : null
   };
 }
@@ -3745,7 +4433,14 @@ const INVOICE_CLOCK_SKEW_MS = 5 * 60000;
 /// The amount must be exact: the treasury's USDC must rise by precisely what
 /// was invoiced. An overpayment is flagged for a refund rather than silently
 /// accepted, so a transfer for something else can never be reused here.
-async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice) {
+/// `cut` is the split this order was quoted, read off its row; null for an
+/// order from before the split existed.
+///
+/// `resuming` is for a payment this order has ALREADY claimed: every check
+/// below still runs, but the claim at the end is skipped, because the row in
+/// `payments` is this order's own and claiming it again would read as "already
+/// used" and refuse forever. See claimedByUsAndStuck.
+async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury, invoice, cut, resuming) {
   // Defaulted rather than assumed: a caller that forgets to say whose booking
   // this is gets this site's treasury, which is the old behaviour.
   const payTo = treasury || env.TREASURY_WALLET;
@@ -3753,20 +4448,80 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   if (!signature) return { ok: false, error: 'payment required' };
   const inv = invoice || {};
 
-  const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
-  if (seen) return { ok: false, error: 'this payment was already used' };
+  // Skipped when resuming, because the row this finds is this order's OWN
+  // claim. Refusing on it is precisely what left a paid order stuck: the
+  // caller has already checked that the claim belongs to this order and that
+  // nothing is coming back to finish it.
+  if (!resuming) {
+    const seen = await env.DB.prepare('SELECT signature FROM payments WHERE signature = ?').bind(signature).first();
+    if (seen) return { ok: false, error: 'this payment was already used' };
+  }
 
-  const p = await inspectPayment(env, signature, payTo);
+  // Our side of a split, if this order was quoted with one. Both amounts come
+  // out of a single fetched transaction.
+  const quoted = cut && cut.units > 0 && cut.to && cut.to !== payTo ? cut : null;
+  const p = await inspectPayment(env, signature, payTo, quoted ? [quoted.to] : null);
   if (!p.found || p.error) return { ok: false, error: p.error || 'payment not found yet' };
   if (wallet !== null && wallet !== undefined && p.payer !== wallet) {
     return { ok: false, error: 'payment was not sent by your wallet' };
   }
   if (p.payer === payTo) return { ok: false, error: 'payment did not come from your wallet' };
+
+  // Our own wallet paying a creator's order. Our balance falls by the price
+  // and rises by our cut, so the split's two exact checks cannot read it.
+  // The order is then an ordinary one: the full total to the creator.
+  const split = quoted && p.payer !== quoted.to ? quoted : null;
   if (inv.reference && p.keys.indexOf(inv.reference) < 0) {
     return { ok: false, error: 'that payment is not for this order' };
   }
   if (inv.createdAt && p.blockTime !== null && p.blockTime < inv.createdAt - INVOICE_CLOCK_SKEW_MS) {
     return { ok: false, error: 'that payment was made before this order existed' };
+  }
+
+  // A split order: the creator's share and ours, checked together, before
+  // anything is recorded. `minUsdc` stays the FULL total throughout, which is
+  // what an older page still pays in one transfer and what a refund returns.
+  // Claims the payment for this order, unless this IS that order coming back
+  // to finish a settlement it already claimed -- then there is nothing to
+  // claim and saying "already used" would refuse it for ever. Every exit that
+  // settles goes through here, so a new one cannot quietly skip the guard: a
+  // split order used to claim inside the branch below and was never resumable.
+  // The USDC owner first, then the caller's wallet: a basket paid by scanning
+  // the code owes its refund to the phone that paid, and the repair sweep has
+  // nothing but this row to learn that from.
+  const claim = async () => resuming ||
+    await recordPayment(env, signature, p.usdcPayer || wallet || p.payer, purpose);
+
+  if (split) {
+    const theirs = minUsdc - split.units;
+    const got = (p.to && p.to[split.to]) || 0;
+
+    // Paid in full to the creator, nothing to us. The buyer paid the whole
+    // price and the creator has all of it, so the order is good; our cut is
+    // simply not taken. This is what every page built before the split does,
+    // and refusing it would punish a customer for our deployment order.
+    if (p.usdc === minUsdc && got === 0) {
+      if (!await claim()) return { ok: false, error: 'this payment was already used' };
+      await alert(env, '🔸 Our share not taken — ' + purpose + ' — the creator was paid the full ' +
+        minUsdc + ' micro-USDC and our ' + split.units + ' did not arrive. signature ' + signature);
+      return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
+    }
+
+    if (p.usdc !== theirs || got !== split.units) {
+      if (p.usdc === 0 && p.sol > 0) {
+        return { ok: false, error: 'this was paid in SOL — bookings are USDC only. Get in touch with your reference for a refund' };
+      }
+      if (p.usdc > theirs || got > split.units) {
+        await alert(env, '⚠️ Overpayment not settled — ' + purpose + ' expected ' + theirs +
+          ' + ' + split.units + ' micro-USDC, got ' + p.usdc + ' + ' + got +
+          ' from ' + p.payer + '. signature ' + signature);
+        return { ok: false, error: 'that payment is more than this order costs — get in touch with your reference for a refund' };
+      }
+      return { ok: false, error: p.usdc > 0 || got > 0 ? 'payment was too small' : 'payment did not go to the right wallet' };
+    }
+
+    if (!await claim()) return { ok: false, error: 'this payment was already used' };
+    return { ok: true, currency: 'usdc', amount: minUsdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: split.units };
   }
 
   // USDC only. SOL is deliberately not accepted, even if someone sends the
@@ -3783,15 +4538,23 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
     return { ok: false, error: p.usdc > 0 ? 'payment was too small' : 'payment did not go to the right wallet' };
   }
 
-  // The check above and this insert are separate calls, so two requests racing
-  // with one signature can both get here. The primary key lets only one win;
-  // the loser is told plainly instead of hitting a constraint error.
+  if (!await claim()) return { ok: false, error: 'this payment was already used' };
+  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer, paidFrom: p.usdcPayer, cutTaken: 0 };
+}
+
+/// Claims a signature for one purpose, exactly once.
+///
+/// The "already used" read and this insert are separate calls, so two requests
+/// racing with one signature can both reach it. The primary key lets only one
+/// win; the loser is told plainly instead of hitting a constraint error.
+/// `purpose` keeps its ':usdc' suffix, which settlePayment matches on to spot
+/// a settlement already part-way through.
+async function recordPayment(env, signature, wallet, purpose) {
   const rec = await env.DB.prepare(
     'INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?) ' +
     'ON CONFLICT(signature) DO NOTHING'
-  ).bind(signature, wallet || p.payer, 0, purpose + ':usdc', Date.now()).run();
-  if (rec && rec.meta && rec.meta.changes === 0) return { ok: false, error: 'this payment was already used' };
-  return { ok: true, currency: 'usdc', amount: p.usdc, payer: p.payer };
+  ).bind(signature, wallet, 0, purpose + ':usdc', Date.now()).run();
+  return !(rec && rec.meta && rec.meta.changes === 0);
 }
 
 // ── BOOK THE FOX ────────────────────────────────────────────────────────────
@@ -3818,6 +4581,11 @@ function discountPctFor(tier) {
 }
 const MIN_LEAD_HOURS = 24;
 const HOLD_MINUTES = 20;
+
+/// How near an hour has to be before it is something to act on rather than
+/// something in the diary. Two days: long enough to rearrange a morning,
+/// short enough that a booking three weeks out is not nagging anybody.
+const ATTENTION_SOON_MS = 2 * 24 * 60 * 60 * 1000;
 const BOOKING_HORIZON_DAYS = 30;
 
 // Working hours in the fox's own timezone. Stored as local hours and resolved
@@ -3830,9 +4598,9 @@ const SLOT_STEP_MIN = 30;
 
 /// Minutes east of UTC for `ts` in BOOKING_TZ. One call per day is enough —
 /// doing it per slot would mean a thousand Intl lookups per request.
-function tzOffsetMinutes(ts) {
+function tzOffsetMinutes(ts, tz) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: BOOKING_TZ, hour12: false,
+    timeZone: tz || BOOKING_TZ, hour12: false,
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit'
   }).formatToParts(new Date(ts));
@@ -3841,6 +4609,86 @@ function tzOffsetMinutes(ts) {
   const hour = g.hour === '24' ? 0 : Number(g.hour);
   const asUtc = Date.UTC(Number(g.year), Number(g.month) - 1, Number(g.day), hour, Number(g.minute), Number(g.second));
   return Math.round((asUtc - ts) / 60000);
+}
+
+/// The calendar month `ts` falls in, where the creator is, as "YYYY-MM".
+function monthIn(tz, ts) {
+  const g = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz || BOOKING_TZ, year: 'numeric', month: '2-digit'
+  }).format(new Date(ts));
+  return g.slice(0, 7);
+}
+
+/// The UTC instants a creator's month starts and ends at: [from, to).
+///
+/// Done by correcting a guess rather than by arithmetic on an offset, because
+/// the offset at the start of a month is not always the offset in the middle
+/// of it. A month that begins the weekend the clocks go forward is an hour
+/// shorter, and a booking paid in that hour belongs to one month or the other,
+/// not to neither.
+function monthSpan(month, tz) {
+  const m = /^(\d{4})-(\d{2})$/.exec(month);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const mon = Number(m[2]);
+  if (mon < 1 || mon > 12) return null;
+  const edge = function (y, mo) {
+    const guess = Date.UTC(y, mo - 1, 1, 0, 0, 0);
+    // Two passes: the first lands within an hour, the second on the instant.
+    let at = guess - tzOffsetMinutes(guess, tz) * 60000;
+    at = guess - tzOffsetMinutes(at, tz) * 60000;
+    return at;
+  };
+  return {
+    from: edge(year, mon),
+    to: mon === 12 ? edge(year + 1, 1) : edge(year, mon + 1),
+  };
+}
+
+/// Which days and hours a site takes bookings in, and in which timezone.
+///
+/// No site means this one, whose hours are the constants above. A creator has
+/// their own, and until they set them this returns null -- which the slot
+/// generator reads as "offer nothing". Offering somebody else's working day,
+/// in somebody else's timezone, is worse than offering none.
+async function siteHours(env, site) {
+  if (!site) {
+    return { tz: BOOKING_TZ, open: DAY_OPEN_HOUR, close: DAY_CLOSE_HOUR, days: [0, 1, 2, 3, 4, 5, 6] };
+  }
+  const row = await env.DB.prepare(
+    'SELECT hours_tz, hours_open, hours_close, hours_days FROM sites WHERE slug = ?'
+  ).bind(site).first();
+  if (!row || !row.hours_tz) return null;
+  let days = [0, 1, 2, 3, 4, 5, 6];
+  try {
+    const j = JSON.parse(row.hours_days || '[]');
+    if (Array.isArray(j) && j.length) days = j.map(Number).filter(function (d) { return d >= 0 && d <= 6; });
+  } catch (e) { /* a broken row means every day, not a broken page */ }
+  if (!days.length) return null;
+  return {
+    tz: row.hours_tz,
+    open: Number(row.hours_open),
+    close: Number(row.hours_close),
+    days: days
+  };
+}
+
+/// What is wrong with a set of opening hours, as a sentence, or null.
+function hoursProblem(body) {
+  const tz = String((body && body.tz) || '').trim();
+  if (!tz) return 'which timezone are you in?';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); }
+  catch (e) { return 'that is not a timezone we know'; }
+  const open = Number(body && body.open);
+  const close = Number(body && body.close);
+  if (!isFinite(open) || open < 0 || open > 23) return 'an opening hour is 0 to 23';
+  if (!isFinite(close) || close < 1 || close > 24) return 'a closing hour is 1 to 24';
+  if (close <= open) return 'you cannot close before you open';
+  if (!Array.isArray(body.days) || !body.days.length) return 'pick at least one day';
+  if (body.days.some(function (d) { return !isFinite(Number(d)) || Number(d) < 0 || Number(d) > 6; })) {
+    return 'a day is 0 (Sunday) to 6 (Saturday)';
+  }
+  return null;
 }
 
 const BOOKING_TYPES = [
@@ -3866,7 +4714,7 @@ const BOOKING_TYPES = [
     ]
   },
   {
-    id: 'space', name: 'Hosted X Space', mode: 'slot', minutes: 60, price: 300,
+    id: 'space', name: 'Hosted X Space', mode: 'slot', minutes: 60, price: 200,
     blurb: 'I host the Space, schedule the guests, drive the conversation and bring the foxy energy.',
     includes: [
       'Schedule compatible guests',
@@ -3941,8 +4789,90 @@ const BOOKING_POLICY = {
     HOLD_MINUTES + ' minutes while you pay.'
 };
 
-function bookingType(id) {
-  return BOOKING_TYPES.find(function (t) { return t.id === id; }) || null;
+/// A creator's stored service, in the shape the rest of the booking code
+/// already expects from BOOKING_TYPES. Built field by field so a column added
+/// later cannot ride along into a page.
+function serviceShape(r) {
+  let includes = [];
+  try { const j = JSON.parse(r.includes || '[]'); if (Array.isArray(j)) includes = j; } catch (e) { includes = []; }
+  return {
+    id: r.ref, name: r.name, mode: r.mode,
+    minutes: r.minutes, price: r.price_usd,
+    blurb: r.blurb || '', includes: includes
+  };
+}
+
+/// The rate card a request is about.
+///
+/// No site means this one, whose card is the constant above. A site means that
+/// creator's own rows and nothing else: a creator who has set nothing up sells
+/// nothing, rather than selling my services at my prices into their wallet.
+/// That fallback is the whole reason this function exists, so it must never be
+/// added back as a convenience.
+async function serviceCard(env, site, includeRetired) {
+  if (!site) return BOOKING_TYPES;
+  const got = await env.DB.prepare(
+    'SELECT ref, name, mode, minutes, price_usd, blurb, includes FROM site_services ' +
+    'WHERE site_slug = ?' + (includeRetired ? '' : ' AND active = 1') +
+    ' ORDER BY sort, created_at'
+  ).bind(site).all();
+  return (got.results || []).map(serviceShape);
+}
+
+/// One service from whichever card applies, for SELLING: only what is
+/// switched on. Every price the server charges is read through here, so a
+/// price on a page can never become a price we take.
+async function bookingTypeFor(env, site, id) {
+  const card = await serviceCard(env, site);
+  return card.find(function (t) { return t.id === id; }) || null;
+}
+
+/// The same lookup for something ALREADY SOLD, which reads switched-off
+/// services too.
+///
+/// Taking a service off the card must not reach backwards into what has been
+/// bought. Without this, a refund names the short code instead of the
+/// service, and somebody holding paid bundle credits is told "unknown booking
+/// type" and cannot spend them -- their money, refused because the seller
+/// tidied their shop.
+async function soldTypeFor(env, site, id) {
+  const card = await serviceCard(env, site, true);
+  return card.find(function (t) { return t.id === id; }) || null;
+}
+
+/// What a creator may call a service. Short, typeable, and its own namespace
+/// per site, so two creators may both have a "space".
+function serviceRefProblem(ref) {
+  if (!ref) return 'give it a short name for the link';
+  if (ref.length > 32) return 'that short name is too long — 32 characters or fewer';
+  if (!/^[a-z0-9-]+$/.test(ref)) return 'lower case letters, numbers and dashes only';
+  if (/^-|-$/.test(ref)) return 'it cannot start or end with a dash';
+  return null;
+}
+
+const SERVICE_MODES = ['slot', 'async', 'enquiry'];
+const SERVICE_MAX_PER_SITE = 24;
+
+/// What is wrong with a service a creator typed, as a sentence, or null.
+function serviceProblem(body) {
+  const bad = serviceRefProblem(String((body && body.ref) || '').trim().toLowerCase());
+  if (bad) return bad;
+  if (!String((body && body.name) || '').trim()) return 'give it a name people will read';
+  if (SERVICE_MODES.indexOf(body && body.mode) < 0) return 'say whether people pick a time, or you agree one after';
+  const price = Number(body && body.price);
+  // An enquiry takes no money, so zero is the only price it may have.
+  if (body.mode === 'enquiry') {
+    if (price) return 'an enquiry cannot have a price';
+  } else {
+    if (!isFinite(price) || price <= 0) return 'give it a price';
+    if (price > 100000) return 'that price is too high to take here';
+  }
+  const minutes = Number(body && body.minutes);
+  if (body.mode === 'slot' && (!isFinite(minutes) || minutes <= 0 || minutes > 1440)) {
+    return 'say how long it takes, in minutes';
+  }
+  if (body.includes !== undefined && !Array.isArray(body.includes)) return 'what it includes is a list';
+  return null;
 }
 
 /// SOL/USD, cached for five minutes. Bookings are quoted, not streamed, so a
@@ -4020,15 +4950,22 @@ async function solUsd(env) {
 
 /// Candidate slots, minus anything already held or paid for. Generated from a
 /// rule rather than stored, so changing the working week is a one-line edit.
-async function openSlots(env, type) {
+async function openSlots(env, type, site) {
   if (!type || type.mode !== 'slot') return [];
+  // Their hours, or none at all until they set them.
+  const hours = await siteHours(env, site || null);
+  if (!hours) return [];
   const now = Date.now();
   const from = now + MIN_LEAD_HOURS * 3600000;
   const until = now + BOOKING_HORIZON_DAYS * 86400000;
 
+  // Only this site's own bookings block this site's hours. Without the site
+  // clause a booking on one creator's page took that hour off every other
+  // creator's page and off mine.
   const taken = await env.DB.prepare(
-    "SELECT starts_at, minutes FROM bookings WHERE status IN ('held','paid','confirmed') AND starts_at > ?"
-  ).bind(now).all();
+    "SELECT starts_at, minutes FROM bookings WHERE status IN ('held','paid','confirmed') AND starts_at > ? " +
+    'AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?)'
+  ).bind(now, site || null, site || null).all();
   const busy = (taken.results || []).map(function (b) {
     return [b.starts_at, b.starts_at + (b.minutes || 60) * 60000];
   });
@@ -4037,10 +4974,14 @@ async function openSlots(env, type) {
   for (let d = 0; d <= BOOKING_HORIZON_DAYS && slots.length < 400; d++) {
     // anchor on local noon so the offset is unambiguous even on a DST boundary
     const noonish = now + d * 86400000;
-    const offset = tzOffsetMinutes(noonish);
+    const offset = tzOffsetMinutes(noonish, hours.tz);
     const localDayStart = Math.floor((noonish + offset * 60000) / 86400000) * 86400000;
-    const open = localDayStart - offset * 60000 + DAY_OPEN_HOUR * 3600000;
-    const close = localDayStart - offset * 60000 + DAY_CLOSE_HOUR * 3600000;
+    // Which weekday that local day is, so a site that does not work Sundays
+    // offers none. Day 4 of the epoch was a Thursday.
+    const weekday = (Math.floor(localDayStart / 86400000) + 4) % 7;
+    if (hours.days.indexOf(weekday) < 0) continue;
+    const open = localDayStart - offset * 60000 + hours.open * 3600000;
+    const close = localDayStart - offset * 60000 + hours.close * 3600000;
 
     for (let t = open; t + type.minutes * 60000 <= close; t += SLOT_STEP_MIN * 60000) {
       if (t < from || t > until) continue;
@@ -4052,6 +4993,147 @@ async function openSlots(env, type) {
   }
   slots.sort(function (a, b) { return a.starts - b.starts; });
   return slots;
+}
+
+// -- Calendly: a hint about the calendar, and never a gate -------------------
+//
+// The user's rule decides the shape of all of this: a calendar clash must
+// never stop someone booking or paying. "worst case is i reimburse them but
+// 90% of the time i will move things around for the paid service." So nothing
+// here can refuse a booking, and none of it is called from the hold or the
+// confirm path. A missing token, an expired one, a changed plan or an outage
+// at Calendly must not be able to stop a sale; the most it can cost is a slot
+// shown without a note on it.
+//
+// Nothing about the account is written down here either -- not its name, not
+// its slug, not its URI. The event type is looked up every time, because on
+// the live account the name and the slug disagree: the slug is left over from
+// when the session was a different length, so code recognising the event by
+// either string would be code built on something untrue. The two together are
+// the scheduling link, which is private while this repository is public, so
+// neither appears here, in the tests, or in the list.
+const CALENDLY_API = 'https://api.calendly.com';
+const CALENDLY_TYPE_TTL_MS = 60 * 60000;
+const CALENDLY_TIMES_TTL_MS = 5 * 60000;
+// Calendly refuses a range longer than this, counted from the range's start.
+const CALENDLY_MAX_RANGE_DAYS = 31;
+
+/// One GET against Calendly. Returns null for every kind of failure, because
+/// every caller treats "we could not ask" the same way: as no hint at all.
+async function calendlyGet(env, path, params) {
+  if (!env.CALENDLY_TOKEN) return null;
+  const u = new URL(CALENDLY_API + path);
+  const keys = Object.keys(params || {});
+  for (const k of keys) u.searchParams.set(k, String(params[k]));
+  let res;
+  try {
+    res = await fetch(u.toString(), {
+      headers: { Authorization: 'Bearer ' + env.CALENDLY_TOKEN, Accept: 'application/json' }
+    });
+  } catch (e) {
+    await logError(env, 'calendly.fetch', path + ': ' + ((e && e.message) || e));
+    return null;
+  }
+  if (!res.ok) {
+    // A token's scopes are chosen once, when it is created, and a token short
+    // of one fails as a flat 403 with nothing to say which. Logging the path
+    // is what makes that diagnosable at all.
+    await logError(env, 'calendly.' + res.status, path);
+    return null;
+  }
+  return await res.json().catch(function () { return null; });
+}
+
+/// The event type every timed service is booked through, looked up live.
+///
+/// Cached on `env`, which a Worker reuses for the life of an isolate -- so
+/// this is at most one lookup an hour per isolate, and a test gets a clean
+/// slate with each fresh environment.
+async function calendlyEventType(env) {
+  if (!env.CALENDLY_TOKEN) return null;
+  const now = Date.now();
+  const cached = env.__calType;
+  if (cached && now - cached.at < CALENDLY_TYPE_TTL_MS) return cached.value;
+
+  const me = await calendlyGet(env, '/users/me');
+  const host = me && me.resource && me.resource.uri;
+  if (!host) return null;
+
+  const list = await calendlyGet(env, '/event_types', { user: host, active: 'true', count: 100 });
+  const all = (list && list.collection) || [];
+  // A hidden event type is one deliberately kept off the public page, and an
+  // admin-managed one belongs to an organisation rather than to this account.
+  const usable = all.filter(function (t) {
+    return t && t.uri && t.secret !== true && !t.admin_managed && t.type === 'StandardEventType';
+  });
+  const named = env.CALENDLY_EVENT_SLUG
+    ? usable.find(function (t) { return t.slug === env.CALENDLY_EVENT_SLUG; })
+    : null;
+  const pick = named || usable.slice().sort(function (a, b) {
+    return (a.position || 0) - (b.position || 0);
+  })[0];
+  if (!pick) {
+    await logError(env, 'calendly.eventType', 'no usable active event type among ' + all.length);
+    return null;
+  }
+
+  // Deliberately not carried over: scheduling_url, which is the private link,
+  // along with anything else the page has no business seeing.
+  const value = {
+    uri: pick.uri,
+    name: pick.name || null,
+    slug: pick.slug || null,
+    minutes: Number(pick.duration) || null,
+    stepMinutes: Number(pick.start_time_increment) || null,
+    host: host,
+    timezone: (me.resource && me.resource.timezone) || null
+  };
+  env.__calType = { at: now, value: value };
+  return value;
+}
+
+/// The instants Calendly says are open, as a Set of epoch milliseconds.
+///
+/// null is not an empty set. null means the question could not be asked, and
+/// every caller has to keep the two apart: treating null as "nothing is free"
+/// would tell every visitor the calendar is full whenever it is merely
+/// unreachable.
+async function calendlyOpenTimes(env, fromMs, untilMs) {
+  const type = await calendlyEventType(env);
+  if (!type) return null;
+
+  // Calendly rejects a range beginning in the past outright, and one longer
+  // than 31 days from wherever it begins.
+  const from = Math.max(Number(fromMs) || 0, Date.now() + 60000);
+  const until = Math.min(Number(untilMs) || 0, from + CALENDLY_MAX_RANGE_DAYS * 86400000);
+  if (!(until > from)) return null;
+
+  const now = Date.now();
+  const cached = env.__calTimes;
+  if (cached && now - cached.at < CALENDLY_TIMES_TTL_MS &&
+      cached.from <= from && cached.until >= until) {
+    return cached.value;
+  }
+
+  const data = await calendlyGet(env, '/event_type_available_times', {
+    event_type: type.uri,
+    start_time: new Date(from).toISOString(),
+    end_time: new Date(until).toISOString()
+  });
+  if (!data || !Array.isArray(data.collection)) return null;
+
+  const open = new Set();
+  for (const slot of data.collection) {
+    // Only what Calendly itself calls available. `unavailability_reasons` is
+    // never read and never passed on: why the user is busy at a given hour is
+    // their business, and this answer is served to strangers.
+    if (!slot || slot.status !== 'available') continue;
+    const t = Date.parse(slot.start_time);
+    if (!isFinite(t)) continue;
+    open.add(t);
+  }
+  env.__calTimes = { at: now, from: from, until: until, value: open };
+  return open;
 }
 
 /// Rush and holder discount are both multipliers, so the order they are applied
@@ -4379,14 +5461,224 @@ function publicBooking(b) {
 // cannot disagree. Each is a subquery bound as (?end, ?start) for the time a
 // candidate would occupy. A booking holds its hour, and an ad campaign its run,
 // while held or paid.
+// An hour is only taken on the site it was booked on. Without the last line
+// a booking on one creator's page made that hour unbookable everywhere.
 const OVERLAPS_LIVE_BOOKING =
   "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
-  'AND o.starts_at IS NOT NULL AND o.starts_at < ? AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > ?';
+  'AND o.starts_at IS NOT NULL AND o.starts_at < ? AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > ? ' +
+  'AND ((? IS NULL AND o.site_slug IS NULL) OR o.site_slug = ?)';
 const OVERLAPS_LIVE_BANNER =
   "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') AND o.starts_at < ? AND o.ends_at > ?";
 
 // How far back the scheduled sweep looks for payments nobody was watching for.
 const RECONCILE_HOURS = 48;
+
+/// How long a half-finished settlement is left alone before another attempt
+/// finishes it. Long enough that a request genuinely in flight is not raced,
+/// short enough that a customer is not left paid-with-nothing for long.
+const SETTLE_RESUME_MS = 60 * 1000;
+
+/// Is this failure one that asking again might fix?
+///
+/// A transaction that cannot be looked up right now -- the node is down, the
+/// payment is not visible yet -- is not a payment that will never work. Said
+/// out loud it became five identical "stuck" alerts over five polls, and then
+/// the sixth poll settled it perfectly.
+function retryableLookup(error) {
+  return !error || /could not check|not found yet/.test(error);
+}
+
+/// Did THIS order already claim this payment, long enough ago that nothing is
+/// coming back to finish the job?
+///
+/// The claim and the order's own update are two writes. If the second one
+/// never happens -- a request that dies, a database hiccup -- the money is
+/// recorded and the order still says held, so every later attempt is told the
+/// payment was already used and the customer has paid for nothing. After a
+/// minute, whoever asks next finishes it.
+async function claimedByUsAndStuck(env, signature, purpose) {
+  const rec = await env.DB.prepare(
+    'SELECT purpose, ts FROM payments WHERE signature = ?'
+  ).bind(signature).first();
+  if (!rec || rec.purpose !== purpose + ':usdc') return false;
+  return !(rec.ts > Date.now() - SETTLE_RESUME_MS);
+}
+
+// ── PAYING BY QR ───────────────────────────────────────────────────────────
+//
+// A phone scanning the QR used to be handed a `solana:<address>?amount=` link,
+// which can only ever pay ONE address. An order whose price is split with us
+// needs two transfers in one signature, so the QR points at this worker
+// instead and the worker builds the transaction: a Solana Pay transaction
+// request.
+//
+// The wallet does two things with it: GET for a name to show, then POST with
+// the address it will pay from, and we hand back a transaction to approve.
+// One scan, one approval, both sides paid.
+//
+// Nothing in the posted body decides what is paid or to whom. Amounts and
+// addresses come from the stored order and nowhere else: a request that let
+// its caller name a recipient would be a way to get somebody else's phone to
+// sign a payment to the attacker.
+
+const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
+
+/// Solana's compact-u16: a length, seven bits at a time.
+function shortVec(n) {
+  const out = [];
+  let v = n;
+  for (;;) {
+    if (v < 0x80) { out.push(v); break; }
+    out.push((v & 0x7f) | 0x80);
+    v >>= 7;
+  }
+  return out;
+}
+
+/// A legacy transaction with no signature on it yet, base64, as a wallet
+/// expects back from a transaction request. Legacy rather than versioned:
+/// every wallet reads it, and nothing here needs a lookup table.
+///
+/// The account table is derived from the instructions rather than written out
+/// by hand, because the order of it is load-bearing — a message says how many
+/// of its accounts are read-only by COUNTING from the end, so one account in
+/// the wrong place silently makes another writable, or unsigned. Each account
+/// takes the strongest role any instruction gives it.
+function unsignedTransaction(payer, blockhash, instructions) {
+  const role = new Map();
+  const note = function (key, writable, signer) {
+    const had = role.get(key) || { writable: false, signer: false };
+    role.set(key, { writable: had.writable || writable, signer: had.signer || signer });
+  };
+  // The payer signs and pays the fee, so it is always a writable signer.
+  note(payer, true, true);
+  for (const ix of instructions) {
+    for (const a of ix.accounts) note(a.key, !!a.writable, !!a.signer);
+    // A program is only ever read.
+    note(ix.program, false, false);
+  }
+
+  const pick = function (signer, writable) {
+    const out = [];
+    for (const [key, r] of role) if (r.signer === signer && r.writable === writable) out.push(key);
+    return out;
+  };
+  const signedWritable = pick(true, true);
+  const signedReadonly = pick(true, false);
+  const unsignedWritable = pick(false, true);
+  const unsignedReadonly = pick(false, false);
+  const keys = signedWritable.concat(signedReadonly, unsignedWritable, unsignedReadonly);
+
+  const bytes = [];
+  // One signature per signer, left as zeroes for the wallet to fill in.
+  const signers = signedWritable.length + signedReadonly.length;
+  bytes.push(...shortVec(signers));
+  for (let i = 0; i < 64 * signers; i++) bytes.push(0);
+
+  bytes.push(signers, signedReadonly.length, unsignedReadonly.length);
+  bytes.push(...shortVec(keys.length));
+  for (const k of keys) bytes.push(...b58ToBytes(k));
+  bytes.push(...b58ToBytes(blockhash));
+
+  bytes.push(...shortVec(instructions.length));
+  for (const ix of instructions) {
+    bytes.push(keys.indexOf(ix.program));
+    bytes.push(...shortVec(ix.accounts.length));
+    for (const a of ix.accounts) bytes.push(keys.indexOf(a.key));
+    bytes.push(...shortVec(ix.data.length));
+    bytes.push(...ix.data);
+  }
+
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+/// TransferChecked: the amount AND the decimals, so a wallet can show the
+/// payer what they are actually sending rather than a raw integer.
+function transferCheckedData(units) {
+  const data = new Uint8Array(10);
+  data[0] = 12;
+  new DataView(data.buffer).setBigUint64(1, BigInt(units), true);
+  data[9] = USDC_DECIMALS;
+  return Array.from(data);
+}
+
+/// Builds the payment for one order: one transfer, or two when the price is
+/// split with us. Every address and amount comes from `order`.
+async function buildOrderPayment(env, order, payer) {
+  const total = usdcUnits(order.total_usd);
+  const ours = order.fee_usdc > 0 && order.fee_to && order.fee_to !== order.pay_to
+    ? { to: order.fee_to, units: order.fee_usdc } : null;
+  const theirs = ours ? total - ours.units : total;
+  if (theirs <= 0) throw new Error('that order has no price to pay');
+
+  const mint = USDC_MINT;
+  const from = await associatedTokenAccount(payer, mint, TOKEN_PROGRAM_ID);
+  const toPayee = await associatedTokenAccount(order.pay_to, mint, TOKEN_PROGRAM_ID);
+  const toOurs = ours ? await associatedTokenAccount(ours.to, mint, TOKEN_PROGRAM_ID) : null;
+
+  // A transfer to an address with no USDC account fails, and takes the whole
+  // transaction with it. The idempotent create is a no-op when the account is
+  // already there, so it is only added for one genuinely missing — and the
+  // payer covers its rent, exactly as they would from any wallet.
+  const seen = await paymentRpc(env, 'getMultipleAccounts',
+    [[from, toPayee].concat(toOurs ? [toOurs] : []), { encoding: 'base64' }]);
+  const have = (seen && seen.value) || [];
+  if (!have[0]) throw new Error('that wallet holds no USDC');
+
+  const instructions = [];
+  const missing = [[toPayee, order.pay_to, have[1]]];
+  if (toOurs) missing.push([toOurs, ours.to, have[2]]);
+  for (const [account, owner, found] of missing) {
+    if (found) continue;
+    instructions.push({
+      program: ATA_PROGRAM_ID,
+      accounts: [
+        { key: payer, writable: true, signer: true },
+        { key: account, writable: true },
+        { key: owner },
+        { key: mint },
+        { key: SYSTEM_PROGRAM_ID },
+        { key: TOKEN_PROGRAM_ID },
+      ],
+      data: [1],
+    });
+  }
+
+  // The reference rides on the first transfer only: it is there so this
+  // worker can find the transaction from the order, and finding it twice
+  // helps nobody. Nothing else of the customer's goes near the transaction.
+  instructions.push({
+    program: TOKEN_PROGRAM_ID,
+    accounts: [
+      { key: from, writable: true },
+      { key: mint },
+      { key: toPayee, writable: true },
+      { key: payer, writable: true, signer: true },
+      { key: order.reference },
+    ],
+    data: transferCheckedData(theirs),
+  });
+  if (ours) {
+    instructions.push({
+      program: TOKEN_PROGRAM_ID,
+      accounts: [
+        { key: from, writable: true },
+        { key: mint },
+        { key: toOurs, writable: true },
+        { key: payer, writable: true, signer: true },
+      ],
+      data: transferCheckedData(ours.units),
+    });
+  }
+
+  const latest = await paymentRpc(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]);
+  const blockhash = latest && latest.value && latest.value.blockhash;
+  if (!blockhash) throw new Error('could not reach the network');
+
+  return unsignedTransaction(payer, blockhash, instructions);
+}
 
 // Bookings and ad campaigns are paid for and settled identically. They differ
 // only in where they are stored, what time they occupy, and what you are told.
@@ -4395,10 +5687,15 @@ const CHECKOUTS = {
     table: 'bookings',
     purpose: 'booking:',
     overlap: OVERLAPS_LIVE_BOOKING,
+    // Four, because the guard is scoped to the site as well as the hour.
+    overlapBinds: function (b) {
+      const end = b.starts_at ? b.starts_at + (b.minutes || 60) * 60000 : null;
+      return [end, b.starts_at, b.site_slug || null, b.site_slug || null];
+    },
     endOf: function (b) { return b.starts_at ? b.starts_at + (b.minutes || 60) * 60000 : null; },
     bookedAlert: function (b) {
       return '📅 New booking ' + b.ref + ' — ' + b.type_id + ' — $' + b.total_usd +
-        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '') + '\n' + b.name + ' · ' + b.contact;
+        (b.starts_at ? ' on ' + new Date(b.starts_at).toISOString() : '') + customerLine(b);
     }
   },
   // A basket of the two above, settled by one payment. It holds no slot of
@@ -4412,9 +5709,10 @@ const CHECKOUTS = {
     // for the overlap check, and a mismatched bind count is an error even
     // when the clause can never be reached.
     overlap: 'SELECT 1 WHERE 0 AND ? IS NOT NULL AND ? IS NOT NULL',
+    overlapBinds: function (g) { return [null, g.starts_at]; },
     endOf: function () { return null; },
     bookedAlert: function (g) {
-      return '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd + '\n' + g.name + ' · ' + g.contact;
+      return '🧺 Basket paid ' + g.ref + ' — $' + g.total_usd + customerLine(g);
     }
   },
   // Credits, not an hour. Sessions scheduled up front each hold their own
@@ -4424,21 +5722,23 @@ const CHECKOUTS = {
     table: 'bundles',
     purpose: 'bundle:',
     overlap: 'SELECT 1 WHERE 0 AND ? IS NOT NULL AND ? IS NOT NULL',
+    overlapBinds: function (b) { return [null, b.starts_at]; },
     endOf: function () { return null; },
     bookedAlert: function (b) {
       return '🎟️ Bundle paid ' + b.ref + ' — ' + b.qty + '× ' + b.type_id +
-        ' — $' + b.total_usd + '\n' + b.name + ' · ' + b.contact;
+        ' — $' + b.total_usd + customerLine(b);
     }
   },
   banner: {
     table: 'banner_bookings',
     purpose: 'banner:',
     overlap: OVERLAPS_LIVE_BANNER,
+    overlapBinds: function (b) { return [b.ends_at, b.starts_at]; },
     endOf: function (b) { return b.ends_at; },
     bookedAlert: function (b) {
       return '🪧 Ad slot booked ' + b.ref + ' — ' + b.weeks + ' week(s), $' + b.total_usd +
         ' from ' + new Date(b.starts_at).toISOString().slice(0, 10) +
-        '\n' + b.name + ' · ' + b.contact + '\nAwaiting creative, then your approval.';
+        customerLine(b) + '\nAwaiting creative, then your approval.';
     }
   }
 };
@@ -4452,32 +5752,90 @@ const CHECKOUTS = {
 /// and flagged, because the customer paid and did not get what they paid for.
 async function settlePayment(env, kind, b, signature, wallet) {
   const purpose = kind.purpose + b.ref;
-  // Taken from the booking itself, written when it was held. Reading it from
-  // the request instead would let somebody hold on one site and settle
-  // against another's treasury.
-  const treasury = await treasuryFor(env, b.site_slug);
-  const v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
-    { reference: b.reference, createdAt: b.created_at });
+  // The address this row was quoted to, written when the price was locked.
+  //
+  // Not payeeFor again: that resolves where the site is paid NOW. Once a creator
+  // can change where they are paid, a customer who was shown one address, paid
+  // it, and arrived here a moment later would have their payment checked
+  // against a different address and refused -- money gone, no booking. The
+  // fallback is for rows quoted before the column existed, which is safe for
+  // exactly those rows because their site's wallet has never changed; a payout
+  // change is refused while any of them is unpaid.
+  const treasury = b.pay_to || await payeeFor(env, b.site_slug);
+  // Read off the row, never recomputed. The rate and our wallet could both
+  // have changed since the quote, and the customer has to be checked against
+  // the terms they were actually shown. A row from before the split has
+  // fee_usdc NULL and is verified exactly as it always was.
+  const cut = b.fee_usdc > 0 && b.fee_to ? { units: b.fee_usdc, to: b.fee_to } : null;
+  let v = await verifyInvoice(env, wallet, signature, usdcUnits(b.total_usd), purpose, treasury,
+    { reference: b.reference, createdAt: b.created_at }, cut);
   if (!v.ok) {
     // a concurrent request may have settled this exact payment a moment ago
     const cur = await env.DB.prepare('SELECT status, signature FROM ' + kind.table + ' WHERE ref = ?').bind(b.ref).first();
-    if (cur && (cur.status === 'paid' || cur.status === 'refund') && cur.signature === signature) {
+    // 'confirmed' as well as 'paid': a booking the creator has since confirmed
+    // is just as settled, and leaving it out sent the request on to the resume
+    // path for an order that was finished long ago.
+    if (cur && (cur.status === 'paid' || cur.status === 'confirmed' || cur.status === 'refund') &&
+        cur.signature === signature) {
       return { status: cur.status };
     }
     // ...or be part-way through doing so: the payment is recorded against this
     // booking but the booking is not updated yet. That is not a failure.
-    const rec = await env.DB.prepare('SELECT purpose FROM payments WHERE signature = ?').bind(signature).first();
-    if (rec && rec.purpose === purpose + ':usdc') return { status: 'settling' };
-    return { status: 'unpaid', error: v.error };
+    const rec = await env.DB.prepare(
+      'SELECT purpose FROM payments WHERE signature = ?'
+    ).bind(signature).first();
+    if (rec && rec.purpose === purpose + ':usdc') {
+      // Claimed by this order, and the order still has not moved. Either
+      // another request is in the middle of it right now, or one died between
+      // the two writes and nothing was ever going to finish the job: the
+      // customer has paid and has nothing, and every later attempt is told
+      // "settling" for ever.
+      //
+      // After a minute, assume nobody is coming and finish it here.
+      if (await claimedByUsAndStuck(env, signature, purpose)) {
+        // `null` for the wallet, not the one that asked. This order has already
+        // claimed this payment, so who sent it is settled -- and an order paid
+        // by scanning the code on another phone is the ordinary case, which
+        // would otherwise be reported as a mismatch every time the person who
+        // made it came back to the page. The poll passes null for this reason.
+        v = await verifyInvoice(env, null, signature, usdcUnits(b.total_usd), purpose, treasury,
+          { reference: b.reference, createdAt: b.created_at }, cut, true);
+        if (!v.ok) {
+          // The money is recorded against this order but the order cannot be
+          // honoured on the terms it was quoted. Nothing automatic can fix
+          // that, so it is said out loud rather than left reading 'settling'.
+          //
+          // Only for a real mismatch, and only once. A transaction that cannot
+          // be read at this moment says nothing: that is a reason to ask
+          // again, and saying it on every poll buried the real ones.
+          if (!retryableLookup(v.error)) await alertOnce(env, 'stuck:' + b.ref,
+            '⚠️ Stuck payment — ' + b.ref + ' — recorded against this order ' +
+            'but it cannot be finished: ' + v.error + '\nsignature ' + signature);
+          return { status: 'settling' };
+        }
+        // and fall through to the same updates a first settlement does: each
+        // is conditional on the status, so finishing twice is impossible.
+      } else {
+        return { status: 'settling' };
+      }
+    } else {
+      return { status: 'unpaid', error: v.error };
+    }
   }
 
   const now = Date.now();
   const late = b.status !== 'held';
-  const honoured = await env.DB.prepare(
-    'UPDATE ' + kind.table + " SET status = 'paid', signature = ?, paid_at = ?, wallet = COALESCE(wallet, ?) " +
+  // The statement is held in a variable: .bind.apply(null, ...) would call
+  // bind with the wrong `this` and the statement would not be the one bound.
+  const honourStmt = env.DB.prepare(
+    'UPDATE ' + kind.table + " SET status = 'paid', signature = ?, paid_at = ?, fee_taken = ?, " +
+    'wallet = COALESCE(wallet, ?) ' +
     "WHERE ref = ? AND (status = 'held' OR (status = 'expired' AND " +
     '(starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (' + kind.overlap + ')))))'
-  ).bind(signature, now, v.payer, b.ref, now, kind.endOf(b), b.starts_at).run();
+  );
+  const honoured = await honourStmt.bind.apply(
+    honourStmt, [signature, now, v.cutTaken || 0, v.payer, b.ref, now].concat(kind.overlapBinds(b))
+  ).run();
 
   if (honoured.meta.changes === 1) {
     await alert(env, kind.bookedAlert(b) +
@@ -4485,19 +5843,59 @@ async function settlePayment(env, kind, b, signature, wallet) {
     return { status: 'paid', late: late };
   }
 
-  const refunded = await env.DB.prepare(
-    'UPDATE ' + kind.table + " SET status = 'refund', signature = ?, paid_at = ?, wallet = COALESCE(wallet, ?) " +
-    "WHERE ref = ? AND status = 'expired'"
-  ).bind(signature, now, v.payer, b.ref).run();
+  // The debt goes in the SAME batch as the status change. Written afterwards
+  // and swallowed, a failed insert left the order saying 'refund' with our
+  // share recorded as taken, nothing owing, and nothing that ever repaired it.
+  const owedTo = v.paidFrom || v.payer;
+  const writes = [
+    env.DB.prepare(
+      'UPDATE ' + kind.table + " SET status = 'refund', signature = ?, paid_at = ?, fee_taken = ?, " +
+      'wallet = COALESCE(wallet, ?) ' +
+      "WHERE ref = ? AND status = 'expired'"
+    ).bind(signature, now, v.cutTaken || 0, v.payer, b.ref),
+  ];
+  if (v.cutTaken > 0) {
+    // Our share of a refunded order is money we are holding that is not ours.
+    // Written down rather than only mentioned in an alert, because an alert is
+    // read once and a debt lasts until it is paid. The worker holds no key and
+    // sends nothing: this is the list to send from by hand.
+    writes.push(env.DB.prepare(
+      'INSERT OR IGNORE INTO refunds_owed ' +
+      '(ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (' +
+      'SELECT 1 FROM ' + kind.table + " WHERE ref = ? AND status = 'refund' AND paid_at = ?)"
+    ).bind(b.ref, kind.purpose.replace(':', ''), b.site_slug || null, owedTo,
+      b.reference || null, v.cutTaken, b.fee_to || null, signature, now, b.ref, now));
+  }
+  const batched = await env.DB.batch(writes);
+  const refunded = batched[0];
   if (refunded.meta.changes !== 1) {
-    const cur = await env.DB.prepare('SELECT status FROM ' + kind.table + ' WHERE ref = ?').bind(b.ref).first();
+    const cur = await env.DB.prepare(
+      'SELECT status, signature FROM ' + kind.table + ' WHERE ref = ?'
+    ).bind(b.ref).first();
+    // Settled already, on THIS payment: somebody else got here first and did
+    // the right thing. Said quietly, because telling anyone to consider
+    // refunding a perfectly good order is how a good order gets refunded.
+    //
+    // Before resuming existed only one request could reach this point, since
+    // the rest lost the race to claim the payment and stopped at 'settling'.
+    // A resume has no claim to lose, so several can arrive together.
+    if (cur && cur.signature === signature &&
+        (cur.status === 'paid' || cur.status === 'confirmed' || cur.status === 'refund')) {
+      return { status: cur.status };
+    }
     await alert(env, '⚠️ Payment recorded for ' + b.ref + ' but it was already ' +
       (cur ? cur.status : 'gone') + ' — check whether a refund is owed. signature ' + signature);
     return { status: cur ? cur.status : 'unpaid' };
   }
-  await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC from ' + v.payer +
-    '\nPaid after the hold ended, and that time had been taken or had passed.\n' +
-    b.name + ' · ' + b.contact + '\nsignature ' + signature);
+  await alert(env, '💸 Refund needed — ' + b.ref + ' — $' + b.total_usd + ' USDC to ' + owedTo +
+    '\nPaid after the hold ended, and that time had been taken or had passed.' +
+    (v.cutTaken > 0
+      ? '\nTwo wallets hold it. The storefront owes ' +
+        ((usdcUnits(b.total_usd) - v.cutTaken) / 1e6).toFixed(6) + ' USDC from ' + treasury +
+        ', and we owe ' + (v.cutTaken / 1e6).toFixed(6) + ' — ours is on the refunds-owed list.'
+      : '') +
+    customerLine(b) + '\nsignature ' + signature);
   return { status: 'refund' };
 }
 
@@ -4522,12 +5920,19 @@ async function cartItems(env, ref) {
 /// being updated. Used by both passes below: testing it only in the first left
 /// a window in which a hold taken between the two statements was overwritten.
 /// Takes one bind, the current time.
+// Whether a late payment can still be honoured. Scoped to the site like the
+// guard above: without the last line a creator's booking at the same hour
+// sent a basket line of mine to refund, and mine sent theirs.
+//
+// IS, not =, because both sides are null for this site's own bookings and
+// null = null is not true in SQL.
 const STILL_FREE_BOOKING =
   "(status = 'expired' AND (starts_at IS NULL OR (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM bookings o WHERE o.status IN ('held','paid','confirmed') " +
   'AND o.starts_at IS NOT NULL AND o.ref <> bookings.ref ' +
   'AND o.starts_at < bookings.starts_at + COALESCE(bookings.minutes, 60) * 60000 ' +
-  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at))))';
+  'AND o.starts_at + COALESCE(o.minutes, 60) * 60000 > bookings.starts_at ' +
+  'AND o.site_slug IS bookings.site_slug))))';
 const STILL_FREE_BANNER =
   "(status = 'expired' AND (starts_at > ? AND NOT EXISTS (" +
   "SELECT 1 FROM banner_bookings o WHERE o.status IN ('held','paid') " +
@@ -4587,10 +5992,13 @@ async function refundUnhonourableLines(env, column, ref, signature) {
   if (bookings.meta.changes) {
     stuck.push(bookings.meta.changes + ' booking(s)');
     const rows = await env.DB.prepare(
-      'SELECT ref, type_id, starts_at FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
+      'SELECT ref, type_id, starts_at, site_slug FROM bookings WHERE ' + column + " = ? AND status = 'refund' AND paid_at = ?"
     ).bind(ref, now).all();
     for (const r of (rows && rows.results) || []) {
-      const t = bookingType(r.type_id);
+      // Named from the card it was sold off, so a creator's refund says the
+      // creator's service rather than whatever ours happens to call that id --
+      // and still says it after the service comes off the card.
+      const t = await soldTypeFor(env, r.site_slug || null, r.type_id);
       lines.push({ kind: 'booking', ref: r.ref, what: (t && t.name) || r.type_id || 'a booking', startsAt: r.starts_at || null });
     }
   }
@@ -4613,14 +6021,165 @@ async function refundUnhonourableLines(env, column, ref, signature) {
     }
   }
 
+  // Our share of the lines being sent back. A basket settles as 'paid' even
+  // when some of its lines could not be honoured, so without this the cart
+  // row kept the whole fee_taken, the creator's dashboard counted it, and
+  // nothing anywhere said we were holding money for a refunded line.
+  let owedBack = 0;
+  if (column === 'group_ref' && lines.length) {
+    owedBack = await oweShareOfLines(env, ref, lines, signature, now);
+  }
+
   if (stuck.length) {
     await alert(env, '💸 Refund needed — ' + ref + ' — ' + stuck.join(' and ') +
       ' paid for but no longer available.\n' +
       lines.map(function (l) { return '· ' + l.ref + ' — ' + l.what; }).join('\n') +
       '\nPaid after the hold ended, and that time had been ' +
-      'taken or had passed.\nsignature ' + signature);
+      'taken or had passed.' +
+      (owedBack > 0
+        ? '\nOur share of those lines, ' + (owedBack / 1e6).toFixed(6) +
+          ' USDC, is on the refunds-owed list and comes off what the storefront reads.'
+        : '') +
+      '\nsignature ' + signature);
   }
   return lines;
+}
+
+/// What we owe back on refunded basket lines, written down and taken off the
+/// basket's fee_taken in the same batch.
+///
+/// Apportioned by each line's share of the basket, floored, and never more
+/// than is left in the pot -- so repeated passes (repairPaidGroups runs every
+/// half hour) can only ever hand back what we actually took, and a basket
+/// whose every line is refunded gives all of it back rather than losing the
+/// remainder to rounding.
+async function oweShareOfLines(env, ref, lines, signature, now) {
+  const cart = await env.DB.prepare(
+    'SELECT ref, wallet, total_usd, fee_taken, fee_to, site_slug, reference FROM cart_groups WHERE ref = ?'
+  ).bind(ref).first();
+  const pot = (cart && cart.fee_taken) || 0;
+  if (!cart || pot <= 0) return 0;
+
+  const cartUnits = usdcUnits(cart.total_usd);
+  if (!(cartUnits > 0)) return 0;
+
+  // Who the money actually came from. The basket may have been made on a
+  // laptop and paid by scanning the code with a phone, which is the whole
+  // point of the code -- so the wallet that signed in is not necessarily the
+  // one owed a refund. Recorded against the payment itself; the basket's own
+  // wallet is the fallback for a row from before that was written down.
+  const paidBy = await env.DB.prepare(
+    'SELECT wallet FROM payments WHERE signature = ?'
+  ).bind(signature).first();
+  const owedTo = (paidBy && paidBy.wallet) || cart.wallet;
+
+  // What each refunded line cost, from its own table.
+  const priced = [];
+  for (const l of lines) {
+    const table = l.kind === 'banner' ? 'banner_bookings' : 'bookings';
+    const row = await env.DB.prepare(
+      'SELECT total_usd FROM ' + table + ' WHERE ref = ?'
+    ).bind(l.ref).first();
+    if (row) priced.push({ ref: l.ref, kind: l.kind, units: usdcUnits(row.total_usd) });
+  }
+  if (!priced.length) return 0;
+
+  // Is anything in this basket still standing? Counted as "not refunded",
+  // NOT as "paid": the refund pass runs BEFORE the good lines are marked
+  // paid, so a line that is perfectly fine still reads 'expired' here. Read
+  // as paid-or-nothing, a basket of two with one good line looked empty and
+  // the refunded line was handed the creator's entire cut.
+  const left = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM bookings WHERE group_ref = ? AND status != 'refund') + " +
+    "(SELECT COUNT(*) FROM banner_bookings WHERE group_ref = ? AND status != 'refund') AS n"
+  ).bind(ref, ref).first();
+  const nothingLeft = !left || left.n === 0;
+
+  // What this basket is already down for. A pass that started its tally at
+  // zero handed the rest of the pot to whatever it was looking at, so lines
+  // dealt with in two passes could total more than we ever took.
+  const already = await env.DB.prepare(
+    'SELECT COALESCE(SUM(usdc), 0) AS n FROM refunds_owed WHERE group_ref = ?'
+  ).bind(ref).first();
+
+  const writes = [];
+  let handedBack = (already && already.n) || 0;
+  const before = handedBack;
+  for (let i = 0; i < priced.length; i++) {
+    const line = priced[i];
+    let share = Math.floor((pot * line.units) / cartUnits);
+    if (nothingLeft && i === priced.length - 1) share = pot - handedBack;
+    if (share > pot - handedBack) share = pot - handedBack;
+    // A line too small to be worth a millionth of a dollar, or one that
+    // arrived after the pot was spent, is written down as owing nothing
+    // rather than skipped. Skipped, it had no row, so the sweep looking for
+    // lines without one would have found it again every half hour for ever.
+    if (share < 0) share = 0;
+    handedBack += share;
+    writes.push(env.DB.prepare(
+      'INSERT OR IGNORE INTO refunds_owed ' +
+      '(ref, kind, group_ref, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(line.ref, line.kind, ref, cart.site_slug || null, owedTo,
+      cart.reference || null, share, cart.fee_to || null, signature, now));
+  }
+  if (!writes.length) return 0;
+
+
+  // fee_taken is deliberately NOT reduced. It records what actually arrived,
+  // which is a fact about a transaction on chain and does not stop being true
+  // because we now owe some of it back. Subtracting here would have to happen
+  // exactly once, while these INSERTs are deliberately repeatable: a second
+  // pass would have taken the figure down twice and quietly understated it.
+  //
+  // So one place says what we owe -- this ledger -- and the figure a creator
+  // reads subtracts it from there. Repeating this whole function changes
+  // nothing, because every INSERT above is ignored the second time.
+  await env.DB.batch(writes);
+  return handedBack - before;
+}
+
+/// Debts for lines already sent back, which never got written.
+///
+/// The lines are set to 'refund' first and the ledger written after, so a
+/// failed write left a line refunded with nothing recorded -- and the retry
+/// only ever looked at 'expired' lines, so nothing saw it again. This finds a
+/// paid basket's refunded lines that have no debt and writes them, which is
+/// also why the apportioning above counts what is already there.
+async function oweMissingLineDebts(env, ref, signature) {
+  const rows = await env.DB.prepare(
+    "SELECT ref, 'booking' AS kind FROM bookings " +
+    "WHERE group_ref = ? AND status = 'refund' " +
+    'AND ref NOT IN (SELECT ref FROM refunds_owed) ' +
+    'UNION ALL ' +
+    "SELECT ref, 'banner' AS kind FROM banner_bookings " +
+    "WHERE group_ref = ? AND status = 'refund' " +
+    'AND ref NOT IN (SELECT ref FROM refunds_owed)'
+  ).bind(ref, ref).all();
+  const missing = (rows && rows.results) || [];
+  if (!missing.length) return 0;
+  const owed = await oweShareOfLines(env, ref, missing, signature, Date.now());
+  if (owed <= 0) return 0;
+
+  // Say it. The alert at refund time comes after the write that failed, so in
+  // the very case this repairs nobody was ever told -- the debt sat on the
+  // list correctly and the creator's own 99% went unmentioned too.
+  const cart = await env.DB.prepare(
+    'SELECT wallet, site_slug, total_usd FROM cart_groups WHERE ref = ?'
+  ).bind(ref).first();
+  const owedTo = await env.DB.prepare(
+    'SELECT buyer FROM refunds_owed WHERE group_ref = ? AND usdc > 0 ORDER BY created_at LIMIT 1'
+  ).bind(ref).first();
+  const theirs = (cart && cart.total_usd) || 0;
+  await alert(env, '💸 Refund needed — ' + ref + ' — written down late, after the first ' +
+    'attempt failed to record it.\n' +
+    missing.map(function (m) { return '· ' + m.ref + ' — ' + m.kind; }).join('\n') +
+    '\nOurs to send back: ' + (owed / 1e6).toFixed(6) + ' USDC' +
+    '\nTo: ' + ((owedTo && owedTo.buyer) || (cart && cart.wallet) || 'unknown') +
+    '\nThe rest of those lines is the storefront\'s to return' +
+    (theirs ? ' (basket total $' + theirs + ')' : '') + '.' +
+    '\nsignature ' + signature);
+  return owed;
 }
 
 async function markCartPaid(env, ref, signature) {
@@ -4757,6 +6316,25 @@ async function repairPaidGroups(env) {
     try { rows = await env.DB.prepare(sql).all(); } catch (e) { continue; }
     for (const r of rows.results || []) await passPaymentOn(env, kind, r.ref, r.signature);
   }
+
+  // Missing debts are a pass of their own, and it never calls passPaymentOn.
+  // Sharing the query above meant a basket could be selected only to have its
+  // paid lines announced all over again, every half hour. Only baskets we
+  // actually took a share of: with nothing taken there is nothing to owe.
+  let owing;
+  try {
+    owing = await env.DB.prepare(
+      "SELECT c.ref AS ref, c.signature AS signature FROM cart_groups c WHERE c.status = 'paid' " +
+      'AND c.fee_taken > 0 AND (' +
+      "EXISTS (SELECT 1 FROM bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed)) OR ' +
+      "EXISTS (SELECT 1 FROM banner_bookings WHERE group_ref = c.ref AND status = 'refund' " +
+      'AND ref NOT IN (SELECT ref FROM refunds_owed))) LIMIT 25'
+    ).all();
+  } catch (e) { owing = null; }
+  for (const r of ((owing && owing.results) || [])) {
+    await oweMissingLineDebts(env, r.ref, r.signature);
+  }
 }
 
 /// The payment page only watches while it is open. This finds payments made
@@ -4791,14 +6369,42 @@ async function reconcilePayments(env) {
 /// Crediting a paid purchase. The UPDATE is the lock: only the caller that
 /// flips it off 'held' credits anything, so the page's confirm and the sweep
 /// arriving together cannot credit twice.
+/// One batch, or the buyer loses the points.
+///
+/// This used to mark the purchase paid, then credit the points as a separate
+/// write. A failure in between left a purchase saying 'paid' for thousands of
+/// points and a balance of nothing -- permanently, because every repair path
+/// skips a row that already says paid.
+///
+/// So the credit, the event and the status change go together, and each of the
+/// first two is conditional on the purchase being one this call is actually
+/// settling. The player row is made first: it has to exist before anything
+/// adds to it, and creating it twice does nothing.
 async function creditPointPurchase(env, row, signature) {
-  const paid = await env.DB.prepare(
-    "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
-    "WHERE ref = ? AND status IN ('held','expired')"
-  ).bind(signature, Date.now(), row.ref).run();
-  if (paid.meta.changes !== 1) return false;
   await ensurePlayer(env, row.wallet);
-  await addPoints(env, row.wallet, 'purchase', row.points, row.points);
+  const now = Date.now();
+
+  // In one batch, so either all of it lands or none of it does -- and each
+  // write conditional on the purchase still being unsettled, so when two
+  // requests reach here at once only the one that flips the status credits
+  // anything.
+  const unsettled = "(SELECT 1 FROM point_purchases WHERE ref = ? AND status IN ('held','expired'))";
+  const done = await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE players SET points = points + ?, bought = bought + ?, updated_at = ? ' +
+      'WHERE wallet = ? AND EXISTS ' + unsettled
+    ).bind(row.points, row.points, now, row.wallet, row.ref),
+    env.DB.prepare(
+      'INSERT INTO events (wallet, type, points, ts) SELECT ?, ?, ?, ? WHERE EXISTS ' + unsettled
+    ).bind(row.wallet, 'purchase', row.points, now, row.ref),
+    env.DB.prepare(
+      "UPDATE point_purchases SET status = 'paid', signature = ?, paid_at = ? " +
+      "WHERE ref = ? AND status IN ('held','expired')"
+    ).bind(signature, now, row.ref),
+  ]);
+  // The status change is the one that says whether this call is the one that
+  // settled it.
+  if (done[2].meta.changes !== 1) return false;
   await alert(env, '🪙 Points bought — ' + row.ref + ' — $' + row.usd + ' for ' +
     row.points + ' points\n' + row.wallet);
   return true;
@@ -4822,8 +6428,22 @@ async function reconcilePointPurchases(env) {
       // Checked against the chain exactly as the page's confirm checks it: the
       // right payer, the exact amount, tagged with this purchase. Nothing here
       // trusts the fact that a payment merely mentions the reference.
-      const v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+      let v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
         'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+      // A purchase this sweep itself claimed on an earlier run, and never
+      // finished crediting, would otherwise be refused here for ever.
+      if (!v.ok && await claimedByUsAndStuck(env, sig, 'points:' + row.ref)) {
+        v = await verifyInvoice(env, row.wallet, sig, usdcUnits(row.usd),
+          'points:' + row.ref, env.TREASURY_WALLET,
+          { reference: row.reference, createdAt: row.created_at }, null, true);
+        // Said here too. Nobody is watching a sweep, so a purchase that can
+        // never be finished would otherwise be silent for ever.
+        if (!v.ok && !retryableLookup(v.error)) {
+          await alertOnce(env, 'stuck:' + row.ref,
+            '⚠️ Stuck points purchase — ' + row.ref + ' — paid for but it ' +
+            'cannot be finished: ' + v.error + '\nsignature ' + sig);
+        }
+      }
       if (v.ok) { await creditPointPurchase(env, row, sig); break; }
     }
   }
@@ -5031,8 +6651,12 @@ async function calendarSync(env, kindName, ref) {
     const row = await env.DB.prepare('SELECT * FROM bookings WHERE ref = ?').bind(ref).first();
     if (!row || !row.starts_at) return { ok: false, skipped: 'nothing to schedule' };
     if (row.status !== 'paid' && row.status !== 'confirmed') return { ok: false, skipped: row.status };
+    // This is my own Google Calendar. A creator's customer -- their name,
+    // their contact, what they wrote in the brief -- has no business on it,
+    // and the creator has not asked me to keep their diary.
+    if (row.site_slug) return { ok: false, skipped: 'a creator site keeps its own diary' };
 
-    const type = bookingType(row.type_id);
+    const type = await soldTypeFor(env, row.site_slug || null, row.type_id);
     const body = gcalEvent(row, type);
     const token = await gcalToken(env);
     const cal = encodeURIComponent(env.GCAL_CALENDAR_ID);
@@ -5294,8 +6918,8 @@ async function redeemCredit(env, row, type, startsAt, status, holdUntil) {
   const inserted = await env.DB.prepare(
     'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
     'discount_pct, total_usd, status, hold_until, name, contact, brief, created_at, reference, ' +
-    'site_slug, bundle_ref) ' +
-    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
+    'site_slug, bundle_ref, pay_to) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
   ).bind(...[
     ref, row.wallet, type.id, type.mode, slot, type.minutes,
     // Already paid for inside the bundle. Carrying the per-session price here
@@ -5303,8 +6927,12 @@ async function redeemCredit(env, row, type, startsAt, status, holdUntil) {
     // up, which is exactly what a revenue report does.
     0, 0, 0, 0,
     status, holdUntil,
-    row.name, row.contact, row.brief, now, newReference(), row.site_slug, row.ref
-  ].concat(slot ? [slot + type.minutes * 60000, slot] : [])).run();
+    // Nothing is owed on a redeemed credit, but it is carried anyway so every
+    // row answers the same question the same way.
+    row.name, row.contact, row.brief, now, newReference(), row.site_slug, row.ref, row.pay_to || null
+    // No fee columns on purpose: a redeemed credit costs nothing, so there is
+    // nothing to take one per cent of. The bundle it came from paid ours.
+  ].concat(slot ? [slot + type.minutes * 60000, slot, row.site_slug || null, row.site_slug || null] : [])).run();
   if (inserted.meta.changes !== 1) return null;
   return ref;
 }
@@ -5509,9 +7137,164 @@ function trendingFrom(body, window) {
   return out;
 }
 
+// "What's moving" on the Swap tab. Its filters are only honest over a wide
+// list: the ten trending pools re-sorted would not be the top gainers.
+// Three pages of the busiest pools plus the trending page, once per run, and
+// every window comes from the same answer, so it costs what trending did.
+const MOVERS_PATHS = [1, 2, 3].map(function (n) {
+  return '/networks/solana/pools?sort=h24_volume_usd_desc&page=' + n + '&include=base_token';
+}).concat('/networks/solana/trending_pools?duration=24h&include=base_token');
+// Twice the trending floor: a thin pool can be walked to the top of a list
+// of gainers for very little money.
+const MOVERS_MIN_LIQUIDITY = 100000;
+
+/// The other side of a pool from `mint`, when that side is SOL or a dollar.
+/// Depth against anything else means nothing: worthless tokens are paired with
+/// each other, or with SOL at a made-up price, and claim billion-dollar pools.
+function poolAnchored(p, mint) {
+  const sides = ['base_token', 'quote_token'].map(function (name) {
+    const link = p.relationships && p.relationships[name] && p.relationships[name].data;
+    return String((link && link.id) || '').replace('solana_', '');
+  });
+  return sides.indexOf(mint) >= 0 && sides.some(function (s) {
+    return s !== mint && (DOLLAR_MINTS.indexOf(s) >= 0 || (s === SOL_MINT && mint !== SOL_MINT));
+  });
+}
+
+/// One row per token across every page, keeping its deepest pool.
+function moversFrom(bodies) {
+  const best = {};
+  for (const body of bodies) {
+    const tokens = {};
+    for (const inc of (body && body.included) || []) {
+      if (inc && inc.type === 'token' && inc.attributes) tokens[inc.id] = inc.attributes;
+    }
+    for (const p of (body && body.data) || []) {
+      const a = p.attributes || {};
+      const link = p.relationships && p.relationships.base_token && p.relationships.base_token.data;
+      const base = link && tokens[link.id];
+      if (!base || !isWallet(base.address) || base.address === SOL_MINT || !poolAnchored(p, base.address)) continue;
+      const liquidity = marketNum(a.reserve_in_usd);
+      const price = marketNum(a.base_token_price_usd);
+      if (!(liquidity >= MOVERS_MIN_LIQUIDITY) || !(price > 0)) continue;
+      const windows = function (from) {
+        const out = {};
+        for (const w of Object.keys(MARKET_WINDOWS)) out[w] = marketNum(from && from[MARKET_WINDOWS[w]]);
+        return out;
+      };
+      const change = windows(a.price_change_percentage);
+      // Dollar coins are always among the busiest and never move.
+      if (Math.abs(price - 1) < 0.02 && Math.abs(change['24h'] || 0) < 1) continue;
+      const opened = Date.parse(a.pool_created_at || '');
+      const createdAt = isFinite(opened) ? opened : null;
+      const have = best[base.address];
+      // A token that moved to a new pool is not a new token.
+      const oldest = have && have.createdAt !== null && (createdAt === null || have.createdAt < createdAt)
+        ? have.createdAt : createdAt;
+      if (have && have.liquidity >= liquidity) { have.createdAt = oldest; continue; }
+      best[base.address] = {
+        mint: base.address,
+        symbol: String(base.symbol || '').slice(0, 16),
+        name: String(base.name || '').slice(0, 40),
+        icon: /^https:\/\//.test(base.image_url || '') && !/missing/.test(base.image_url) ? base.image_url : null,
+        pool: isWallet(a.address) ? a.address : null,
+        price: price, change: change, volume: windows(a.volume_usd),
+        liquidity: liquidity, createdAt: oldest
+      };
+    }
+  }
+  return Object.values(best);
+}
+
+async function fetchMovers(env) {
+  const bodies = [];
+  for (const path of MOVERS_PATHS) bodies.push(await gtFetch(env, path));
+  const list = moversFrom(bodies);
+  if (!list.length) throw new Error('no movers');
+  return list;
+}
+
 async function marketGet(env, key) {
   const row = await env.DB.prepare('SELECT body, fetched_at FROM market_cache WHERE k = ?').bind(key).first();
   return row ? { value: JSON.parse(row.body), at: row.fetched_at } : null;
+}
+
+async function marketPut(env, key, value) {
+  const at = Date.now();
+  await env.DB.prepare(
+    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
+  ).bind(key, JSON.stringify(value), at).run();
+  return { value: value, at: at };
+}
+
+const CHART_FRESH_MS = 60 * 60000;
+const CHART_CRON_MS = 45 * 60000;               // so the cron renews SOL before a visitor has to
+const CHART_STALE_MS = 6 * 3600000;
+const NO_POOL_MS = 86400000;                    // how long "this token has no pool" is believed
+
+/// Hourly closing prices as [seconds, price], oldest first. A candle is stamped
+/// with its opening and priced at its close, so it is moved on to its close.
+function chartFrom(body, now) {
+  const list = body && body.data && body.data.attributes && body.data.attributes.ohlcv_list;
+  const sec = Math.floor(now / 1000);
+  return (Array.isArray(list) ? list : []).filter(function (c) {
+    return Array.isArray(c) && isFinite(c[0]) && c[0] <= sec && c[0] >= sec - 30 * 86400 && isFinite(c[4]) && c[4] > 0;
+  }).map(function (c) {
+    return [Math.min(c[0] + 3600, sec), Number(Number(c[4]).toPrecision(6))];
+  }).sort(function (a, b) { return a[0] - b[0]; });
+}
+
+/// A month of prices for one token, shared by everybody who looks at it. One
+/// call answers the day, the week and the month, at most once an hour. When
+/// the day's calls are spent the last copy is served, and then none.
+async function chartRead(env, mint, cron) {
+  let have = null;
+  try { have = await marketGet(env, 'chart:' + mint); } catch (e) { return null; }
+  if (have && Date.now() - have.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return have;
+  const kept = have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  // An answer with no prices leaves the old chart up; do not ask again for every visitor.
+  const tried = kept && await marketGet(env, 'chart:tried:' + mint);
+  if (tried && Date.now() - tried.at < (cron ? CHART_CRON_MS : CHART_FRESH_MS)) return kept;
+  const movers = await marketGet(env, 'movers');
+  const row = ((movers && movers.value) || []).find(function (t) { return t.mint === mint; });
+  const known = row || SWAP_TOKENS.some(function (t) { return t.mint === mint; });
+  const spent = async function () {
+    if (cron) return false;
+    return (!known && await rateLimited(null, env, 'market:stranger', null)) ||
+      await rateLimited(null, env, 'market:daily', null);
+  };
+  try {
+    let pool = row && row.pool;
+    if (!pool) {
+      let saved = await marketGet(env, 'pool:' + mint);
+      // A token we list has a pool, so an answer that says otherwise is asked again.
+      if (saved && !saved.value && Date.now() - saved.at >= (known ? CHART_CRON_MS : NO_POOL_MS)) saved = null;
+      pool = saved && saved.value;
+      if (!saved) {
+        if (await spent()) return kept;
+        const found = await gtFetch(env, '/networks/solana/tokens/' + mint + '/pools?page=1');
+        const best = ((found && found.data) || []).filter(function (p) { return poolAnchored(p, mint); })
+          .map(function (p) { return p.attributes || {}; })
+          .sort(function (a, b) { return Number(b.reserve_in_usd || 0) - Number(a.reserve_in_usd || 0); })[0];
+        pool = best && isWallet(best.address) ? best.address : null;
+        await marketPut(env, 'pool:' + mint, pool);
+      }
+    }
+    // An empty answer does not wipe a chart that is still recent enough to show.
+    const drawn = kept && kept.value.length ? kept : null;
+    if (!pool) return drawn || await marketPut(env, 'chart:' + mint, []);
+    if (await spent()) return kept;
+    const body = await gtFetch(env, '/networks/solana/pools/' + pool +
+      '/ohlcv/hour?aggregate=1&limit=720&currency=usd&token=' + mint);
+    const points = chartFrom(body, Date.now());
+    if (points.length || !drawn) return await marketPut(env, 'chart:' + mint, points);
+    await marketPut(env, 'chart:tried:' + mint, 1);
+    return drawn;
+  } catch (e) {
+    await logError(env, 'market', 'chart: ' + (e && e.message));
+    return kept;
+  }
 }
 
 async function refreshMarketKey(env, key) {
@@ -5522,27 +7305,36 @@ async function refreshMarketKey(env, key) {
       '?include_24hr_price_change=true&include_24hr_vol=true&include_market_cap=true'));
     // an empty price list is a broken answer, not a market with no prices
     if (!value.length) throw new Error('no token prices');
+  } else if (key === 'movers') {
+    value = await fetchMovers(env);
   } else {
     const window = key.slice('trending:'.length);
     if (!MARKET_WINDOWS[window]) throw new Error('unknown window');
     value = trendingFrom(await gtFetch(env, '/networks/solana/trending_pools?duration=' + window +
       '&include=base_token,quote_token,dex'), window);
   }
-  const at = Date.now();
-  await env.DB.prepare(
-    'INSERT INTO market_cache (k, body, fetched_at) VALUES (?, ?, ?) ' +
-    'ON CONFLICT(k) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at'
-  ).bind(key, JSON.stringify(value), at).run();
-  return { value: value, at: at };
+  return marketPut(env, key, value);
 }
 
-/// Every snapshot, one after another: four small calls every half hour.
+/// The snapshots the site reads, four small calls every half hour and SOL's
+/// chart every hour. The token
+/// and trending snapshots are only for pages opened before "What's moving"
+/// replaced them, so they are refreshed when one of those asks.
 async function refreshMarket(env) {
-  const keys = ['tokens'].concat(Object.keys(MARKET_WINDOWS).map(function (w) { return 'trending:' + w; }));
-  for (const key of keys) {
-    try { await refreshMarketKey(env, key); }
-    catch (e) { await logError(env, 'market', key + ': ' + (e && e.message)); }
-  }
+  try { await refreshMarketKey(env, 'movers'); }
+  catch (e) { await logError(env, 'market', 'movers: ' + (e && e.message)); }
+  // The pair the page opens on, so its chart never depends on the day's budget.
+  await chartRead(env, SOL_MINT, true);
+}
+
+/// "What's moving", from the cron alone: four calls a time is too many to let a
+/// page view retry while the provider is half down. Hours-old moves are not
+/// what is moving, so an old list is not served.
+async function moversRead(env) {
+  try {
+    const have = await marketGet(env, 'movers');
+    return have && Date.now() - have.at < CHART_STALE_MS ? have : null;
+  } catch (e) { return null; }
 }
 
 /// The snapshot, refreshed live only when it is missing or stale and the
@@ -5552,6 +7344,7 @@ async function marketRead(env, key) {
   try { have = await marketGet(env, key); } catch (e) { /* table missing or D1 down */ }
   if (have && Date.now() - have.at < MARKET_FRESH_MS) return have;
   if (await rateLimited(null, env, 'market:refresh', null)) return have;
+  if (await rateLimited(null, env, 'market:daily', null)) return have;
   try { return await refreshMarketKey(env, key); }
   catch (e) {
     await logError(env, 'market', key + ': ' + (e && e.message));
@@ -5559,7 +7352,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, marketTokensFrom, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -5568,6 +7361,9 @@ export default {
     // analytics first: a failure here is logged, never fatal, and must not
     // stop the health check from running
     ctx.waitUntil(refreshAnalytics(env).catch(function () {}));
+    ctx.waitUntil(expireHolds(env));
+    ctx.waitUntil(applyDuePayoutChanges(env));
+    ctx.waitUntil(sweepExpired(env));
     // record site swaps first, then pay out a closed week from complete numbers
     // Swaps the browser could not finish come first: the fee-account scan below
     // only ever sees swaps that paid a fee into a watched account, so a swap
@@ -5631,34 +7427,9 @@ export default {
     }
 
     try {
-      ctx.waitUntil(sweepExpired(env));
-      // An abandoned checkout must not hold a slot hostage. For the ad slot this
-      // matters even more: the next campaign starts when the last held or paid
-      // one ends, so one abandoned four-week hold would push every later
-      // advertiser back four weeks, for good.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE bookings SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE banner_bookings SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      // The lines inside a basket expire on their own hold_until above, which
-      // the basket extended to its own. This retires the basket with them, so
-      // an abandoned one is not left looking live.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE cart_groups SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      // A bundle holds no hour itself, but the sessions scheduled against it
-      // do — those expire on the line above, and this retires the bundle with
-      // them so an abandoned one is not left looking live.
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE bundles SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-      ctx.waitUntil(env.DB.prepare(
-        "UPDATE point_purchases SET status = 'expired' WHERE status = 'held' AND hold_until < ?"
-      ).bind(Date.now()).run().catch(function () {}));
-
-
+      // The front door: refuse a flood before it touches the database.
+      const ip = ipKey(request.headers.get('CF-Connecting-IP'));
+      if (await edgeRefused(env.RL_GATE, 'gate:' + ip)) return tooMany(request, env);
 
       // public routes are limited by IP before any work is done
       if (path === '/api/img' || path === '/api/leaderboard' ||
@@ -5690,7 +7461,11 @@ export default {
           path === '/api/swap/history' || path === '/api/swap/token' ||
           path === '/api/swap/leaderboard' ||
           path === '/api/market/tokens' || path === '/api/market/trending' ||
+          path === '/api/market/movers' || path === '/api/market/chart' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
+          // The prefix is deliberate: a new site route cannot be added
+          // without a limit by forgetting a line here.
+          path.startsWith('/api/site/') ||
           // Covers record and history too; the prefix is deliberate so a new
           // Reflect route cannot be added without a limit by forgetting a line.
           path.startsWith('/api/reflect/') ||
@@ -5701,8 +7476,28 @@ export default {
           // Announcements are public, so the read is open to anyone. The rule
           // is keyed on the exact path, which is why it is named here rather
           // than only declared above.
-          path === '/api/announcements') {
+          path === '/api/announcements' ||
+          path === '/api/health' ||
+          path === '/api/profile' || path.startsWith('/api/profile/') ||
+          path === '/api/wishlist' || path.startsWith('/api/wishlist/')) {
         if (await rateLimited(request, env, path, null)) return tooMany(request, env);
+      }
+      // The prefix is deliberate: every /api/pay/ route builds a payment
+      // transaction, and one added later cannot slip past this by not being
+      // named. Counted under one rule, since a scan is a GET then a POST.
+      if (path.startsWith('/api/pay/')) {
+        // Counted against the order being paid, so a crowd on one address does
+        // not lock each other out, and against the address as well so it still
+        // cannot work through orders without limit.
+        const payRef = path.split('/').slice(4, 5)[0] || '';
+        if (await rateLimited(request, env, 'pay:request', payRef.slice(0, 40))) {
+          return tooMany(request, env);
+        }
+        if (await rateLimited(request, env, 'pay:any', null)) return tooMany(request, env);
+      }
+      // One announcement, or the "seen" mark: counted with the list itself.
+      if (path.startsWith('/api/announcements/')) {
+        if (await rateLimited(request, env, '/api/announcements', null)) return tooMany(request, env);
       }
 
       // Every admin route, throttled before the token is even looked at, so the
@@ -5710,6 +7505,8 @@ export default {
       if (path.startsWith('/api/admin/')) {
         if (await rateLimited(request, env, 'admin:*', null)) return tooMany(request, env);
       }
+
+      await expireHoldsIfDue(env, path);
 
       // ── the money pause switch: flip it, read it, and enforce it ──
       if (path === '/api/admin/pause') {
@@ -5737,7 +7534,10 @@ export default {
           since: row ? new Date(row.ts).toISOString() : null
         });
       }
-      if (MONEY_ROUTES.has(path) && await moneyPaused(env)) {
+      // The prefix as well as the exact names: /api/pay/<kind>/<ref> never
+      // matches a Set of fixed paths, so with the pause ON a hold was refused
+      // while a scanned QR still handed back a transaction to sign.
+      if ((MONEY_ROUTES.has(path) || path.startsWith('/api/pay/')) && await moneyPaused(env)) {
         return json(request, env, { error: PAUSED_MESSAGE, code: 'paused' }, 503);
       }
 
@@ -6107,6 +7907,119 @@ export default {
         return json(request, env, { ok: true });
       }
 
+      // ── what we owe buyers back ──
+      //
+      // A split payment refunded leaves our share in the treasury. Nothing
+      // here sends it: the worker holds no key. This is the list to send from
+      // by hand, and a debt is closed only against a transaction that really
+      // happened.
+      if (path === '/api/admin/refunds' && request.method === 'GET') {
+        if (!tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) {
+          return json(request, env, { error: 'not authorised' }, 401);
+        }
+        const rows = await env.DB.prepare(
+          // usdc > 0: a line whose share floored to nothing is recorded so the
+          // repair sweep stops looking for it, not because anybody is owed it.
+          'SELECT * FROM refunds_owed WHERE returned_at IS NULL AND usdc > 0 ORDER BY created_at'
+        ).all();
+        const list = (rows.results || []).map(function (r) {
+          return {
+            ref: r.ref, kind: r.kind, site: r.site_slug, buyer: r.buyer,
+            reference: r.reference, usdc: r.usdc,
+            usd: Math.round(r.usdc / 10000) / 100,
+            paidSignature: r.signature, since: r.created_at,
+          };
+        });
+        const owed = list.reduce(function (n, r) { return n + r.usdc; }, 0);
+        return json(request, env, {
+          refunds: list,
+          owedUsdc: owed,
+          owedUsd: Math.round(owed / 10000) / 100,
+          from: env.TREASURY_WALLET || null,
+          payIn: 'USDC',
+        });
+      }
+
+      if (path === '/api/admin/refunds/returned' && request.method === 'POST') {
+        if (!tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) {
+          return json(request, env, { error: 'not authorised' }, 401);
+        }
+        const body = await request.json().catch(function () { return {}; });
+        const ref = String(body.ref || '').trim().slice(0, 40);
+        const signature = String(body.signature || '').trim();
+        if (!ref || !signature) return json(request, env, { error: 'ref and signature are both needed' }, 400);
+
+        const owed = await env.DB.prepare('SELECT * FROM refunds_owed WHERE ref = ?').bind(ref).first();
+        if (!owed) return json(request, env, { error: 'nothing owed on that ref' }, 404);
+        if (owed.returned_at) {
+          return json(request, env, {
+            error: 'that one was already marked returned',
+            returnedAt: owed.returned_at, signature: owed.returned_signature,
+          }, 409);
+        }
+
+        // Checked on chain, not taken on trust: a debt marked paid is a debt
+        // nobody looks at again, so the only thing that may close one is a
+        // transaction that really sent OUR share back to the buyer.
+        //
+        // Read with our wallet as the second owner, so the same fetch shows
+        // both sides: what the buyer received, and what left us.
+        const ours = owed.fee_to || env.TREASURY_WALLET || null;
+        const seen = await inspectPayment(env, signature, owed.buyer, ours ? [ours] : null);
+        if (!seen.found) return json(request, env, { error: 'that transaction is not on chain' }, 409);
+        // A FAILED transaction is still "found", with an error on it and no
+        // amounts. Without this, `undefined < owed.usdc` is false and a
+        // transaction that moved nothing closed the debt.
+        if (seen.error) {
+          return json(request, env, { error: 'that transaction failed on chain' }, 409);
+        }
+        // Exactly, not at least. More than the debt is somebody else's money
+        // riding along, and this is the record of what WE returned.
+        if (seen.usdc !== owed.usdc) {
+          return json(request, env, {
+            error: 'that transaction sent ' + seen.usdc + ' micro-USDC to the buyer, not ' + owed.usdc,
+          }, 409);
+        }
+        // And it came from us. Any transfer to the buyer counted before, so a
+        // single payment from the CREATOR -- the 99% they owe, which this does
+        // not cover -- closed our debt as well.
+        if (ours && !(seen.to && seen.to[ours] <= -owed.usdc)) {
+          return json(request, env, { error: 'that transaction did not come from our wallet' }, 409);
+        }
+        // Later than the debt, allowing for clocks that disagree. A payment
+        // made before the debt existed cannot be the one that settled it.
+        if (seen.blockTime !== null && seen.blockTime < owed.created_at - INVOICE_CLOCK_SKEW_MS) {
+          return json(request, env, { error: 'that transaction is older than the debt' }, 409);
+        }
+
+        // Once, and once across every debt. The conditions are the record's
+        // own state and the signature being unspent, both inside the one
+        // UPDATE, so two requests racing cannot both close it -- and one
+        // transaction cannot close two debts to the same buyer, which it did.
+        const closed = await env.DB.prepare(
+          'UPDATE refunds_owed SET returned_at = ?, returned_signature = ? ' +
+          'WHERE ref = ? AND returned_at IS NULL ' +
+          'AND NOT EXISTS (SELECT 1 FROM refunds_owed WHERE returned_signature = ?)'
+        ).bind(Date.now(), signature, ref, signature).run();
+        if (closed.meta.changes !== 1) {
+          const used = await env.DB.prepare(
+            'SELECT ref FROM refunds_owed WHERE returned_signature = ?'
+          ).bind(signature).first();
+          return json(request, env, {
+            error: used && used.ref !== ref
+              ? 'that transaction has already closed another refund'
+              : 'that one has already been marked returned',
+          }, 409);
+        }
+        // Nothing to undo in the earnings figures: a refunded order's status
+        // is 'refund', and those totals only ever count rows that are paid or
+        // confirmed -- so neither its price nor our share of it was ever
+        // counted as income in the first place.
+        await alert(env, '↩️ Refund returned — ' + ref + ' — ' +
+          (owed.usdc / 1e6).toFixed(6) + ' USDC to ' + owed.buyer + '\nsignature ' + signature);
+        return json(request, env, { ok: true, returned: owed.usdc });
+      }
+
       if (path === '/api/admin/banner' && request.method === 'GET') {
         const auth = request.headers.get('Authorization') || '';
         if (!tokenMatches(auth, env.ADMIN_TOKEN)) {
@@ -6356,6 +8269,18 @@ export default {
       }
 
       if (path === '/api/store' && request.method === 'GET') {
+        const site = siteOf(url, null);
+        if (site) {
+          // Not cached at the edge. The cache key below is built from a fixed
+          // path, so a cached creator shop would be served to every other
+          // site -- and this read is one cheap query, not an outside feed.
+          const products = await siteProducts(env, site);
+          return json(request, env, {
+            // Null, never mine: a creator who has listed nothing has an empty
+            // shop. `products` is the list the page draws.
+            product: null, products: products, empty: products.length === 0
+          });
+        }
         const cache = caches.default;
         const key = new Request(new URL('/api/store', url.origin).toString(), request);
         const hit = await cache.match(key);
@@ -6365,7 +8290,10 @@ export default {
         // Worth a line in the log every time the feed is still refusing us, so
         // "the numbers are hand-kept" does not quietly become permanent.
         if (!product.live) await logError(env, 'store.feed', product.why || 'using fallback');
-        const res = json(request, env, { product: product });
+        // `products` as well as `product`, so a page can read the same shape
+        // whichever shop it is drawing. `product` stays for what already
+        // reads it.
+        const res = json(request, env, { product: product, products: [product], empty: false });
         const cached = new Response(res.body, res);
         cached.headers.set('Cache-Control', 'public, max-age=600');
         ctx.waitUntil(cache.put(key, cached.clone()));
@@ -6468,8 +8396,9 @@ export default {
       // which is most of what was using up the rate limit that then took the
       // quotes down with it. Fifteen seconds is invisible on an estimate.
       // ── public: market data (GeckoTerminal snapshots, see MARKET DATA) ──
-      if ((path === '/api/market/tokens' || path === '/api/market/trending') && request.method === 'GET') {
-        let key = 'tokens';
+      if ((path === '/api/market/tokens' || path === '/api/market/trending' || path === '/api/market/movers') &&
+          request.method === 'GET') {
+        let key = path === '/api/market/movers' ? 'movers' : 'tokens';
         let window = null;
         if (path === '/api/market/trending') {
           window = String(url.searchParams.get('window') || '24h');
@@ -6481,13 +8410,32 @@ export default {
         const hit = await cache.match(cacheKey);
         if (hit) return json(request, env, await hit.json());
 
-        const snap = await marketRead(env, key);
+        const snap = key === 'movers' ? await moversRead(env) : await marketRead(env, key);
         if (!snap) return json(request, env, { error: 'market data is unavailable right now' }, 503);
         const body = window
           ? { window: window, pools: snap.value, at: snap.at, source: 'GeckoTerminal' }
-          : { tokens: snap.value, at: snap.at, source: 'GeckoTerminal' };
+          : key === 'movers'
+            ? { movers: snap.value, at: snap.at, source: 'GeckoTerminal' }
+            : { tokens: snap.value, at: snap.at, source: 'GeckoTerminal' };
         ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(body), {
           headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }
+        })));
+        return json(request, env, body);
+      }
+
+      if (path === '/api/market/chart' && request.method === 'GET') {
+        const mint = String(url.searchParams.get('mint') || '');
+        if (!isWallet(mint)) return json(request, env, { error: 'unknown token' }, 400);
+        const cache = caches.default;
+        const cacheKey = new Request('https://chart.cache/' + BUILD + '/' + mint);
+        const hit = await cache.match(cacheKey);
+        if (hit) return json(request, env, await hit.json());
+        const snap = await chartRead(env, mint);
+        // No chart is an answer too, held as long, so a token without one is
+        // not asked about again by every visitor.
+        const body = { points: snap ? snap.value : [], at: snap ? snap.at : null, source: 'GeckoTerminal' };
+        ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(body), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' }
         })));
         return json(request, env, body);
       }
@@ -6549,11 +8497,14 @@ export default {
           }, 429);
         }
 
+        if (await rateLimited(request, env, 'email:global', null)) return tooMany(request, env);
+
         const code = newCode();
+        const codeId = newId('c');
         const now = Date.now();
         await env.DB.prepare(
           'INSERT INTO email_codes (id, email, code_hash, expires, created_at) VALUES (?, ?, ?, ?, ?)'
-        ).bind(newId('c'), email, await hashCode(code), now + CODE_TTL_MS, now).run();
+        ).bind(codeId, email, await hashCode(code), now + CODE_TTL_MS, now).run();
 
         const out = await sendEmail(env, {
           to: email,
@@ -6565,6 +8516,8 @@ export default {
         // would wait for mail that is never coming. Said plainly, so this reads
         // as "not switched on yet" rather than "something went wrong".
         if (!out.sent) {
+          // Nobody received it, so nobody should be able to guess it.
+          await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(codeId).run();
           return json(request, env, {
             error: out.reason === 'no-sender'
               ? 'Signing up by email is not switched on yet. Connect a wallet for now.'
@@ -6590,15 +8543,24 @@ export default {
           'ORDER BY created_at DESC LIMIT 1'
         ).bind(email, Date.now()).first();
         if (!row) return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
-        if (row.tries >= MAX_CODE_TRIES) {
+        // The try is spent in the same statement that checks one is left, so
+        // guesses sent together cannot all read the count before any raises it.
+        const counted = await env.DB.prepare(
+          'UPDATE email_codes SET tries = tries + 1 WHERE id = ? AND used = 0 AND tries < ?'
+        ).bind(row.id, MAX_CODE_TRIES).run();
+        if (!counted.meta || counted.meta.changes !== 1) {
           return json(request, env, { error: 'Too many tries on that code. Ask for a new one.' }, 429);
         }
         if (row.code_hash !== await hashCode(code)) {
-          await env.DB.prepare('UPDATE email_codes SET tries = tries + 1 WHERE id = ?').bind(row.id).run();
           return json(request, env, { error: 'That code is not right.' }, 400);
         }
         // Spent whatever happens next, so one code can never be replayed.
-        await env.DB.prepare('UPDATE email_codes SET used = 1 WHERE id = ?').bind(row.id).run();
+        const spent = await env.DB.prepare(
+          'UPDATE email_codes SET used = 1 WHERE id = ? AND used = 0'
+        ).bind(row.id).run();
+        if (!spent.meta || spent.meta.changes !== 1) {
+          return json(request, env, { error: 'That code has expired. Ask for a new one.' }, 400);
+        }
 
         const now = Date.now();
         const site = siteOf(url, body);
@@ -6945,8 +8907,20 @@ export default {
       if (path === '/api/wishlist' && request.method === 'GET') {
         const site = siteOf(url, null);
         const rows = await env.DB.prepare(
-          'SELECT w.id, w.kind, w.url, w.title, w.note, w.country, w.created_at, ' +
-          '       p.handle, p.display ' +
+          // The picture itself is deliberately NOT selected. At the old cap a
+          // full list could have run to tens of megabytes in one response,
+          // and every byte of it was read out of D1 on every page load. Each
+          // picture now has its own cacheable address instead, so the browser
+          // fetches it once and never again.
+          // photo_v is a fingerprint of the picture: its length and its last
+          // few characters. Cheap to select, and it changes when the picture
+          // changes and at no other time. Deliberately not updated_at, which
+          // changes when the price does -- throwing away a good cached copy --
+          // and does not change when two edits land in the same millisecond.
+          'SELECT w.id, w.kind, w.url, w.title, w.note, w.summary, w.price_usd, ' +
+          "       CASE WHEN w.image IS NULL THEN NULL " +
+          "            ELSE length(w.image) || substr(w.image, -6) END AS photo_v, " +
+          '       w.country, w.created_at, p.handle, p.display, p.avatar ' +
           'FROM wishlist_items w JOIN profiles p ON p.id = w.profile_id ' +
           'WHERE w.status = ? AND ((? IS NULL AND w.site_slug IS NULL) OR w.site_slug = ?) ' +
           'ORDER BY w.created_at DESC LIMIT 200'
@@ -6962,18 +8936,109 @@ export default {
             // stranger down to a few streets and the page has no use for it;
             // only the worker needs it, to price the thing.
             country: r.country,
+            // What the thing is, and roughly what it costs. The price is the
+            // member's own figure and the page says so: SP3ND's reply at
+            // checkout is still the only number anybody is charged.
+            summary: r.summary || null,
+            // An address, not the bytes. `v` is the row's own updated_at, so
+            // the address changes whenever the picture does and the answer
+            // can be cached forever without ever going stale.
+            photo: r.photo_v
+              ? '/api/wishlist/photo/' + r.id + '?v=' + photoTag(r.photo_v)
+              : null,
+            price: r.price_usd === null || r.price_usd === undefined ? null : r.price_usd,
             by: r.display || r.handle || 'a member',
             handle: r.handle || null,
+            // Their picture, so a row shows who is asking rather than a name
+            // on its own. Same field the profile already serves.
+            avatar: r.avatar || null,
             added: r.created_at
           };
         };
+        // Signed out is the normal case for this list, so a missing profile is
+        // not an error -- it just means nobody is moderating today.
+        let moderator = false;
+        try {
+          const who = await getProfile(request, env, site);
+          const ownerWallet = who ? await ownerOf(env, site) : null;
+          moderator = !!(who && who.wallet && ownerWallet && who.wallet === ownerWallet);
+        } catch (e) {
+          moderator = false;
+        }
+
         return json(request, env, {
           community: list.filter(function (r) { return r.kind !== 'owner'; }).map(shape),
           owner: list.filter(function (r) { return r.kind === 'owner'; }).map(shape),
           // Whether a Buy button can do anything at all. False until SP3ND is
           // fully connected, so the page shows the list and says plainly that
           // buying is not open rather than offering a button that cannot work.
-          buying: sp3ndReady(env)
+          buying: sp3ndReady(env),
+          // Whether the person reading this owns the page. Only decides
+          // whether a Take down button is drawn; the endpoint checks again,
+          // because a flag in a response is a hint and never a permission.
+          moderator: moderator
+        });
+      }
+
+      // One picture, by itself, cached hard. Public on purpose: it is already
+      // on a public list, and requiring a session would make it uncacheable
+      // for exactly no gain.
+      if (path.startsWith('/api/wishlist/photo/') && request.method === 'GET') {
+        const id = path.slice('/api/wishlist/photo/'.length);
+        const row = await env.DB.prepare(
+          "SELECT image, length(image) || substr(image, -6) AS photo_v " +
+          "FROM wishlist_items WHERE id = ? AND status = 'open'"
+        ).bind(id).first();
+        if (!row || !row.image) return new Response(null, { status: 404 });
+
+        // Parsed rather than trusted: the column is only ever written through
+        // wishlistImageProblem(), but a reader that assumes its input is
+        // well-formed is a reader that will one day be wrong.
+        const m = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(row.image);
+        if (!m) return new Response(null, { status: 404 });
+        let bytes;
+        try {
+          const raw = atob(m[2]);
+          bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        } catch (e) {
+          return new Response(null, { status: 404 });
+        }
+
+        const tag = '"' + photoTag(row.photo_v) + '"';
+        // 304 carries no body at all -- constructing a Response with one, even
+        // an empty string, throws rather than returning anything.
+        if (request.headers.get('If-None-Match') === tag) {
+          return new Response(null, {
+            status: 304,
+            headers: { ETag: tag, 'Cache-Control': 'private, max-age=31536000, immutable' }
+          });
+        }
+        return new Response(bytes, {
+          headers: {
+            'Content-Type': m[1],
+            // `private`, and that word is the whole point of this line.
+            //
+            // A long life is safe on its own, because the address carries a
+            // fingerprint of the picture: a changed picture is a different
+            // address. What a long life is NOT safe for is removal. Under
+            // `public` a shared cache in front of this worker would go on
+            // handing a taken-down picture to people who had never seen it,
+            // and the 404 below would never get a chance to run. Shortening
+            // the life would only narrow that window; `private` closes it.
+            //
+            // The cost is nothing that matters: the only cache left is the
+            // viewer's own browser, which is the one place the picture
+            // already is. Someone who has seen it keeps their copy either
+            // way -- that is true of every picture ever served -- but nobody
+            // new is served one after it comes down.
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            ETag: tag,
+            'Access-Control-Allow-Origin': '*',
+            // It is a picture and nothing else, whatever the bytes claim.
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox"
+          }
         });
       }
 
@@ -7005,10 +9070,11 @@ export default {
 
         // The storefront's own owner keeps a separate list with no limit on it.
         // Everybody else is on the community list.
-        // treasuryFor is the same rule the money follows: a storefront that is
-        // not live resolves to the main site, so one answer cannot disagree with
-        // the other about whose storefront this is.
-        const ownerWallet = await treasuryFor(env, site);
+        // ownerOf, not payeeFor: a wallet that only receives money has no say
+        // over somebody else's wishlist. A storefront that is not live resolves
+        // to the main site, so one answer cannot disagree with the other about
+        // whose storefront this is.
+        const ownerWallet = await ownerOf(env, site);
         const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
         const kind = isOwner ? 'owner' : 'community';
 
@@ -7033,34 +9099,137 @@ export default {
         ).bind(profile.id, itemUrl, 'open').first();
         if (already) return json(request, env, { error: 'That one is already on your list.' }, 409);
 
+        // Checked on the way in, not only in the browser. A member is helped
+        // there; they are stopped here.
+        const badImage = wishlistImageProblem(body && body.image);
+        if (badImage) return json(request, env, { error: badImage }, 400);
+
         const now = Date.now();
         const id = newId('w');
         await env.DB.prepare(
           'INSERT INTO wishlist_items ' +
-          '(id, profile_id, site_slug, kind, url, title, note, country, postal_code, status, created_at, updated_at) ' +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
+          '(id, profile_id, site_slug, kind, url, title, note, summary, image, price_usd, ' +
+          ' country, postal_code, status, created_at, updated_at) ' +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)"
         ).bind(
           id, profile.id, site || null, kind, itemUrl,
           typeof body.title === 'string' ? body.title.trim().slice(0, 120) || null : null,
           typeof body.note === 'string' ? body.note.trim().slice(0, 200) || null : null,
+          typeof body.summary === 'string' ? body.summary.trim().slice(0, 160) || null : null,
+          (body && body.image) || null,
+          cleanWishPrice(body && body.price),
           where.country, where.postal, now, now
         ).run();
         return json(request, env, { id: id, kind: kind });
       }
 
-      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+      // Changing an item already on the list. Scoped exactly as remove is:
+      // matched on the asker's own profile_id, so somebody else's id simply
+      // does not match, and on status 'open', so an item that has been claimed
+      // or bought cannot be edited underneath the person who paid for it.
+      // Both conditions live in the statement rather than in a check before
+      // it, because a check and a write can disagree and a single statement
+      // cannot.
+      //
+      // The link and the shipping address are deliberately not editable: both
+      // decide what is actually bought and where it goes, and changing either
+      // after somebody has read the row makes the row a lie. Taking it down
+      // and adding it again is the honest way to change those.
+      if (path === '/api/wishlist/edit' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
         const profile = await getProfile(request, env, siteOf(url, body));
         if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
         const id = typeof (body && body.id) === 'string' ? body.id : '';
-        // Scoped to the asker's own profile, so an id belonging to somebody else
-        // simply does not match.
-        const gone = await env.DB.prepare(
-          "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
-        ).bind(Date.now(), id, profile.id).run();
+        if (!id) return json(request, env, { error: 'Which item?' }, 400);
+
+        const badImage = wishlistImageProblem(body && body.image);
+        if (badImage) return json(request, env, { error: badImage }, 400);
+
+        // An absent field is left alone; an empty one is cleared. That
+        // difference is what lets somebody remove a picture they regret
+        // without having to retype everything else.
+        const keep = function (v, max) {
+          if (v === undefined) return undefined;
+          if (v === null) return null;
+          if (typeof v !== 'string') return undefined;
+          return v.trim().slice(0, max) || null;
+        };
+        const sets = [];
+        const binds = [];
+        const fields = [
+          ['title', keep(body.title, 120)],
+          ['note', keep(body.note, 200)],
+          ['summary', keep(body.summary, 160)],
+          ['image', body.image === undefined ? undefined : (body.image || null)],
+          ['price_usd', body.price === undefined ? undefined : cleanWishPrice(body.price)]
+        ];
+        for (const [col, val] of fields) {
+          if (val === undefined) continue;
+          sets.push(col + ' = ?');
+          binds.push(val);
+        }
+        if (!sets.length) return json(request, env, { error: 'Nothing to change.' }, 400);
+
+        sets.push('updated_at = ?');
+        binds.push(Date.now(), id, profile.id);
+        const stmt = env.DB.prepare(
+          'UPDATE wishlist_items SET ' + sets.join(', ') +
+          " WHERE id = ? AND profile_id = ? AND status = 'open'"
+        );
+        const done = await stmt.bind.apply(stmt, binds).run();
+        const changed = (done && done.meta && done.meta.changes) || 0;
+        if (!changed) {
+          // One message for both cases on purpose. Telling a stranger apart
+          // "that is not yours" from "that one is already bought" would answer
+          // a question they have no business asking.
+          return json(request, env, { error: 'That item is not one you can change.' }, 404);
+        }
+        return json(request, env, { saved: true });
+      }
+
+      // Taking an item down. Two people may do it: the member whose item it
+      // is, and the person whose page it is sitting on.
+      //
+      // The second was missing, and it mattered the moment members could post
+      // pictures: anyone could put an image on somebody else's public page and
+      // be the only person able to take it back off. An owner who cannot
+      // moderate their own shopfront does not really own it.
+      //
+      // Scoped to this site, not to all of them. A creator moderates their own
+      // page and nobody else's, and the main site's owner is not a global
+      // moderator of every storefront.
+      if (path === '/api/wishlist/remove' && request.method === 'POST') {
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const profile = await getProfile(request, env, site);
+        if (!profile) return json(request, env, { error: 'Sign in first.', signIn: true }, 401);
+        const id = typeof (body && body.id) === 'string' ? body.id : '';
+
+        // ownerOf, not payeeFor: moderating a list is an owner's power and
+        // never a payee's.
+        const ownerWallet = await ownerOf(env, site);
+        const isOwner = !!(profile.wallet && ownerWallet && profile.wallet === ownerWallet);
+
+        // Only 'open' either way. A claimed item is already off the public
+        // list, and pulling it out from under somebody who is mid-purchase is
+        // not moderation.
+        const gone = isOwner
+          ? await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? " +
+              'WHERE id = ? AND ((? IS NULL AND site_slug IS NULL) OR site_slug = ?) ' +
+              "AND status = 'open'"
+            ).bind(Date.now(), id, site || null, site || null).run()
+          : await env.DB.prepare(
+              "UPDATE wishlist_items SET status = 'removed', updated_at = ? WHERE id = ? AND profile_id = ? AND status = 'open'"
+            ).bind(Date.now(), id, profile.id).run();
+
         const n = (gone && gone.meta && gone.meta.changes) || 0;
-        if (!n) return json(request, env, { error: 'That item is not on your list.' }, 404);
-        return json(request, env, { removed: true });
+        if (!n) {
+          return json(request, env, {
+            error: isOwner ? 'That item is not on this page.' : 'That item is not on your list.'
+          }, 404);
+        }
+        return json(request, env, { removed: true, asOwner: isOwner });
       }
 
       // --- Buying something off the wishlist ------------------------------
@@ -7235,12 +9404,16 @@ export default {
           return json(request, env, { error: 'That price could not be read. Nobody has been charged.' }, 502);
         }
         const now = Date.now();
+        // The whole wishlist fee is the storefront's, so a paused site charges
+        // none of it. The buyer pays the shop's price and nothing on top.
+        const quoting = await payeeState(env, claim.site_slug);
+        const feeCents = cents === null ? null : (quoting.paused ? 0 : wishlistFeeCents(cents));
         await env.DB.prepare(
           'UPDATE wishlist_claims SET status = ?, cart_id = ?, order_id = ?, order_number = ?, ' +
           'total_cents = ?, fee_cents = ?, currency = ?, updated_at = ? WHERE id = ?'
         ).bind(
           ready ? 'quoted' : 'reviewing', cart.data.cart_id, d.order_id, d.order_number || null,
-          cents, cents === null ? null : wishlistFeeCents(cents), d.currency || 'USDC', now, claim.id
+          cents, feeCents, d.currency || 'USDC', now, claim.id
         ).run();
 
         if (ready) {
@@ -7313,8 +9486,14 @@ export default {
         // brought in line before they are shown it.
         const cents = centsFrom(tx.data.amount);
         if (cents === null) return json(request, env, { error: 'That price could not be read.' }, 502);
-        const fee = wishlistFeeCents(cents);
-        const treasury = await treasuryFor(env, claim.site_slug);
+        const payee = await payeeState(env, claim.site_slug);
+        const fee = payee.paused ? 0 : wishlistFeeCents(cents);
+        const treasury = payee.wallet;
+        // Our one per cent of a wishlist buy comes out of the STOREFRONT'S
+        // fee, not off the item: the shop is paid its price in full and the
+        // buyer pays nothing extra. On a $40 gift the storefront's fee is 40
+        // cents and ours is four tenths of one.
+        const ourFee = await platformCutFor(env, claim.site_slug, usdcBaseUnits(fee), buyerWallet);
         await env.DB.prepare(
           'UPDATE wishlist_claims SET total_cents = ?, fee_cents = ?, pay_to = ?, memo = ?, ' +
           'currency = ?, updated_at = ? WHERE id = ?'
@@ -7331,8 +9510,26 @@ export default {
           // No treasury means no fee instruction at all, rather than a cut
           // quietly going to the main site off a creator's storefront.
           fee: treasury && fee > 0
-            ? { to: treasury, amount: usdcBaseUnits(fee), shown: (fee / 100).toFixed(2) }
-            : null
+            ? {
+              to: treasury,
+              // The storefront's own share of their fee. `shown` stays the
+              // whole fee, because that is what the buyer is charged and
+              // what the page tells them -- our slice comes out of it, not
+              // on top of it.
+              //
+              // usdcBaseUnits returns a STRING on purpose: a cent figure with
+              // four zeroes after it, so a large price never passes through a
+              // float. BigInt keeps that promise, where plain arithmetic
+              // would quietly hand the page a number instead.
+              amount: String(BigInt(usdcBaseUnits(fee)) - BigInt(ourFee ? ourFee.units : 0)),
+              shown: (fee / 100).toFixed(2),
+            }
+            : null,
+          // Absent unless there is really a share to take, so a page reading
+          // it never sends a transfer of nothing.
+          ourFee: treasury && fee > 0 && ourFee
+            ? { to: ourFee.to, amount: ourFee.units }
+            : null,
         });
       }
 
@@ -7356,6 +9553,17 @@ export default {
         if (!seen.found || seen.error) {
           return json(request, env, { error: seen.error || 'That payment has not arrived yet.' }, 409);
         }
+        // SP3ND is paid at one wallet by everybody, so money arriving there says
+        // nothing about whose it was or which order it was for.
+        if (seen.payer !== buyerWallet) {
+          return json(request, env, { error: 'That payment was not sent by your wallet.' }, 409);
+        }
+        if (claim.memo && seen.memos.indexOf(claim.memo) < 0) {
+          return json(request, env, { error: 'That payment is not for this order.' }, 409);
+        }
+        if (seen.blockTime !== null && seen.blockTime < claim.created_at - INVOICE_CLOCK_SKEW_MS) {
+          return json(request, env, { error: 'That payment was made before this order existed.' }, 409);
+        }
         // Exactly what was asked for, or more. Less is not a payment for this.
         const wanted = claim.total_cents * 10000;
         if (seen.usdc < wanted) {
@@ -7364,12 +9572,29 @@ export default {
           }, 409);
         }
 
+        // All three together, or none. `payments` allows a signature once across
+        // the whole site, so a reused one undoes the batch.
+        const now = Date.now();
+        try {
+          await env.DB.batch([
+            env.DB.prepare('INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, 0, ?, ?)')
+              .bind(signature, buyerWallet, 'wishlist:' + claim.id + ':usdc', now),
+            env.DB.prepare("UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?")
+              .bind(signature, now, claim.id),
+            env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
+              .bind(now, claim.item_id)
+          ]);
+        } catch (e) {
+          const used = await env.DB.prepare('SELECT purpose FROM payments WHERE signature = ?').bind(signature).first();
+          if (!used) throw e;
+          // The same request sent twice at once: the other one settled it.
+          if (used.purpose === 'wishlist:' + claim.id + ':usdc') {
+            return json(request, env, { status: 'paid', order: claim.order_number });
+          }
+          return json(request, env, { error: 'That payment was already used.' }, 409);
+        }
+
         const told = await sp3nd(env, 'getPartnerOrder', { query: { order_id: claim.order_id } });
-        await env.DB.prepare(
-          "UPDATE wishlist_claims SET status = 'paid', signature = ?, updated_at = ? WHERE id = ?"
-        ).bind(signature, Date.now(), claim.id).run();
-        await env.DB.prepare("UPDATE wishlist_items SET status = 'bought', updated_at = ? WHERE id = ?")
-          .bind(Date.now(), claim.item_id).run();
 
         const item = await env.DB.prepare('SELECT * FROM wishlist_items WHERE id = ?').bind(claim.item_id).first();
         const owner = item && await env.DB.prepare('SELECT email FROM profiles WHERE id = ?').bind(item.profile_id).first();
@@ -7677,8 +9902,13 @@ export default {
         if (problem) return json(request, env, { error: problem }, 400);
         if (top.length !== 3) return json(request, env, { error: 'pick exactly three for the top bar' }, 400);
         if (more.length > 12) return json(request, env, { error: 'that is more pages than a site can hold' }, 400);
+        // Counting is not enough: three of the same page is one page listed
+        // three times, and it would render a top bar with one button on it.
+        if (new Set(top).size !== top.length || new Set(more).size !== more.length) {
+          return json(request, env, { error: 'the same page twice is still one page' }, 400);
+        }
 
-        const offered = LAUNCH_FEATURES.map(function (f) { return f.id; });
+        const offered = liveFeatureIds();
         const unknown = top.concat(more).filter(function (t) { return offered.indexOf(t) < 0; });
         if (unknown.length) return json(request, env, { error: 'not something you can put on a site' }, 400);
         if (more.some(function (t) { return top.indexOf(t) >= 0; })) {
@@ -7774,6 +10004,1083 @@ export default {
         });
       }
 
+      // ── a creator's own site, and changing it ───────────────────────────
+      //
+      // GET /api/site above is what a storefront loads to render itself: it is
+      // public, and carries only what a visitor may see. These two are the
+      // creator's side of the same row. The wallet that signed in is the only
+      // thing that decides which sites come back and which may change -- a
+      // slug in the request says which of their sites, never whose.
+      //
+      // Three columns are deliberately not editable here. The slug is the
+      // address people have already saved and linked to. The wallet is where
+      // the money goes, so changing it needs the old wallet and the new one
+      // both to sign, which is its own flow. The domain waits on how
+      // registrations are going to work.
+
+      if (path === '/api/site/mine' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const got = await env.DB.prepare(
+          'SELECT slug, name, handle, tagline, avatar, top_tabs, more_tabs, socials, brand, ' +
+          'domain, status, usdc_pct, token_pct, platform_pct, created_at, ' +
+          'hours_tz, hours_open, hours_close, hours_days, payout_wallet, ' +
+          'payments_paused_at, payee_refused_at ' +
+          'FROM sites WHERE wallet = ? ORDER BY created_at'
+        ).bind(wallet).all();
+        const waiting = {};
+        for (const r of (got.results || [])) {
+          const p = await pendingPayoutChange(env, r.slug);
+          if (p) {
+            waiting[r.slug] = {
+              to: p.new_wallet || null,
+              effectiveAt: p.held_at ? null : p.effective_at,
+              held: !!p.held_at
+            };
+          }
+        }
+        return json(request, env, {
+          sites: (got.results || []).map(function (r) {
+            return {
+              slug: r.slug, name: r.name, handle: r.handle, tagline: r.tagline,
+              avatar: r.avatar,
+              topTabs: JSON.parse(r.top_tabs), moreTabs: JSON.parse(r.more_tabs),
+              // Put back through the same cleaners as the public read, so a
+              // row written before a platform or a typeface left the list
+              // shows the creator what a visitor would actually see.
+              socials: cleanSocials(JSON.parse(r.socials || '[]')),
+              brand: storedBrand(r.brand),
+              // Shown so the dashboard can say what is true, not so it can be
+              // typed over: none of these three is editable here.
+              domain: r.domain, status: r.status,
+              split: { usdc: r.usdc_pct, token: r.token_pct, platform: r.platform_pct },
+              // Null until they set them, which is also when a timed service
+              // starts offering any times at all.
+              hours: r.hours_tz ? {
+                tz: r.hours_tz, open: r.hours_open, close: r.hours_close,
+                days: (function () { try { return JSON.parse(r.hours_days || '[]'); } catch (e) { return []; } })()
+              } : null,
+              // The wallet signed in right now, always. Said plainly so the
+              // screen never has to guess which of the two it is looking at.
+              ownerWallet: wallet,
+              // Null means the owner is paid, which is the ordinary case.
+              payoutWallet: r.payout_wallet || null,
+              // A change that has been asked for and is waiting out its day,
+              // so the screen can show it and offer to stop it.
+              payoutChange: waiting[r.slug] || null,
+              // The owner's own stop button, and whether a payout change is
+              // sitting waiting for one of us rather than for the clock.
+              paymentsPaused: !!r.payments_paused_at,
+              payoutDisputed: !!r.payee_refused_at,
+              createdAt: r.created_at
+            };
+          })
+        });
+      }
+
+      if (path === '/api/site/edit' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const slug = String(body.slug || '').trim().toLowerCase();
+        if (!slug) return json(request, env, { error: 'which site?' }, 400);
+
+        // Ownership is part of the read, so there is no moment where we hold a
+        // row we have not already proved is theirs. The tab lists come back
+        // because the two of them are one decision (see below).
+        const row = await env.DB.prepare(
+          'SELECT top_tabs, more_tabs FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(slug, wallet).first();
+        // Deliberately the same answer for a site that is not theirs and a
+        // site that does not exist: otherwise this tells a stranger which
+        // names are taken by whom.
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const given = function (k) { return Object.prototype.hasOwnProperty.call(body, k); };
+        const sets = [];
+        const binds = [];
+
+        // Absent means leave it alone; empty means clear it. That distinction
+        // is what lets the dashboard send one field without having to resend
+        // the whole site and risk overwriting an edit made in another tab.
+        if (given('name')) {
+          const name = String(body.name || '').trim().slice(0, 60);
+          if (!name) return json(request, env, { error: 'your site needs a name' }, 400);
+          sets.push('name = ?'); binds.push(name);
+        }
+        if (given('handle')) {
+          sets.push('handle = ?');
+          binds.push(String(body.handle || '').trim().slice(0, 40) || null);
+        }
+        if (given('tagline')) {
+          sets.push('tagline = ?');
+          binds.push(String(body.tagline || '').trim().slice(0, 300) || null);
+        }
+        if (given('avatar')) {
+          const avatar = String(body.avatar || '').trim();
+          const badAvatar = avatarProblem(avatar);
+          if (badAvatar) return json(request, env, { error: badAvatar }, 400);
+          sets.push('avatar = ?'); binds.push(avatar || null);
+        }
+        if (given('socials')) {
+          sets.push('socials = ?'); binds.push(JSON.stringify(cleanSocials(body.socials)));
+        }
+        if (given('brand')) {
+          // Null here is a choice rather than an omission: it puts the site
+          // back on the house look.
+          if (body.brand === null) {
+            sets.push('brand = ?'); binds.push(null);
+          } else {
+            const badBrand = brandProblem(body.brand);
+            if (badBrand) return json(request, env, { error: badBrand }, 400);
+            sets.push('brand = ?'); binds.push(JSON.stringify(cleanBrand(body.brand)));
+          }
+        }
+
+        // The two tab lists are one decision, not two: "exactly three on top"
+        // and "not in both places" span them both. So whichever was sent is
+        // checked against what is already stored for the other, and both are
+        // written. Sending only one of them cannot leave the pair invalid.
+        if (given('topTabs') || given('moreTabs')) {
+          const top = given('topTabs') ? body.topTabs : JSON.parse(row.top_tabs);
+          const more = given('moreTabs') ? body.moreTabs : JSON.parse(row.more_tabs);
+          if (!Array.isArray(top) || !Array.isArray(more)) {
+            return json(request, env, { error: 'that is not a list of pages' }, 400);
+          }
+          if (top.length !== 3) return json(request, env, { error: 'pick exactly three for the top bar' }, 400);
+          if (more.length > 12) return json(request, env, { error: 'that is more pages than a site can hold' }, 400);
+          const offered = liveFeatureIds();
+          if (top.concat(more).some(function (t) { return offered.indexOf(t) < 0; })) {
+            return json(request, env, { error: 'not something you can put on a site' }, 400);
+          }
+          if (more.some(function (t) { return top.indexOf(t) >= 0; })) {
+            return json(request, env, { error: 'the same page cannot be in both places' }, 400);
+          }
+          if (new Set(top).size !== top.length || new Set(more).size !== more.length) {
+            return json(request, env, { error: 'the same page twice is still one page' }, 400);
+          }
+          sets.push('top_tabs = ?'); binds.push(JSON.stringify(top));
+          sets.push('more_tabs = ?'); binds.push(JSON.stringify(more));
+        }
+
+        if (!sets.length) return json(request, env, { error: 'nothing to change' }, 400);
+
+        binds.push(slug, wallet);
+        // The owner check is repeated in the write itself rather than trusted
+        // from the read above, so the statement that changes the row is the
+        // same one that proves it may be changed.
+        const stmt = env.DB.prepare(
+          'UPDATE sites SET ' + sets.join(', ') + ' WHERE slug = ? AND wallet = ?'
+        );
+        const done = await stmt.bind.apply(stmt, binds).run();
+        if (done.meta.changes !== 1) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        return json(request, env, { ok: true });
+      }
+
+      // Naming a separate wallet to be paid at, or going back to being paid
+      // at the owner wallet.
+      //
+      // This is NOT the owner change below it. Ownership -- signing in,
+      // editing the site, moderating its lists -- stays exactly where it is.
+      // The two sign different words so neither signature can be presented as
+      // the other.
+      if (path === '/api/site/payee/start' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare(
+          'SELECT wallet, payout_wallet, owner_changed_at, payee_refused_at FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(site, wallet).first();
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const raw = String((body.payoutWallet === null || body.payoutWallet === undefined) ? '' : body.payoutWallet).trim();
+        const next = raw === '' ? null : raw;
+        if (next !== null && !canSign(next)) {
+          return json(request, env, { error: 'that is not a wallet address that can sign for itself' }, 400);
+        }
+        if (next !== null && next === row.wallet) {
+          return json(request, env, {
+            error: 'that is the wallet you already sign in with — leave this blank to be paid there'
+          }, 400);
+        }
+        if ((row.payout_wallet || null) === next) {
+          return json(request, env, { error: 'that is already where this site is paid' }, 400);
+        }
+        if (await pendingPayoutChange(env, site)) {
+          return json(request, env, { error: 'a change to this is already waiting — cancel it first' }, 409);
+        }
+
+        const nonce = randomToken();
+        const expires = Date.now() + PAYOUT_NONCE_TTL_MS;
+        await env.DB.prepare(
+          'INSERT INTO payee_nonces (nonce, site_slug, owner, new_wallet, expires) VALUES (?, ?, ?, ?, ?)'
+        ).bind(nonce, site, wallet, next, expires).run();
+        // Says now, before anything is signed, whether this takes effect at
+        // once or waits -- so nobody signs expecting one and gets the other.
+        const waits = !!row.payout_wallet ||
+          !!(row.owner_changed_at && Date.now() - row.owner_changed_at < PAYOUT_HOLD_MS);
+        return json(request, env, {
+          nonce: nonce,
+          expires: expires,
+          waitsHours: waits ? PAYOUT_HOLD_MS / 3600000 : 0,
+          needsPayoutSignature: next !== null,
+          message: payeeChangeMessage(site, wallet, next, nonce, expires)
+        });
+      }
+
+      if (path === '/api/site/payee' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const nonce = String(body.nonce || '').trim();
+        const ownerSig = String(body.ownerSignature || '').trim();
+        const payeeSig = String(body.payoutSignature || '').trim();
+        if (!nonce || !ownerSig) return json(request, env, { error: 'the owner wallet has to sign' }, 400);
+        // Its own table, so a request raised to hand the whole site over is
+        // simply not here to be found.
+        const pending = await env.DB.prepare('SELECT * FROM payee_nonces WHERE nonce = ?').bind(nonce).first();
+        if (!pending || pending.used_at || pending.expires < Date.now()) {
+          return json(request, env, { error: 'that request has expired — start again' }, 401);
+        }
+        const row = await env.DB.prepare(
+          'SELECT wallet, payout_wallet, owner_changed_at, payee_refused_at FROM sites WHERE slug = ? AND wallet = ?'
+        ).bind(pending.site_slug, wallet).first();
+        if (!row || pending.owner !== wallet) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const next = pending.new_wallet || null;
+        const msg = payeeChangeMessage(pending.site_slug, pending.owner, next, nonce, pending.expires);
+        let ownerOk = false;
+        try { ownerOk = await verifySignature(pending.owner, msg, ownerSig); } catch (e) { ownerOk = false; }
+        if (!ownerOk) return json(request, env, { error: 'the owner wallet did not sign this' }, 401);
+        // A wallet being newly named signs too, which is what proves somebody
+        // holds it. Going back to the owner names nobody new, so there is
+        // nothing to prove and nothing to sign.
+        if (next !== null) {
+          let payeeOk = false;
+          try { payeeOk = await verifySignature(next, msg, payeeSig); } catch (e) { payeeOk = false; }
+          if (!payeeOk) return json(request, env, { error: 'the wallet being paid did not sign this' }, 401);
+        }
+
+        const spent = await env.DB.prepare(
+          'UPDATE payee_nonces SET used_at = ? WHERE nonce = ? AND used_at IS NULL'
+        ).bind(Date.now(), nonce).run();
+        if (spent.meta.changes !== 1) {
+          return json(request, env, { error: 'that request has already been used' }, 409);
+        }
+
+        // Waits when there is something to lose: a payout wallet already in
+        // place whose holder deserves a chance to object, or an ownership
+        // change recent enough that this could be a thief's second step.
+        const waits = !!row.payout_wallet ||
+          !!(row.owner_changed_at && Date.now() - row.owner_changed_at < PAYOUT_HOLD_MS);
+        if (!waits) {
+          await env.DB.prepare('UPDATE sites SET payout_wallet = ? WHERE slug = ? AND wallet = ?')
+            .bind(next, pending.site_slug, wallet).run();
+          await alert(env, '💸 Payout address set — ' + pending.site_slug + '\n' +
+            (next ? 'paid to ' + next : 'back to the owner wallet'));
+          return json(request, env, { ok: true, payoutWallet: next, effectiveAt: null });
+        }
+        const effectiveAt = Date.now() + PAYOUT_HOLD_MS;
+        // Held back when the wallet being paid has already stopped a change
+        // this owner asked for. One of the two is not who they say they are
+        // and nothing here can tell which, so it waits for a person rather
+        // than letting either of them win by repeating themselves: an owner
+        // who keeps asking, or a thief on the payout wallet who keeps
+        // cancelling. Meanwhile the owner can pause payments, so nothing more
+        // arrives anywhere they do not trust.
+        const held = row.payee_refused_at ? Date.now() : null;
+        try {
+          await env.DB.prepare(
+            'INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at, held_at) ' +
+            'VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).bind(newId('pc'), pending.site_slug, next, wallet, effectiveAt, Date.now(), held).run();
+        } catch (e) {
+          // The partial unique index. Two requests signed at the same instant
+          // both got past the read above; only one may wait at a time, or
+          // cancelling the one you can see leaves the other running.
+          return json(request, env, {
+            error: 'a change to this is already waiting — cancel it first'
+          }, 409);
+        }
+        if (held) {
+          await alert(env, '🖐 Payout change HELD — ' + pending.site_slug + '\n' +
+            'the payout wallet cancelled an earlier one; somebody has to decide this');
+          return json(request, env, {
+            ok: true, payoutWallet: row.payout_wallet || null, effectiveAt: null, held: true,
+            message: 'The wallet you are paid at stopped your last request. We will not move this ' +
+              'automatically — somebody here has to check it with you first. You can pause payments ' +
+              'in the meantime so nothing more arrives there.'
+          });
+        }
+        await alert(env, '⏳ Payout change requested — ' + pending.site_slug + '\n' +
+          (next ? 'to ' + next : 'back to the owner wallet') + ', takes effect in 24 hours');
+        return json(request, env, { ok: true, payoutWallet: row.payout_wallet || null, effectiveAt: effectiveAt });
+      }
+
+      // An owner's stop button for their own site's income.
+      //
+      // A session is enough, and deliberately so: this is the one control that
+      // matters while a creator is arguing about where their money goes, and
+      // making them sign for it would be making them wait. It cannot send
+      // anybody's money anywhere -- the worst it can do is turn the shop off,
+      // which the owner may do at any time for any reason.
+      //
+      // Only the owner, not the payout wallet: a wallet that exists to receive
+      // money has no business closing the shop.
+      // What is waiting on the creator, and nothing else.
+      //
+      // The rule the design sets is that only a deadline or a person waiting
+      // belongs here, because a list that cries wolf stops being read. So
+      // this counts three things and refuses to pad: somebody who asked a
+      // question and has had no answer, somebody who has paid for work and
+      // is waiting for it, and an hour that is nearly here. Everything else a
+      // creator might like to know is Earnings, not attention.
+      //
+      // Two things the approved design shows are deliberately absent rather
+      // than faked: orders to ship, which cannot exist until the merch
+      // checkout does, and the domain renewal, which needs domains we do not
+      // register yet. They are named as missing by the page instead.
+      // What a creator actually earned, and what we actually took.
+      //
+      // The rule here is the same one that governs Needs attention: a number
+      // shown is a claim. So this counts only money we can prove arrived --
+      // a payment verified on chain against the address the buyer was shown
+      // -- and names everything else as uncounted rather than printing a zero.
+      //
+      // Three things the approved design shows are deliberately absent:
+      //
+      //   Merch, because the sale happens on somebody else's site. We never
+      //   learn that it happened, so a total would be a guess and "0" would
+      //   be a lie.
+      //
+      //   The swap share, because the creator's cut is paid to their wallet
+      //   inside the swap transaction itself and nothing here records which
+      //   storefront it came from. They were paid; we just cannot total it.
+      //   That distinction matters enough to say in words, which the page does.
+      //
+      //   Our 1%, because we do not take it. Bookings and ad runs are verified
+      //   for the full amount against the creator's own address, so every cent
+      //   goes to them. Reporting a deduction that never happened would be the
+      //   same lie in the other direction, so the real figure is reported --
+      //   which today is nothing.
+      if (path === '/api/site/earnings' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        // ownsSite, not payeeFor: a wallet that only receives the money has no
+        // business reading the books.
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        // A calendar month in the creator's own opening-hours timezone, so a
+        // booking paid late on the 31st does not land in the wrong month for
+        // the person reading it. Default: the month we are in there now.
+        const siteRow = await env.DB.prepare(
+          'SELECT hours_tz, owner_changed_at FROM sites WHERE slug = ?'
+        ).bind(site).first();
+        const tz = (siteRow && siteRow.hours_tz) || BOOKING_TZ;
+        // monthSpan is the only thing that decides whether a month is a month:
+        // a second check here would be one more place for the two to disagree.
+        const month = url.searchParams.get('month') || monthIn(tz, Date.now());
+        const span = monthSpan(month, tz);
+        if (!span) return json(request, env, { error: 'which month?' }, 400);
+
+        // A site that has changed hands does not hand over its takings with
+        // it. Money paid before the handover went to the previous owner's
+        // wallet, so showing it to this one under "paid to your wallet" would
+        // be false. The window starts at the handover, and the page says so
+        // rather than quietly showing a smaller number.
+        const ownedSince = (siteRow && siteRow.owner_changed_at) || null;
+        const from = ownedSince && ownedSince > span.from ? ownedSince : span.from;
+        const partial = from > span.from;
+
+        // paid_at, not created_at: when the money arrived is what a month of
+        // earnings means. Every table here only sets it on a verified payment.
+        const money = async function (table) {
+          const row = await env.DB.prepare(
+            'SELECT COUNT(*) AS n, COALESCE(SUM(total_usd), 0) AS usd, ' +
+            'COALESCE(SUM(fee_taken), 0) AS fee FROM ' + table +
+            " WHERE site_slug = ? AND status IN ('paid', 'confirmed') " +
+            'AND paid_at IS NOT NULL AND paid_at >= ? AND paid_at < ?'
+          ).bind(site, from, span.to).first();
+          return {
+            count: (row && row.n) || 0,
+            usd: Math.round(((row && row.usd) || 0) * 100) / 100,
+            // What we ACTUALLY took, in micro-USDC, not what the rate says we
+            // were owed: an order the creator was paid in full records zero,
+            // and a refunded one is not counted here at all.
+            fee: (row && row.fee) || 0,
+          };
+        };
+
+        // A bundle's money sits on its own row, and the sessions redeemed out
+        // of it are written at zero so the same sale is not counted twice --
+        // which is also why leaving bundles out here loses a creator's largest
+        // sales entirely rather than merely understating them. Redeemed rows
+        // never get a paid_at, so they cannot be counted a second time.
+        const wishlist = async function () {
+          const row = await env.DB.prepare(
+            'SELECT COUNT(*) AS n, COALESCE(SUM(fee_cents), 0) AS cents FROM wishlist_claims ' +
+            "WHERE site_slug = ? AND status = 'paid' AND updated_at >= ? AND updated_at < ?"
+          ).bind(site, from, span.to).first();
+          // The goods are SP3ND's money, not the creator's. Only the fee is
+          // theirs, so only the fee is income.
+          return { count: (row && row.n) || 0, usd: Math.round((row && row.cents) || 0) / 100 };
+        };
+
+        const [bookings, bundles, ads, gifts] = await Promise.all([
+          money('bookings'), money('bundles'), money('banner_bookings'), wishlist(),
+        ]);
+
+        const total = Math.round(
+          (bookings.usd + bundles.usd + ads.usd + gifts.usd) * 100) / 100;
+        // A basket is paid by one transaction and its share is written on the
+        // basket row, while the lines it paid for are what the figures above
+        // count. Read it from cart_groups so it is counted once and only once.
+        const cartFee = await env.DB.prepare(
+          'SELECT COALESCE(SUM(fee_taken), 0) AS fee FROM cart_groups ' +
+          "WHERE site_slug = ? AND status IN ('paid', 'confirmed') " +
+          'AND paid_at IS NOT NULL AND paid_at >= ? AND paid_at < ?'
+        ).bind(site, from, span.to).first();
+        // What we have written down as owed back on this storefront's refunded
+        // basket lines. A basket settles as 'paid' even when one of its lines
+        // could not be honoured, so its fee_taken still counts the whole
+        // basket -- our share of the refunded lines has to come off, or this
+        // figure claims money that is on its way back to the buyer.
+        // Only basket lines, and only baskets that still count as paid above.
+        // A single order that ends as 'refund' never entered the sums at all
+        // -- its fee_taken is not in them -- so taking its debt off as well
+        // charged the refund to the creator a second time.
+        //
+        // Dated by the BASKET's payment, not by when the debt was written: a
+        // basket paid at the end of one month and repaired in the next had its
+        // charge in one month and its credit in the other.
+        const givenBack = await env.DB.prepare(
+          'SELECT COALESCE(SUM(r.usdc), 0) AS n FROM refunds_owed r ' +
+          'JOIN cart_groups g ON g.ref = r.group_ref ' +
+          "WHERE r.group_ref IS NOT NULL AND g.site_slug = ? AND g.status IN ('paid', 'confirmed') " +
+          'AND g.paid_at IS NOT NULL AND g.paid_at >= ? AND g.paid_at < ?'
+        ).bind(site, from, span.to).first();
+        // Shown in dollars, floored at the cent the same way the charge is.
+        // Never below zero: a debt recorded just after a month's edge would
+        // otherwise read as us owing the creator money.
+        const tookUnits = Math.max(0, bookings.fee + bundles.fee + ads.fee +
+          ((cartFee && cartFee.fee) || 0) - ((givenBack && givenBack.n) || 0));
+        const lines = [
+          { id: 'bookings', name: 'Bookings', usd: bookings.usd, count: bookings.count,
+            unit: bookings.count === 1 ? 'booking' : 'bookings' },
+          { id: 'bundles', name: 'Bundles', usd: bundles.usd, count: bundles.count,
+            unit: bundles.count === 1 ? 'bundle' : 'bundles' },
+          { id: 'ads', name: 'Ad slot', usd: ads.usd, count: ads.count,
+            unit: ads.count === 1 ? 'run' : 'runs' },
+          { id: 'gifts', name: 'Wishlist fees', usd: gifts.usd, count: gifts.count,
+            unit: gifts.count === 1 ? 'gift' : 'gifts' },
+        ];
+
+        return json(request, env, {
+          month: month, tz: tz, total: total,
+          payments: bookings.count + bundles.count + ads.count + gifts.count,
+          lines: lines,
+          // Set only when this month is cut short by a handover, so the page
+          // can say whose the rest of it was instead of looking wrong.
+          ownedSince: partial ? ownedSince : null,
+          // The real figure, summed from what each settled order recorded,
+          // not from the rate: an order whose split did not arrive records
+          // nothing, and a refunded one is not counted at all.
+          ourCut: Math.round(tookUnits / 10000) / 100,
+          ourCutPct: PLATFORM_CUT_PCT,
+          // Each one says why, because "not shown" and "nothing earned" look
+          // identical on a page and mean opposite things.
+          notCounted: [
+            { id: 'merch', why: 'sold on other sites' },
+            { id: 'swaps', why: 'already in your wallet' },
+            // Taken inside the cleanup transaction and never written down, so
+            // the creator has it and nothing here can total it -- the same
+            // shape of gap as the swap share.
+            { id: 'cleanup', why: 'already in your wallet' },
+          ],
+        });
+      }
+
+      if (path === '/api/site/attention' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        // ownsSite, not payeeFor: a wallet that only receives money has no
+        // business reading who asked this creator what.
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const now = Date.now();
+        const rows = await env.DB.prepare(
+          'SELECT ref, type_id, mode, status, starts_at, total_usd, name, contact, brief, ' +
+          'created_at, time_confirmed_at ' +
+          'FROM bookings WHERE site_slug = ? AND handled_at IS NULL AND (' +
+          // asked a question, no answer yet
+          "  status = 'enquiry'" +
+          // paid for work and waiting for it
+          "  OR (mode = 'async' AND status IN ('paid', 'confirmed'))" +
+          // a time somebody has paid for that nobody has agreed to yet. A
+          // booking is never refused for clashing with another, so the time is
+          // the customer's choice until the creator says it stands -- which
+          // makes every unconfirmed one a person waiting, however far off.
+          "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? " +
+          '      AND time_confirmed_at IS NULL)' +
+          // an hour that is nearly here
+          "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? AND starts_at < ?)" +
+          ') ORDER BY COALESCE(starts_at, created_at) LIMIT 50'
+        ).bind(site, now, now, now + ATTENTION_SOON_MS).all();
+
+        const names = {};
+        for (const t of await serviceCard(env, site, true)) names[t.id] = t.name;
+        const items = ((rows && rows.results) || []).map(function (r) {
+          // One row, one job. A time that is both unconfirmed and two days
+          // away is listed as the confirming, because that is what has to
+          // happen first; the reminder is what is left once it is agreed.
+          let kind = 'soon';
+          if (r.status === 'enquiry') kind = 'enquiry';
+          else if (r.mode === 'async') kind = 'work';
+          else if (!r.time_confirmed_at) kind = 'confirm';
+          return {
+            ref: r.ref, kind: kind,
+            service: names[r.type_id] || r.type_id,
+            who: r.name || null,
+            // How to actually answer them. Owner-only, like everything here:
+            // a creator who can see that somebody is waiting but cannot reach
+            // them has been told about a problem and handed no way to fix it.
+            contact: r.contact || null,
+            brief: r.brief || null,
+            startsAt: r.starts_at || null,
+            waitingSince: r.created_at,
+            paid: r.status === 'enquiry' ? null : r.total_usd,
+          };
+        });
+
+        // Their own till being off is the one piece of site state that belongs
+        // here: it has no deadline, but every hour it stays on is an hour they
+        // are not being paid, and it is the easiest thing to set and forget.
+        const row = await env.DB.prepare(
+          'SELECT payments_paused_at, payee_refused_at FROM sites WHERE slug = ?'
+        ).bind(site).first();
+        const change = await env.DB.prepare(
+          'SELECT new_wallet, effective_at, held_at FROM payout_changes WHERE site_slug = ? ' +
+          'AND applied_at IS NULL AND cancelled_at IS NULL LIMIT 1'
+        ).bind(site).first();
+
+        return json(request, env, {
+          items: items,
+          paymentsPaused: !!(row && row.payments_paused_at),
+          payoutDisputed: !!(row && row.payee_refused_at),
+          payoutChange: change
+            ? { to: change.new_wallet, effectiveAt: change.held_at ? null : change.effective_at,
+                held: !!change.held_at }
+            : null,
+          // Named so the page can say what it is not showing rather than
+          // leaving a creator to assume nothing is waiting.
+        });
+      }
+
+      // Marking one dealt with. The only way anything leaves the list above.
+      // Agreeing the time with the customer.
+      //
+      // Separate from marking a thing dealt with, because they happen months
+      // apart and mean different things: this says the hour is going ahead,
+      // and the reminder two days before it is still to come.
+      //
+      // It sends nothing to anybody. Nothing here can email a customer yet, so
+      // this records that the creator has agreed the time by their own means,
+      // and the page says so rather than letting a button imply a message was
+      // sent that never was.
+      if (path === '/api/site/attention/confirm' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const ref = typeof body.ref === 'string' ? body.ref : '';
+        if (!ref) return json(request, env, { error: 'which one?' }, 400);
+        const undo = body.undo === true;
+        const stmt = env.DB.prepare(
+          undo
+            ? 'UPDATE bookings SET time_confirmed_at = NULL WHERE ref = ? AND site_slug = ? ' +
+              "AND mode = 'slot' AND time_confirmed_at IS NOT NULL"
+            : 'UPDATE bookings SET time_confirmed_at = ? WHERE ref = ? AND site_slug = ? ' +
+              "AND mode = 'slot' AND time_confirmed_at IS NULL"
+        );
+        const args = undo ? [ref, site] : [Date.now(), ref, site];
+        const hit = await stmt.bind.apply(stmt, args).run();
+        if (hit.meta.changes !== 1) {
+          return json(request, env, { error: 'nothing of yours by that reference' }, 404);
+        }
+        return json(request, env, { ok: true });
+      }
+
+      if (path === '/api/site/attention/done' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const ref = typeof body.ref === 'string' ? body.ref : '';
+        if (!ref) return json(request, env, { error: 'which one?' }, 400);
+        // Scoped to the site as well as the ref: a ref from somebody else's
+        // storefront must not be markable from this one.
+        // Reversible, and reversible by an endpoint rather than by a comment
+        // claiming so. This marks a creator's own note to themselves, not the
+        // booking's state, and nobody is paid or refunded either way, so
+        // getting it wrong should cost a click and not a support message.
+        //
+        // The statement is held in a variable: .bind.apply(null, ...) would
+        // call bind with the wrong `this` and bind a different statement.
+        const undo = body.undo === true;
+        const stmt = env.DB.prepare(
+          undo
+            ? 'UPDATE bookings SET handled_at = NULL WHERE ref = ? AND site_slug = ? ' +
+              'AND handled_at IS NOT NULL'
+            : 'UPDATE bookings SET handled_at = ? WHERE ref = ? AND site_slug = ? ' +
+              'AND handled_at IS NULL'
+        );
+        const args = undo ? [ref, site] : [Date.now(), ref, site];
+        const hit = await stmt.bind.apply(stmt, args).run();
+        if (hit.meta.changes !== 1) {
+          return json(request, env, { error: 'nothing of yours by that reference' }, 404);
+        }
+        return json(request, env, { ok: true });
+      }
+
+      if (path === '/api/site/pause' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const paused = body.paused === true;
+        const at = paused ? Date.now() : null;
+        await env.DB.prepare('UPDATE sites SET payments_paused_at = ? WHERE slug = ? AND wallet = ?')
+          .bind(at, site, wallet).run();
+        await alert(env, (paused ? '⏸ Payments paused — ' : '▶️ Payments resumed — ') + site);
+        // Orders already quoted are untouched on purpose: each one settles to
+        // the address it was shown, and refusing them now would take money
+        // somebody has already sent and give them nothing for it.
+        return json(request, env, { ok: true, paused: paused });
+      }
+
+      // Stopping a waiting change. A session is enough on purpose: somebody
+      // racing to stop their income being redirected should not be made to
+      // find a signing flow first, and cancelling can only ever leave things
+      // as they already are.
+      if (path === '/api/site/payee/cancel' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare('SELECT wallet, payout_wallet FROM sites WHERE slug = ?')
+          .bind(site).first();
+        // The owner, or whoever is being paid today and stands to lose it.
+        if (!row || (wallet !== row.wallet && wallet !== row.payout_wallet)) {
+          return json(request, env, { error: 'not yours to cancel' }, 403);
+        }
+        const change = await pendingPayoutChange(env, site);
+        if (!change) return json(request, env, { error: 'nothing is waiting' }, 404);
+        // Every waiting change, not the one this read happened to return.
+        // The index allows only one, but cancelling by id would silently
+        // leave a second running if that ever stopped being true, and this
+        // is the button somebody presses to stop their income moving.
+        const stopped = await env.DB.prepare(
+          'UPDATE payout_changes SET cancelled_at = ? WHERE site_slug = ? ' +
+          'AND applied_at IS NULL AND cancelled_at IS NULL'
+        ).bind(Date.now(), site).run();
+        if (stopped.meta.changes < 1) {
+          return json(request, env, { error: 'it already went through' }, 409);
+        }
+        // Remember a payout wallet stopping its own replacement. If the owner
+        // asks again, that next request is held for a person rather than
+        // applied, because repeating yourself should not decide who is honest.
+        if (wallet === row.payout_wallet && change.requested_by === row.wallet) {
+          await env.DB.prepare('UPDATE sites SET payee_refused_at = ? WHERE slug = ?')
+            .bind(Date.now(), site).run();
+        }
+        await alert(env, '🛑 Payout change cancelled — ' + site + '\nby ' + wallet);
+        return json(request, env, { ok: true });
+      }
+
+      // Moving where a creator is paid. Two steps, because two different
+      // wallets have to sign the same words.
+      //
+      // A live session is deliberately not enough on its own: a stolen login
+      // would otherwise redirect every future payment a site takes. The old
+      // wallet authorises the move; the new one proves it exists and somebody
+      // holds it, which also catches a mistyped address before a creator's
+      // whole income goes somewhere nobody can open.
+      if (path === '/api/site/payout/start' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        const row = await env.DB.prepare('SELECT wallet FROM sites WHERE slug = ? AND wallet = ?')
+          .bind(site, wallet).first();
+        if (!row) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const next = String(body.newWallet || '').trim();
+        if (!canSign(next)) {
+          return json(request, env, { error: 'that is not a wallet address that can sign for itself' }, 400);
+        }
+        if (next === wallet) {
+          return json(request, env, { error: 'that is already where this site is paid' }, 400);
+        }
+        const outstanding = await unpricedRowsFor(env, site);
+        if (outstanding > 0) {
+          return json(request, env, {
+            error: 'somebody is part-way through paying this site. ' + outstanding +
+              (outstanding === 1 ? ' order is' : ' orders are') + ' still on a payment screen — they finish or ' +
+              'lapse within ' + HOLD_MINUTES + ' minutes, then this can go ahead.',
+            outstanding: outstanding
+          }, 409);
+        }
+
+        const nonce = randomToken();
+        const expires = Date.now() + PAYOUT_NONCE_TTL_MS;
+        await env.DB.prepare(
+          'INSERT INTO payout_nonces (nonce, site_slug, old_wallet, new_wallet, expires) VALUES (?, ?, ?, ?, ?)'
+        ).bind(nonce, site, wallet, next, expires).run();
+        return json(request, env, {
+          nonce: nonce,
+          expires: expires,
+          // Both wallets sign this exact text.
+          message: payoutChangeMessage(site, wallet, next, nonce, expires)
+        });
+      }
+
+      if (path === '/api/site/payout' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const nonce = String(body.nonce || '').trim();
+        const fromSig = String(body.oldSignature || '').trim();
+        const toSig = String(body.newSignature || '').trim();
+        if (!nonce || !fromSig || !toSig) {
+          return json(request, env, { error: 'both wallets have to sign' }, 400);
+        }
+        // Its own table, so a request raised to move the money is not here to
+        // be found either. The two cannot be confused without a schema change.
+        const pending = await env.DB.prepare('SELECT * FROM payout_nonces WHERE nonce = ?').bind(nonce).first();
+        if (!pending || pending.used_at || pending.expires < Date.now()) {
+          return json(request, env, { error: 'that request has expired — start again' }, 401);
+        }
+        // Not the boundary -- the signature below is, and the ownership query
+        // under it binds the session's own wallet. This turns "did not sign
+        // this" into a sentence that says what actually went wrong when
+        // somebody finishes a request started from another wallet.
+        if (pending.old_wallet !== wallet) {
+          return json(request, env, { error: 'that request was started by a different wallet' }, 403);
+        }
+        const site = await env.DB.prepare('SELECT wallet FROM sites WHERE slug = ? AND wallet = ?')
+          .bind(pending.site_slug, wallet).first();
+        if (!site) return json(request, env, { error: 'no site of yours by that name' }, 404);
+
+        const msg = payoutChangeMessage(pending.site_slug, pending.old_wallet, pending.new_wallet,
+          nonce, pending.expires);
+        let fromOk = false, toOk = false;
+        try { fromOk = await verifySignature(pending.old_wallet, msg, fromSig); } catch (e) { fromOk = false; }
+        try { toOk = await verifySignature(pending.new_wallet, msg, toSig); } catch (e) { toOk = false; }
+        if (!fromOk) return json(request, env, { error: 'the wallet being paid today did not sign this' }, 401);
+        if (!toOk) return json(request, env, { error: 'the new wallet did not sign this' }, 401);
+
+        // Checked again here, not just at the start: a customer can have begun
+        // paying in the minutes between.
+        const outstanding = await unpricedRowsFor(env, pending.site_slug);
+        if (outstanding > 0) {
+          return json(request, env, {
+            error: 'somebody started paying while you were signing. Try again shortly.',
+            outstanding: outstanding
+          }, 409);
+        }
+
+        // Spend the nonce in the same statement that moves the wallet, so a
+        // replay cannot land twice even if two arrive together.
+        const spent = await env.DB.prepare(
+          'UPDATE payout_nonces SET used_at = ? WHERE nonce = ? AND used_at IS NULL'
+        ).bind(Date.now(), nonce).run();
+        if (spent.meta.changes !== 1) {
+          return json(request, env, { error: 'that request has already been used' }, 409);
+        }
+        // Bound to the wallet this request was signed against, so it moves the
+        // site only if it is still where it was when the words were signed.
+        // Checking the result is not belt-and-braces: two requests signed from
+        // the same wallet spend different nonces, so both get this far, and the
+        // loser would otherwise be told its address won and I would be sent an
+        // alert naming a wallet the site is not paid at.
+        // payout_wallet is deliberately untouched: handing the site over does
+        // not move where it is paid, and a creator who has named a separate
+        // payout wallet keeps it. owner_changed_at is written so a payout
+        // change cannot follow this within the day -- a stolen owner wallet
+        // must not be able to redirect the money as its next step.
+        const moved = await env.DB.prepare(
+          'UPDATE sites SET wallet = ?, owner_changed_at = ? WHERE slug = ? AND wallet = ?'
+        ).bind(pending.new_wallet, Date.now(), pending.site_slug, pending.old_wallet).run();
+        if (moved.meta.changes !== 1) {
+          return json(request, env, {
+            error: 'where this site is paid changed while you were signing — check it, then start again'
+          }, 409);
+        }
+        // Any other request for this site was signed against a wallet that has
+        // just stopped being the one being paid, so it could never succeed now.
+        // Spending them says so immediately, instead of leaving a signature
+        // lying around that reads as live until somebody tries it.
+        await env.DB.prepare(
+          'UPDATE payout_nonces SET used_at = ? WHERE site_slug = ? AND used_at IS NULL'
+        ).bind(Date.now(), pending.site_slug).run();
+        // And anything in flight about where the money goes. A change the old
+        // owner signed would otherwise come into effect a day after the sale
+        // and send the new owner's income to the seller.
+        await clearPayoutRequests(env, pending.site_slug);
+        await alert(env, '🔑 Payout wallet changed — ' + pending.site_slug +
+          '\n' + pending.old_wallet + ' → ' + pending.new_wallet);
+        return json(request, env, { ok: true, wallet: pending.new_wallet });
+      }
+
+      // When a creator is open. Until this is set, a service that needs a
+      // time offers none -- see siteHours.
+      if (path === '/api/site/hours' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const bad = hoursProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+        const days = body.days.map(Number).filter(function (d, i, a) { return a.indexOf(d) === i; }).sort();
+        await env.DB.prepare(
+          'UPDATE sites SET hours_tz = ?, hours_open = ?, hours_close = ?, hours_days = ? ' +
+          'WHERE slug = ? AND wallet = ?'
+        ).bind(String(body.tz).trim(), Math.round(Number(body.open)), Math.round(Number(body.close)),
+          JSON.stringify(days), site, wallet).run();
+        return json(request, env, { ok: true });
+      }
+
+      // A creator's rate card, as the creator sees it. The public read at
+      // /api/booking/types shows only what is switched on; this shows
+      // everything they have, so the dashboard can switch one back on.
+      if (path === '/api/site/services' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const got = await env.DB.prepare(
+          'SELECT ref, name, mode, minutes, price_usd, blurb, includes, active, sort ' +
+          'FROM site_services WHERE site_slug = ? ORDER BY sort, created_at'
+        ).bind(site).all();
+        return json(request, env, {
+          services: (got.results || []).map(function (r) {
+            return Object.assign(serviceShape(r), { active: !!r.active, sort: r.sort });
+          })
+        });
+      }
+
+      // Add a service or change one, by its short name. One endpoint rather
+      // than two: to the creator it is the same form either way, and a
+      // separate "add" would be a second place for the same rules to drift.
+      if (path === '/api/site/services' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const bad = serviceProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+
+        const ref = String(body.ref).trim().toLowerCase();
+        const existing = await env.DB.prepare(
+          'SELECT id FROM site_services WHERE site_slug = ? AND ref = ?'
+        ).bind(site, ref).first();
+        if (!existing) {
+          const count = await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM site_services WHERE site_slug = ?'
+          ).bind(site).first();
+          if (count && count.n >= SERVICE_MAX_PER_SITE) {
+            return json(request, env, { error: 'that is as many services as one site can list' }, 400);
+          }
+        }
+
+        const now = Date.now();
+        const price = body.mode === 'enquiry' ? 0 : Number(body.price);
+        const minutes = body.mode === 'slot' ? Math.round(Number(body.minutes)) : 60;
+        const includes = JSON.stringify(
+          (Array.isArray(body.includes) ? body.includes : [])
+            .slice(0, 20)
+            .map(function (x) { return String(x).trim().slice(0, 120); })
+            .filter(Boolean)
+        );
+        const row = [
+          site, ref,
+          String(body.name).trim().slice(0, 80),
+          body.mode, minutes, price,
+          String(body.blurb || '').trim().slice(0, 600) || null,
+          includes,
+          body.active === false ? 0 : 1,
+          Math.max(0, Math.min(999, Math.round(Number(body.sort) || 0)))
+        ];
+
+        if (existing) {
+          await env.DB.prepare(
+            'UPDATE site_services SET name = ?, mode = ?, minutes = ?, price_usd = ?, blurb = ?, ' +
+            'includes = ?, active = ?, sort = ?, updated_at = ? WHERE site_slug = ? AND ref = ?'
+          ).bind(row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], now, site, ref).run();
+        } else {
+          await env.DB.prepare(
+            'INSERT INTO site_services (id, site_slug, ref, name, mode, minutes, price_usd, blurb, ' +
+            'includes, active, sort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          ).bind(newId('svc'), row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], now, now).run();
+        }
+        return json(request, env, { ok: true, ref: ref, added: !existing });
+      }
+
+      // Taking a service off the card does not delete it: bookings already
+      // sold refer to it by name, and a refund or a calendar entry still has
+      // to be able to say what was bought.
+      if (path === '/api/site/services/remove' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const ref = String(body.ref || '').trim().toLowerCase();
+        if (!site || !ref) return json(request, env, { error: 'which service?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const done = await env.DB.prepare(
+          'UPDATE site_services SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
+        ).bind(Date.now(), site, ref).run();
+        if (done.meta.changes !== 1) return json(request, env, { error: 'no service of yours by that name' }, 404);
+        return json(request, env, { ok: true });
+      }
+
+      // A creator's shop, as the creator sees it: everything, including what
+      // they have taken down.
+      if (path === '/api/site/products' && request.method === 'GET') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const site = siteOf(url, null);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const got = await env.DB.prepare(
+          'SELECT ref, name, price_usdc, url, image, quantity, sold, active, sort ' +
+          'FROM site_products WHERE site_slug = ? ORDER BY sort, created_at'
+        ).bind(site).all();
+        return json(request, env, {
+          products: (got.results || []).map(function (r) {
+            return {
+              ref: r.ref, name: r.name, priceUsdc: r.price_usdc,
+              url: r.url || null, image: r.image || null,
+              quantity: r.quantity === null || r.quantity === undefined ? null : Number(r.quantity),
+              sold: Number(r.sold) || 0,
+              active: !!r.active, sort: r.sort
+            };
+          })
+        });
+      }
+
+      if (path === '/api/site/products' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        if (!site) return json(request, env, { error: 'which site?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+
+        const bad = productProblem(body);
+        if (bad) return json(request, env, { error: bad }, 400);
+
+        const ref = String(body.ref).trim().toLowerCase();
+        const existing = await env.DB.prepare(
+          'SELECT id FROM site_products WHERE site_slug = ? AND ref = ?'
+        ).bind(site, ref).first();
+        if (!existing) {
+          const count = await env.DB.prepare(
+            'SELECT COUNT(*) AS n FROM site_products WHERE site_slug = ?'
+          ).bind(site).first();
+          if (count && count.n >= PRODUCT_MAX_PER_SITE) {
+            return json(request, env, { error: 'that is as many things as one shop can list' }, 400);
+          }
+        }
+
+        const now = Date.now();
+        const name = String(body.name).trim().slice(0, 80);
+        const price = Math.round(Number(body.price) * 100) / 100;
+        const link = body.url ? String(body.url).trim().slice(0, 400) : null;
+        const image = String(body.image || '').trim() || null;
+        const qty = (body.quantity === undefined || body.quantity === null || body.quantity === '')
+          ? null : Math.round(Number(body.quantity));
+        const active = body.active === false ? 0 : 1;
+        const sort = Math.max(0, Math.min(999, Math.round(Number(body.sort) || 0)));
+
+        if (existing) {
+          // `sold` is deliberately not settable: it is a count of what has
+          // happened, not a field.
+          await env.DB.prepare(
+            'UPDATE site_products SET name = ?, price_usdc = ?, url = ?, image = ?, quantity = ?, ' +
+            'active = ?, sort = ?, updated_at = ? WHERE site_slug = ? AND ref = ?'
+          ).bind(name, price, link, image, qty, active, sort, now, site, ref).run();
+        } else {
+          await env.DB.prepare(
+            'INSERT INTO site_products (id, site_slug, ref, name, price_usdc, url, image, quantity, ' +
+            'sold, active, sort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+          ).bind(newId('prd'), site, ref, name, price, link, image, qty, active, sort, now, now).run();
+        }
+        return json(request, env, { ok: true, ref: ref, added: !existing });
+      }
+
+      if (path === '/api/site/products/remove' && request.method === 'POST') {
+        const wallet = await getSession(request, env);
+        if (!wallet) return json(request, env, { error: 'sign in first', signIn: true }, 401);
+        const body = await request.json().catch(function () { return {}; });
+        const site = siteOf(url, body);
+        const ref = String(body.ref || '').trim().toLowerCase();
+        if (!site || !ref) return json(request, env, { error: 'which thing?' }, 400);
+        if (!await ownsSite(env, site, wallet)) {
+          return json(request, env, { error: 'no site of yours by that name' }, 404);
+        }
+        const done = await env.DB.prepare(
+          'UPDATE site_products SET active = 0, updated_at = ? WHERE site_slug = ? AND ref = ? AND active = 1'
+        ).bind(Date.now(), site, ref).run();
+        if (done.meta.changes !== 1) return json(request, env, { error: 'nothing of yours by that name' }, 404);
+        return json(request, env, { ok: true });
+      }
+
       // ── Reflect: USDC in, yield-bearing USDC+ back ──────────────────────
       //
       // Their REST API builds the transaction and we hand it to the wallet to
@@ -7816,6 +11123,21 @@ export default {
         // an error on every visit. Only a real fault upstream is an error.
         if (r.ok || r.status === 404) return json(request, env, { apy: null, published: false });
         return json(request, env, { error: r.error }, r.status);
+      }
+
+      if (path === '/api/reflect/rates' && request.method === 'GET') {
+        const cache = caches.default;
+        const key = new Request('https://reflect-rates.cache/' + BUILD);
+        const hit = await cache.match(key);
+        if (hit) return json(request, env, await hit.json());
+        const r = await reflect(env, 'GET',
+          '/stablecoin/' + REFLECT_INDEX + '/apy/historical?days=' + SAVINGS_CHART_DAYS);
+        if (!r.ok) return json(request, env, { error: r.error }, r.status);
+        const body = { points: savingsRatesFromHistory(r.body.data, Date.now()) };
+        ctx.waitUntil(cache.put(key, new Response(JSON.stringify(body), {
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' }
+        })));
+        return json(request, env, body);
       }
 
       if (path === '/api/reflect/quote' && request.method === 'POST') {
@@ -7976,8 +11298,10 @@ export default {
         // swapper's own transaction. Deliberately before `fee` is settled: a
         // fee account here would send the whole cut to us in the output token,
         // where it cannot be divided.
-        const creatorPayTo = await swapCreatorWallet(env, siteOf(url, null))
+        const creator = await swapCreatorWallet(env, siteOf(url, null))
           .catch(function () { return null; });
+        const creatorPayTo = creator ? creator.wallet : null;
+        const creatorPaused = !!(creator && creator.paused);
         const fee = holderOrUnknown === UNKNOWN || creatorPayTo ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
@@ -8011,13 +11335,19 @@ export default {
         // and that rate depends on holder status too — so an unknown holder
         // waives this just as it waives the token fee, rather than quietly
         // charging a Moon Ranger the full rate.
-        const feeLamports = fee || holderOrUnknown === UNKNOWN
+        const fullFee = fee || holderOrUnknown === UNKNOWN
           ? 0
           : await solFeeLamports(env, quote, swapFeeBpsFor(holder));
-        const charged = fee || feeLamports > 0;
         // What the creator's storefront earns of that, shown so the page can
         // say so rather than leaving it as an unexplained SOL charge.
-        const creatorCut = creatorPayTo && feeLamports ? splitLamports(feeLamports).creator : 0;
+        //
+        // While the storefront is paused their share is not charged at all,
+        // rather than charged and kept by us: the swapper pays our quarter and
+        // no more. Pausing is a creator saying stop paying me, not a windfall.
+        const cut = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        const creatorCut = creatorPaused ? 0 : cut.creator;
+        const feeLamports = cut.ours + creatorCut;
+        const charged = fee || feeLamports > 0;
         // feeMint says which token the fee is really taken in: the quote always
         // prices it in the output token, even when it comes out of the input
         return json(request, env, {
@@ -8050,13 +11380,15 @@ export default {
         // quote now succeeds (see above) and this returned a 500: a price on
         // screen and a failure on Swap.
         const UNKNOWN_TIER = Symbol('holder unknown');
-        const [feeAccount, tierOrUnknown, creatorPayTo] = await Promise.all([
+        const [feeAccount, tierOrUnknown, creator] = await Promise.all([
           swapFeeFor(env, quote.inputMint, quote.outputMint).catch(function () { return null; }),
           perkTier(env, user).catch(function () { return UNKNOWN_TIER; }),
           // Resolved here and not taken from the body: the client naming its
           // own payout wallet would be the client choosing where our fee goes.
           swapCreatorWallet(env, siteOf(url, body)).catch(function () { return null; })
         ]);
+        const creatorPayTo = creator ? creator.wallet : null;
+        const creatorPaused = !!(creator && creator.paused);
         const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
         // The quote arrives from the browser, so its fee rate is checked against
@@ -8084,10 +11416,12 @@ export default {
             return swapError(request, env, 409, 'QUOTE_EXPIRED', 'that price is out of date — getting a fresh one', { requote: true });
           }
         }
-        const feeLamports = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
+        const fullFee = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
         // Three quarters to the storefront, our quarter to the treasury. With
-        // no creator the whole thing stays ours, exactly as before.
-        const cut = creatorPayTo ? splitLamports(feeLamports) : { ours: feeLamports, creator: 0 };
+        // no creator the whole thing stays ours, exactly as before. Paused, the
+        // creator's three quarters are not charged -- see the quote.
+        const split = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        const cut = { ours: split.ours, creator: creatorPaused ? 0 : split.creator };
         const ourLamports = cut.ours;
 
         const payload = {
@@ -8196,7 +11530,7 @@ export default {
           holderDiscountPct: HOLDER_DISCOUNT_PCT,
           holder: !!adTier,
           discountPct: discountPctFor(adTier),
-          payTo: await treasuryFor(env, siteOf(url, null)),
+          payTo: await payeeFor(env, siteOf(url, null)),
           rules: 'Your creative is reviewed before it runs — no adult content, ' +
             'no unaudited token launches, nothing that impersonates anyone. If I ' +
             'turn it down you get a full refund, no argument.'
@@ -8242,8 +11576,13 @@ export default {
         // Whose slot this is, fixed at hold time for the same reason a booking's
         // is: it decides the wallet the money is checked against.
         const adSite = siteOf(url, body);
-        const adPayTo = await treasuryFor(env, adSite);
+        const adPayTo = await payeeFor(env, adSite);
         if (adSite && !adPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (adSite && await paymentsPaused(env, adSite)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
+
+        const adCut = await platformCutFor(env, adSite, usdcUnits(adTotal), wallet);
 
         let starts = 0, ends = 0, placed = false;
         for (let attempt = 0; attempt < 3 && !placed; attempt++) {
@@ -8251,11 +11590,13 @@ export default {
           ends = starts + rate.weeks * WEEK_MS;
           const r = await env.DB.prepare(
             'INSERT INTO banner_bookings (ref, wallet, weeks, starts_at, ends_at, total_usd, sol_price, ' +
-            'lamports, status, hold_until, name, contact, created_at, reference, site_slug) ' +
-            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (" + OVERLAPS_LIVE_BANNER + ')'
+            'lamports, status, hold_until, name, contact, created_at, reference, site_slug, pay_to, ' +
+            'fee_usdc, fee_to) ' +
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (" + OVERLAPS_LIVE_BANNER + ')'
           ).bind(
             ref, wallet, rate.weeks, starts, ends, adTotal, null, null,
-            now + HOLD_MINUTES * 60000, name, contact, now, reference, adSite, ends, starts
+            now + HOLD_MINUTES * 60000, name, contact, now, reference, adSite, adPayTo,
+            adCut ? adCut.units : null, adCut ? adCut.to : null, ends, starts
           ).run();
           placed = r.meta.changes === 1;
         }
@@ -8268,6 +11609,9 @@ export default {
           discountPct: adDiscountPct,
           usdc: usdcUnits(adTotal), usdcMint: USDC_MINT,
           payTo: adPayTo,
+          feeTo: adCut ? adCut.to : null,
+          feeUsdc: adCut ? adCut.units : 0,
+          payeeUsdc: adCut ? usdcUnits(adTotal) - adCut.units : usdcUnits(adTotal),
           holdUntil: now + HOLD_MINUTES * 60000,
           serverNow: now
         });
@@ -8357,43 +11701,188 @@ export default {
         return watchPayment(request, env, CHECKOUTS.banner, String(url.searchParams.get('ref') || '').trim());
       }
 
+      // ── public: paying an order by QR ──
+      //
+      // /api/pay/<kind>/<ref>. A wallet GETs it for a name to show, then POSTs
+      // the address it will pay from and gets a transaction back. Everything
+      // paid is read from the order: the body is only ever asked who is
+      // paying, and even that must match the order when the order names one.
+      if (path.startsWith('/api/pay/') && (request.method === 'GET' || request.method === 'POST')) {
+        const parts = path.split('/').slice(3);
+        const kind = CHECKOUTS[parts[0]];
+        const ref = String(parts[1] || '').trim().slice(0, 40);
+        if (!kind || !ref) return json(request, env, { error: 'no such order' }, 404);
+        const site = siteOf(url, null);
+
+        // A name for the wallet to show, and nothing of the customer's: a
+        // label is printed on a stranger's phone, and the brief, the name and
+        // the contact on an order are none of its business.
+        // The order says whose storefront it is. Reading the host instead got
+        // the name wrong every time, because the wallet fetches this itself
+        // from the address in the QR, which is ours and not the creator's.
+        const forLabel = await env.DB.prepare(
+          'SELECT site_slug FROM ' + kind.table + ' WHERE ref = ?'
+        ).bind(ref).first();
+        const shop = (forLabel && forLabel.site_slug) || site || null;
+        if (request.method === 'GET') {
+          return json(request, env, {
+            label: shop || 'solquicks',
+            // A file that exists. /favicon.png does not, so every wallet that
+            // showed this got a broken picture.
+            icon: siteOrigin(shop) + '/icons/icon-192.png',
+          });
+        }
+
+        const body = await request.json().catch(function () { return {}; });
+        // Only `account`, and only if it is really an address. Nothing else
+        // in the body is read at all.
+        const payer = String((body && body.account) || '').trim();
+        if (!isWallet(payer)) return json(request, env, { error: 'which wallet?' }, 400);
+
+        const order = await env.DB.prepare(
+          'SELECT ref, wallet, status, hold_until, total_usd, reference, pay_to, fee_usdc, fee_to' +
+          (kind.table === 'cart_groups' ? '' : ', group_ref') +
+          ' FROM ' + kind.table + ' WHERE ref = ?'
+        ).bind(ref).first();
+        if (!order || !order.reference) return json(request, env, { error: 'no such order' }, 404);
+        // A line inside a basket is paid for by paying the basket. Building a
+        // payment for the line as well would let the same slot be paid twice.
+        if (order.group_ref) {
+          return json(request, env, { error: 'that order is part of a basket' }, 409);
+        }
+        // Status AND the clock: a sweep that has not run yet leaves an order
+        // reading 'held' minutes after its hold ended, and building a payment
+        // for one would charge somebody for a slot already given away.
+        if (order.status !== 'held') {
+          return json(request, env, { error: order.status === 'paid' || order.status === 'confirmed'
+            ? 'that order is already paid' : 'that order has expired' }, 409);
+        }
+        if (!(order.hold_until > Date.now())) {
+          return json(request, env, { error: 'that order has expired' }, 409);
+        }
+        if (!order.pay_to) return json(request, env, { error: 'that order cannot be paid yet' }, 503);
+        // Whichever phone scans it pays, and the order's own wallet is NOT
+        // required to match. Every priced hold needs a sign-in, so the order
+        // always names the laptop that made it -- demanding that wallet would
+        // have refused the whole point of a QR code, which is paying from the
+        // phone in your hand. watchPayment settles a payment from any wallet
+        // for this reason, and the plain link never asked either.
+        //
+        // What is refused is paying yourself: a payment where the payer is
+        // also a recipient cannot be told apart from money merely moving
+        // about, so it would never settle and the money would be gone.
+        if (payer === order.pay_to) {
+          return json(request, env, { error: 'that wallet is the one being paid' }, 409);
+        }
+        if (order.fee_to && payer === order.fee_to) {
+          return json(request, env, { error: 'that wallet is one of the ones being paid' }, 409);
+        }
+
+        try {
+          const transaction = await buildOrderPayment(env, order, payer);
+          return json(request, env, { transaction: transaction, message: 'solquicks ' + order.ref });
+        } catch (e) {
+          await logError(env, 'pay-request', e, { ref: order.ref });
+          // Fixed text, never the error's own. The detail is logged, where it
+          // belongs: the RPC address this talks to carries a key in it, and an
+          // error that quoted a URL would hand that key to whoever asked.
+          const known = e && e.message === 'that wallet holds no USDC'
+            ? 'that wallet holds no USDC' : 'could not build that payment';
+          return json(request, env, { error: known }, 502);
+        }
+      }
+
       // ── public: the rate card ──
       if (path === '/api/booking/types' && request.method === 'GET') {
+        const site = siteOf(url, null);
         const wallet = await getSession(request, env).catch(function () { return null; });
-        const holder = wallet ? await perkTier(env, wallet) : null;
+        // A Moon Rangers perk is mine to give. Letting it come off a creator's
+        // price would be spending their money on my marketing, so on their
+        // site nobody is a holder.
+        const holder = (!site && wallet) ? await perkTier(env, wallet) : null;
+        const card = await serviceCard(env, site);
         return json(request, env, {
-          types: BOOKING_TYPES.map(function (t) {
+          // Empty on a creator's site until they add their own. Never mine.
+          types: card.map(function (t) {
             // The hour is arranged by hand. If a scheduling link is ever
             // configured it is carried on the type and the page offers it the
             // moment the hour is paid for, instead of asking for availability.
-            return t.id === 'consult' && env.CONSULT_CALENDLY
+            return !site && t.id === 'consult' && env.CONSULT_CALENDLY
               ? Object.assign({}, t, { calendly: env.CONSULT_CALENDLY }) : t;
           }),
+          // True only where the creator has not set anything up yet, so the
+          // page can say so instead of drawing an empty rate card.
+          empty: card.length === 0,
           policy: BOOKING_POLICY,
           rushHours: RUSH_HOURS,
           rushPct: RUSH_PCT,
-          holderDiscountPct: HOLDER_DISCOUNT_PCT,
+          holderDiscountPct: site ? 0 : HOLDER_DISCOUNT_PCT,
           holder: !!holder,
           tier: holder,
           // What comes off for this wallet in particular, so the page does not
           // have to know which perk beats which.
           discountPct: discountPctFor(holder),
           // A creator's own site quotes their wallet, not mine.
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await payeeFor(env, site)
         });
       }
 
       if (path === '/api/booking/slots' && request.method === 'GET') {
-        const type = bookingType(url.searchParams.get('type'));
+        const slotSite = siteOf(url, null);
+        const type = await bookingTypeFor(env, slotSite, url.searchParams.get('type'));
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
-        return json(request, env, { type: type.id, minutes: type.minutes, slots: await openSlots(env, type) });
+        const slots = await openSlots(env, type, slotSite);
+        // The site's own hours still decide which slots exist at all; Calendly
+        // only says which of those the user is genuinely free for. A slot it
+        // does not list stays bookable and payable, and comes back marked as a
+        // time to be confirmed rather than withheld.
+        //
+        // Only ever asked about this site. The Calendly account is the user's
+        // own, so asking it on a creator's page would show that creator's
+        // visitors when the user personally is free -- and would quietly make
+        // the user's diary the limit on somebody else's business.
+        const open = (!slotSite && slots.length)
+          ? await calendlyOpenTimes(env, slots[0].starts, slots[slots.length - 1].starts + 60000)
+          : null;
+        return json(request, env, {
+          type: type.id,
+          minutes: type.minutes,
+          slots: open
+            ? slots.map(function (s) { return Object.assign({}, s, { confirm: !open.has(s.starts) }); })
+            : slots,
+          // Whether `confirm` means anything. Without this an unreachable
+          // calendar and a completely free one look identical to the page.
+          calendar: open ? 'live' : 'unchecked'
+        });
       }
 
       // Holds the slot and locks the quote. Nothing is charged here — this
       // exists so the price cannot move between choosing and paying.
       if (path === '/api/booking/hold' && request.method === 'POST') {
         const body = await request.json().catch(function () { return {}; });
-        const type = bookingType(body.type);
+        // Read before the type, because which card the price comes off is part
+        // of what makes it the right price.
+        const site = siteOf(url, body);
+        // Written now and never changed: it decides the wallet this is settled
+        // against, and a booking whose treasury could move after the fact is a
+        // booking that could be paid to the wrong person.
+        //
+        // Checked before the service, because "this site cannot be paid" is
+        // both truer and more useful than "no such service" -- it is the same
+        // answer whatever was asked for.
+        //
+        // A named site with no wallet is a site that cannot be paid, and
+        // holding a slot on it would waste somebody's time. This site with no
+        // treasury configured is a different thing: the hold still works and
+        // it is the confirm that refuses, which is how it behaved before any
+        // of this and what an enquiry -- which needs no payment at all --
+        // relies on.
+        const payTo = await payeeFor(env, site);
+        if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (site && await paymentsPaused(env, site)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
+        const type = await bookingTypeFor(env, site, body.type);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         const name = String(body.name || '').trim().slice(0, 120);
@@ -8408,7 +11897,9 @@ export default {
           if (startsAt - Date.now() < MIN_LEAD_HOURS * 3600000) {
             return json(request, env, { error: 'that time is too soon — pick one at least a day out' }, 400);
           }
-          const open = await openSlots(env, type);
+          // The site's own slots: a time that is free on my calendar is not
+          // free on theirs, and the other way round.
+          const open = await openSlots(env, type, site);
           if (!open.some(function (s) { return s.starts === startsAt; })) {
             return json(request, env, { error: 'that slot just went — pick another' }, 409);
           }
@@ -8423,11 +11914,15 @@ export default {
             return json(request, env, { error: 'you are holding as many times as anyone can at once — pay for those or let them lapse first' }, 409);
           }
         }
-        const holder = wallet ? await perkTier(env, wallet) : null;
+        // As above: my perk never comes off a creator's price.
+        const holder = (!site && wallet) ? await perkTier(env, wallet) : null;
         const q = quoteFor(type, startsAt, holder);
         // Paid in USDC, so no exchange rate is needed — and a SOL price feed
         // being down can no longer refuse someone paying in dollars.
         const usdc = type.mode === 'enquiry' ? null : usdcUnits(q.total);
+        // An enquiry quotes no price, so there is nothing to take a share of
+        // until it turns into a real booking with one.
+        const cut = usdc === null ? null : await platformCutFor(env, site, usdc, wallet);
 
         const ref = bookingRef();
         const reference = newReference();
@@ -8436,31 +11931,20 @@ export default {
         // same hour arriving together would both pass the read. So the insert
         // re-checks inside a single statement, which the database runs
         // atomically, and only one of them can land.
-        // Written now and never changed: it decides the wallet this is settled
-        // against, and a booking whose treasury could move after the fact is a
-        // booking that could be paid to the wrong person.
-        const site = siteOf(url, body);
-        const payTo = await treasuryFor(env, site);
-        // A named site with no wallet is a site that cannot be paid, and
-        // holding a slot on it would waste somebody's time. This site with no
-        // treasury configured is a different thing: the hold still works and
-        // it is the confirm that refuses, which is how it behaved before any
-        // of this and what an enquiry — which needs no payment at all — relies
-        // on.
-        if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
-
         const guard = type.mode === 'slot' ? ' WHERE NOT EXISTS (' + OVERLAPS_LIVE_BOOKING + ')' : '';
         const inserted = await env.DB.prepare(
           'INSERT INTO bookings (ref, wallet, type_id, mode, starts_at, minutes, base_usd, rush_pct, ' +
-          'discount_pct, total_usd, sol_price, lamports, status, hold_until, name, contact, brief, created_at, reference, site_slug) ' +
-          'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
+          'discount_pct, total_usd, sol_price, lamports, status, hold_until, name, contact, brief, created_at, reference, site_slug, pay_to, ' +
+          'fee_usdc, fee_to) ' +
+          'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?' + guard
         ).bind(...[
           ref, wallet, type.id, type.mode, startsAt, type.minutes,
           q.base, q.rushPct, q.discountPct, q.total, null, null,
           type.mode === 'enquiry' ? 'enquiry' : 'held',
           type.mode === 'enquiry' ? null : now + HOLD_MINUTES * 60000,
-          name, contact, brief, now, reference, site
-        ].concat(type.mode === 'slot' ? [startsAt + type.minutes * 60000, startsAt] : [])).run();
+          name, contact, brief, now, reference, site, payTo,
+          cut ? cut.units : null, cut ? cut.to : null
+        ].concat(type.mode === 'slot' ? [startsAt + type.minutes * 60000, startsAt, site, site] : [])).run();
         if (inserted.meta.changes !== 1) {
           return json(request, env, { error: 'that slot just went — pick another' }, 409);
         }
@@ -8470,7 +11954,7 @@ export default {
           reference: reference,
           type: type.id,
           mode: type.mode,
-          calendly: type.id === 'consult' ? (env.CONSULT_CALENDLY || null) : null,
+          calendly: (!site && type.id === 'consult') ? (env.CONSULT_CALENDLY || null) : null,
           startsAt: startsAt,
           minutes: type.minutes,
           quote: q,
@@ -8478,7 +11962,14 @@ export default {
           usdcMint: USDC_MINT,
           // The same wallet the settle will check against, because both come
           // from the row this booking was just written into.
+          // payTo and usdc keep exactly the meaning they always had -- the
+          // creator's address and the FULL total -- so a page loaded before
+          // the split still pays correctly, and that payment settles. The
+          // split is three new fields a newer page reads instead.
           payTo: payTo,
+          feeTo: cut ? cut.to : null,
+          feeUsdc: cut ? cut.units : 0,
+          payeeUsdc: usdcUnits(q.total) - (cut ? cut.units : 0),
           holdUntil: type.mode === 'enquiry' ? null : now + HOLD_MINUTES * 60000,
           // lets the page count down the hold without trusting the visitor's clock
           serverNow: now,
@@ -8528,19 +12019,29 @@ export default {
           return json(request, env, { error: 'those are from different sites — check out one at a time' }, 409);
         }
         const cartSite = sites[0] || null;
-        const cartPayTo = await treasuryFor(env, cartSite);
+        const cartPayTo = await payeeFor(env, cartSite);
         if (cartSite && !cartPayTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (cartSite && await paymentsPaused(env, cartSite)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
 
         const total = Math.round(rows.reduce(function (sum, r) { return sum + Number(r.row.total_usd || 0); }, 0) * 100) / 100;
         const wallet = cartWallet;
         const ref = bookingRef();
         const reference = newReference();
         const holdUntil = now + HOLD_MINUTES * 60000;
+        // Split once on the basket's total, not per line: flooring each line
+        // can add up to a different number than flooring the whole, and the
+        // basket is paid by one transaction. Earnings counts the lines and
+        // never the basket row, so nothing is counted twice.
+        const cartCut = await platformCutFor(env, cartSite, usdcUnits(total), wallet);
 
         await env.DB.prepare(
-          'INSERT INTO cart_groups (ref, wallet, total_usd, status, hold_until, name, contact, created_at, reference, site_slug) ' +
-          "VALUES (?, ?, ?, 'held', ?, ?, ?, ?, ?, ?)"
-        ).bind(ref, wallet, total, holdUntil, name, contact, now, reference, cartSite).run();
+          'INSERT INTO cart_groups (ref, wallet, total_usd, status, hold_until, name, contact, created_at, reference, site_slug, pay_to, ' +
+          'fee_usdc, fee_to) ' +
+          "VALUES (?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(ref, wallet, total, holdUntil, name, contact, now, reference, cartSite, cartPayTo,
+          cartCut ? cartCut.units : null, cartCut ? cartCut.to : null).run();
 
         // Claim each line for this basket, and push its hold out to match, so
         // the first thing added does not expire while the last is chosen.
@@ -8564,7 +12065,14 @@ export default {
           total: total,
           usdc: usdcUnits(total),
           usdcMint: USDC_MINT,
+          // payTo and usdc keep exactly the meaning they always had -- the
+          // creator's address and the FULL total -- so a page loaded before
+          // the split still pays correctly, and that payment settles. The
+          // split is three new fields a newer page reads instead.
           payTo: cartPayTo,
+          feeTo: cartCut ? cartCut.to : null,
+          feeUsdc: cartCut ? cartCut.units : 0,
+          payeeUsdc: usdcUnits(total) - (cartCut ? cartCut.units : 0),
           holdUntil: holdUntil,
           serverNow: now,
           items: rows.map(function (r) {
@@ -8660,7 +12168,9 @@ export default {
         const details = String(body.details || '').trim().slice(0, 4000);
         if (!ref || !details) return json(request, env, { error: 'reference and details are both needed' }, 400);
 
-        const b = await env.DB.prepare('SELECT ref, wallet, type_id, status, name, contact FROM bookings WHERE ref = ?').bind(ref).first();
+        const b = await env.DB.prepare(
+          'SELECT ref, wallet, type_id, status, name, contact, site_slug FROM bookings WHERE ref = ?'
+        ).bind(ref).first();
         if (!b) return json(request, env, { error: 'no booking with that reference' }, 404);
         if (!(await ownsRow(request, env, b))) {
           return json(request, env, { error: 'sign in with the wallet that booked this to add details', signIn: true }, 403);
@@ -8669,7 +12179,10 @@ export default {
           return json(request, env, { error: 'that booking is not paid for yet' }, 409);
         }
         await env.DB.prepare('UPDATE bookings SET details = ? WHERE ref = ?').bind(details, ref).run();
-        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + '\n' + b.name + ' · ' + b.contact + '\n' + details);
+        // The brief is the customer's own words, so on a creator's site it
+        // stays with the creator and never reaches this chat.
+        await alert(env, '📝 Details for ' + ref + ' — ' + b.type_id + customerLine(b) +
+          (b.site_slug ? '' : '\n' + details));
         return json(request, env, { ok: true });
       }
 
@@ -8685,7 +12198,7 @@ export default {
           note: 'Points are a score. They are not money and they cannot be cashed out. ' +
             'They unlock guns, traits and skins in the Moon Rangers game. ' +
             'Points you buy cannot be wagered in the points flip.',
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await payeeFor(env, siteOf(url, null))
         });
       }
 
@@ -8739,8 +12252,30 @@ export default {
 
         // The money is checked against the chain, for the exact amount, tagged
         // with this purchase. Nothing here trusts the page.
-        const v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+        let v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
           'points:' + row.ref, env.TREASURY_WALLET, { reference: row.reference, createdAt: row.created_at });
+        // Same shape as a booking, same way of going wrong: the payment is
+        // claimed first and the points are credited second, so a failure in
+        // between left the purchase held with the money taken, and every retry
+        // after that was told the payment had already been used.
+        if (!v.ok && await claimedByUsAndStuck(env, signature, 'points:' + row.ref)) {
+          v = await verifyInvoice(env, row.wallet, signature, usdcUnits(row.usd),
+            'points:' + row.ref, env.TREASURY_WALLET,
+            { reference: row.reference, createdAt: row.created_at }, null, true);
+          if (!v.ok && !retryableLookup(v.error)) {
+            await alertOnce(env, 'stuck:' + row.ref,
+              '⚠️ Stuck points purchase — ' + row.ref + ' — paid for but it ' +
+              'cannot be finished: ' + v.error + '\nsignature ' + signature);
+          }
+        }
+        // Deliberately NOT the 'still going' answer the other kinds give. The
+        // payment page polls for a booking, an ad, a basket and a bundle, but
+        // not for a points purchase -- so "finishing up" would disable the
+        // button with nothing on its way to re-enable it, and the buyer would
+        // sit on a dead screen until they reloaded. The refusal at least
+        // offers "Try again", which works a minute later once the resume runs.
+        // Giving points a poll of its own is worth doing; it is not worth
+        // holding up a fix for money going missing.
         if (!v.ok) return json(request, env, { error: v.error }, 402);
 
         // The update is the lock: only the request that flips it off 'held'
@@ -8772,7 +12307,7 @@ export default {
           tier: holder,
           discountPct: discountPctFor(holder),
           policy: BUNDLE_POLICY,
-          payTo: await treasuryFor(env, siteOf(url, null))
+          payTo: await payeeFor(env, siteOf(url, null))
         });
       }
 
@@ -8789,7 +12324,10 @@ export default {
         const body = await request.json().catch(function () { return {}; });
         const bundle = bundleById(String(body.bundle || '').trim());
         if (!bundle) return json(request, env, { error: 'unknown bundle' }, 400);
-        const type = bookingType(bundle.typeId);
+        // Bundles are this site's own product. Going through the card rather
+        // than the constant means a creator's site asking for one finds no
+        // such service and is refused, instead of selling mine.
+        const type = await bookingTypeFor(env, siteOf(url, body), bundle.typeId);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         const name = String(body.name || '').trim().slice(0, 120);
@@ -8822,8 +12360,12 @@ export default {
         const q = bundleQuote(bundle, holder);
 
         const site = siteOf(url, body);
-        const payTo = await treasuryFor(env, site);
+        const payTo = await payeeFor(env, site);
         if (site && !payTo) return json(request, env, { error: 'this site cannot take payments yet' }, 503);
+        if (site && await paymentsPaused(env, site)) {
+          return json(request, env, { error: 'this site has paused new orders' }, 503);
+        }
+        const cut = await platformCutFor(env, site, usdcUnits(q.total), wallet);
 
         const ref = bundleRef();
         const reference = newReference();
@@ -8831,16 +12373,18 @@ export default {
         const holdUntil = now + BUNDLE_HOLD_MINUTES * 60000;
         await env.DB.prepare(
           'INSERT INTO bundles (ref, wallet, bundle_id, type_id, qty, base_usd, discount_pct, ' +
-          "total_usd, status, hold_until, name, contact, brief, created_at, reference, site_slug) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?)"
+          "total_usd, status, hold_until, name, contact, brief, created_at, reference, site_slug, pay_to, " +
+          'fee_usdc, fee_to) ' +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         ).bind(ref, wallet, bundle.id, type.id, bundle.qty, q.base, q.discountPct,
-          q.total, holdUntil, name, contact, brief, now, reference, site).run();
+          q.total, holdUntil, name, contact, brief, now, reference, site, payTo,
+          cut ? cut.units : null, cut ? cut.to : null).run();
 
         // Each session holds its own hour through the same atomic guard a paid
         // booking uses. If one of them loses a race the whole bundle is rolled
         // back rather than sold short — somebody who picked four times and got
         // three has not bought what they chose.
-        const row = { ref: ref, wallet: wallet, name: name, contact: contact, brief: brief, site_slug: site };
+        const row = { ref: ref, wallet: wallet, name: name, contact: contact, brief: brief, site_slug: site, pay_to: payTo };
         const scheduled = [];
         for (const t of slots) {
           const got = await redeemCredit(env, row, type, t, 'held', holdUntil);
@@ -8861,7 +12405,14 @@ export default {
           quote: q,
           usdc: usdcUnits(q.total),
           usdcMint: USDC_MINT,
+          // payTo and usdc keep exactly the meaning they always had -- the
+          // creator's address and the FULL total -- so a page loaded before
+          // the split still pays correctly, and that payment settles. The
+          // split is three new fields a newer page reads instead.
           payTo: payTo,
+          feeTo: cut ? cut.to : null,
+          feeUsdc: cut ? cut.units : 0,
+          payeeUsdc: usdcUnits(q.total) - (cut ? cut.units : 0),
           scheduled: scheduled,
           // nothing scheduled yet means the credits are booked later
           bookLater: !slots.length,
@@ -8932,7 +12483,9 @@ export default {
         }
         if (credits.left < 1) return json(request, env, { error: 'every session in that bundle is booked' }, 409);
 
-        const type = bookingType(b.type_id);
+        // Already paid for, so it is read off the full card: a service taken
+        // down after the bundle was sold must not strand the credits.
+        const type = await soldTypeFor(env, b.site_slug || null, b.type_id);
         if (!type) return json(request, env, { error: 'unknown booking type' }, 400);
 
         if (type.mode === 'slot') {
@@ -8940,7 +12493,7 @@ export default {
           if (startsAt - Date.now() < MIN_LEAD_HOURS * 3600000) {
             return json(request, env, { error: 'that time is too soon — pick one at least a day out' }, 400);
           }
-          const open = await openSlots(env, type);
+          const open = await openSlots(env, type, b.site_slug || null);
           if (!open.some(function (sl) { return sl.starts === startsAt; })) {
             return json(request, env, { error: 'that slot just went — pick another' }, 409);
           }
@@ -8954,7 +12507,7 @@ export default {
         const cal = await calendarSync(env, 'booking', got);
         await alert(env, '🎟️ Bundle credit used — ' + b.ref + ' → ' + got + ' — ' + type.name +
           (startsAt ? ' on ' + new Date(startsAt).toISOString() : '') +
-          '\n' + b.name + ' · ' + b.contact +
+          customerLine(b) +
           '\n' + (credits.left - 1) + ' of ' + b.qty + ' left' +
           (cal.ok ? '' : '\n⚠️ not on the calendar: ' + (cal.error || cal.skipped)));
 
@@ -8973,7 +12526,7 @@ export default {
         const b = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (!b) return json(request, env, { error: 'no bundle with that reference' }, 404);
         const credits = await bundleCredits(env, b);
-        const type = bookingType(b.type_id);
+        const type = await soldTypeFor(env, b.site_slug || null, b.type_id);
         const mine = b.wallet ? await ownsRow(request, env, b) : false;
         const sess = await bundleSessions(env, ref);
         return json(request, env, {
@@ -9015,7 +12568,7 @@ export default {
         // so the one box on the page finds either.
         const p = await env.DB.prepare('SELECT * FROM bundles WHERE ref = ?').bind(ref).first();
         if (p) {
-          const type = bookingType(p.type_id);
+          const type = await soldTypeFor(env, p.site_slug || null, p.type_id);
           const mineP = p.wallet ? await ownsRow(request, env, p) : false;
           const sessP = await bundleSessions(env, p.ref);
           return json(request, env, {
@@ -9067,12 +12620,20 @@ export default {
           'SELECT p.wallet AS wallet, ' +
           '  p.points + COALESCE(s.banked, 0) + ' +
           '  CASE WHEN s.staked = 1 AND s.since > 0 ' +
-          '    THEN CAST(((? - s.since) / 86400000.0) * ? * s.count AS INTEGER) ' +
+          // The same split as stakePointsPerRanger, in SQL, so the board and
+          // the balance cannot drift apart across the cutover.
+          '    THEN CAST((' +
+          '      (MAX(0, MIN(?, ?) - s.since) / 86400000.0) * ? + ' +
+          '      (MAX(0, ? - MAX(s.since, ?)) / 86400000.0) * ?' +
+          '    ) * s.count AS INTEGER) ' +
           '    ELSE 0 END AS points ' +
           'FROM players p LEFT JOIN stakes s ON s.wallet = p.wallet ' +
           'WHERE p.points > 0 OR s.staked = 1 ' +
           'ORDER BY points DESC, p.wallet ASC LIMIT 100'
-        ).bind(Date.now(), STAKE_RATE_PER_DAY).all();
+        ).bind(
+          Date.now(), STAKE_RATE_CHANGED_AT, STAKE_OLD_RATE_PER_DAY,
+          Date.now(), STAKE_RATE_CHANGED_AT, STAKE_RATE_PER_DAY
+        ).all();
         return json(request, env, { players: (rows.results || []).filter(function (r) { return r.points > 0; }) });
       }
 

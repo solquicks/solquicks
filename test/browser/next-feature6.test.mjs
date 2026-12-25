@@ -6,7 +6,7 @@
 //
 //   npm run build:static && node test/browser/next-feature6.test.mjs
 
-import { start, open, connect, ok, eq, done, WALLET } from './next-harness.mjs';
+import { start, open, connect, text, ok, eq, done, WALLET } from './next-harness.mjs';
 import { reference } from './reference.mjs';
 
 const env = await start();
@@ -538,6 +538,20 @@ try {
     await s('asked to sign in');
   });
   ok('sign in first: the message says what to do', signIn.new.snaps[0].includes('Connect your wallet first'), signIn.new.snaps[0]);
+  {
+    const w = makeWorker({});
+    const b = await open(env, env.NEW, '/#book', {
+      rpc: (m, params) => rpc(m, params, {}),
+      worker: (p, ...a) => (p === '/api/booking/slots' ? { slots: SLOTS.map((x, i) => ({ ...x, confirm: i === 1 })) } : w.worker(p, ...a)),
+    });
+    await b.page.waitForSelector('#bk-list .bk-card');
+    await click(b.page, '.bk-card:has-text("X Space co-host") .bk-go');
+    await b.page.waitForSelector('#bk-slots .bk-slot');
+    eq('only the unsure time is marked', await b.page.locator('#bk-slots .bk-tbc').count(), 1);
+    ok('and the page says it can still be booked', /can still be booked and paid for/.test(await text(b.page, '#bk-slots')));
+    eq('it can be picked', await b.page.locator('#bk-slots .bk-slot >> nth=1').isEnabled(), true);
+    await b.close();
+  }
 } finally {
   await env.stop();
 }

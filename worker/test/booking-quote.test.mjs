@@ -223,7 +223,7 @@ for (const price of [333, 199, 49.99, 0.01]) {
 
 // ── a price change should fail loudly here ──
 eq('Project consulting is $150', type('consult').price, 150);
-eq('X Space is $300', type('space').price, 300);
+eq('X Space is $200', type('space').price, 200);
 eq('Stream is $400', type('stream').price, 400);
 eq('Podcast is $500', type('podcast').price, 500);
 eq('Custom content is $250', type('custom').price, 250);

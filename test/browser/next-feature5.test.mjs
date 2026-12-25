@@ -45,10 +45,61 @@ try {
     ['tiny fraction', { product: { quantity: 100, sold: 7, available: 93 } }, { minted: 50, cap: 100000 }],
     ['no cap', { product: { quantity: 100, sold: 7, available: 93 } }, { minted: 42, cap: 0 }],
   ]) {
-    const { b } = await compare(env, label, '/#store', { worker: shop(product, coll) }, readStore);
+    // A sold-out run is the one place the new build deliberately parts from the
+    // old page: that page offered "Buy Now" for something with nothing left, and
+    // sending a shopper to a buy they cannot make is the behaviour this change
+    // exists to stop. The difference is declared here rather than hidden, and
+    // the new wording is asserted outright below.
+    const skip = label === 'sold out' ? ['buy', 'plushie'] : [];
+    const { b } = await compare(env, label, '/#store', { worker: shop(product, coll) }, readStore, { skip });
     if (label === 'shop unreachable') eq('unreachable: says so rather than the typed-in number', await text(b.page, '#product-stock'), 'stock unavailable');
+    if (label === 'sold out') {
+      const buy = await b.page.$eval('#panel-store .buy-btn', (e) => e.textContent.trim());
+      eq('sold out: the button stops offering a buy that cannot happen', buy, 'See on store.fun →');
+      eq('sold out: and the line still reads sold out, not sale ended',
+        await text(b.page, '#product-stock'), 'Sold out');
+    }
     if (label === 'sold out') eq('sold out: count shown', await text(b.page, '#collectible-minted'), '1,234 of 100,000');
     if (label === 'tiny fraction') eq('a fraction of a percent is not rounded up', await text(b.page, '#collectible-progress'), 'under 0.1%');
+    await b.close();
+  }
+
+  // A closed run is new-build-only behaviour: the old page has never known the
+  // difference, so compare() would report a mismatch that is the point of the
+  // change rather than a fault. The server tests cannot see any of this -- the
+  // wording and the button live here, and this is the half that slipped last
+  // time, so it gets its own check.
+  console.log('store: a run the shop has closed');
+  {
+    const b = await open(env, env.NEW, '/#store', { worker: shop(
+      { product: { quantity: 100, sold: 8, available: 92, soldOut: true, saleEnded: true } },
+      { minted: 7, cap: 100000 }
+    ) });
+    const got = await readStore(b.page);
+    eq('the stock line says the sale ended, not that 92 are available', got.stock, 'Sale ended');
+    ok('and no count of what is left is printed', !/92|available/i.test(got.stock), got.stock);
+    ok('the button sends you to look, not to buy', /See on store\.fun/.test(got.buy), got.buy);
+    ok('and never says Buy Now', !/Buy Now/.test(got.buy), got.buy);
+    ok('nothing promises it is ready to ship',
+      !/READY TO SHIP/i.test(await b.page.$eval('#panel-store .product-card:first-of-type',
+        (e) => e.textContent)), 'badge still shown');
+    await b.close();
+  }
+
+  // The ordinary case, so the lines above cannot pass by hiding the button or
+  // the badge from everybody.
+  console.log('store: an open run still sells');
+  {
+    const b = await open(env, env.NEW, '/#store', { worker: shop(
+      { product: { quantity: 100, sold: 8, available: 92, soldOut: false, saleEnded: false } },
+      { minted: 7, cap: 100000 }
+    ) });
+    const got = await readStore(b.page);
+    eq('an open run still counts what is left', got.stock, '92 available');
+    ok('and still offers the buy', /Buy Now/.test(got.buy), got.buy);
+    ok('and still says it is ready to ship',
+      /READY TO SHIP/i.test(await b.page.$eval('#panel-store .product-card:first-of-type',
+        (e) => e.textContent)), 'badge missing');
     await b.close();
   }
 
@@ -104,7 +155,6 @@ try {
           return added ? normalized(full.replace(normalized(added.innerText), '')) : full;
         }),
         href: await page.$eval('#panel-games a', (e) => e.getAttribute('href')),
-        box: await page.$eval('#panel-games a', (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)].join('x'); }),
         bg: await page.$eval('#panel-games a', (e) => getComputedStyle(e).backgroundImage),
       };
     });

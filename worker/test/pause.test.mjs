@@ -10,7 +10,14 @@ const MONEY = [
   ['POST', '/api/booking/hold'], ['POST', '/api/bundle/hold'], ['POST', '/api/banner/hold'],
   ['POST', '/api/cart/checkout'], ['POST', '/api/points/buy'], ['POST', '/api/launch/create'],
   ['GET', '/api/onramp/moonpay'], ['POST', '/api/stake'], ['GET', '/api/cleanup/scan?wallet=' + wallet(3)],
-  ['POST', '/api/reflect/deposit'], ['POST', '/api/reflect/withdraw']
+  ['POST', '/api/reflect/deposit'], ['POST', '/api/reflect/withdraw'],
+  // A scanned QR hands back a transaction to sign, which is money moving, so
+  // the pause has to reach it. It is matched by prefix: a Set of exact paths
+  // never catches /api/pay/<kind>/<ref>, and for a while this still answered
+  // 200 with a transaction while every hold was being refused.
+  ['POST', '/api/pay/booking/anyref'], ['GET', '/api/pay/booking/anyref'],
+  ['POST', '/api/pay/cart/anyref'], ['POST', '/api/pay/bundle/anyref'],
+  ['POST', '/api/pay/banner/anyref']
 ];
 const pause = (env, paused, token = ADMIN) => call(env, 'POST', '/api/admin/pause', { body: { paused }, token });
 const state = (env) => call(env, 'GET', '/api/admin/pause', { token: ADMIN });

@@ -10,6 +10,9 @@ import { sendProtectedSwap, swapWithFee, systemTransferIx } from '@/lib/swaptx';
 import { siteParam, withSite } from '@/lib/site';
 import TokenSafety from './TokenSafety';
 import Stocks from './Stocks';
+import { DOLLARS, SOL_MINT } from '@/lib/finance';
+import Movers from './Movers';
+import TokenChart from './TokenChart';
 
 // The Swap tab (Jupiter through the Worker): market strip, token picker, quote,
 // balances, building and sending the swap, points, history, the weekly board and
@@ -50,7 +53,6 @@ interface Safety {
 type Section = { title: string | null; tokens: Token[] | null; hidden?: number; empty?: string };
 type Msg = { cls: string; kind: string; nodes: ReactNode[] };
 
-const SOL_MINT = 'So11111111111111111111111111111111111111112';
 const QUOTE_REFRESH_MS = 15000;
 const PRICE_MOVED_PCT = 0.5;
 const SWAP_SOL_RESERVE = 0.01;
@@ -96,17 +98,6 @@ const fmtCompactUsd = (n: number | null | undefined) =>
   n === null || n === undefined || !isFinite(n) ? '–' : '$' + Number(n).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 const fmtMarketPrice = (n: number) =>
   !(n > 0) ? '–' : '$' + Number(n).toLocaleString(undefined, n >= 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumSignificantDigits: 3 });
-function fmtMarketChange(n: number | null | undefined): ReactNode {
-  if (n === null || n === undefined || !isFinite(n)) return null;
-  return <span className={n >= 0 ? 'sw-up' : 'sw-down'}>{(n >= 0 ? '+' : '') + Number(n).toFixed(Math.abs(n) >= 100 ? 0 : 2) + '%'}</span>;
-}
-function fmtMarketAge(ms: number): string {
-  const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
-  if (mins < 1) return 'just now';
-  if (mins < 60) return mins + ' min ago';
-  const hours = Math.round(mins / 60);
-  return hours < 48 ? hours + 'h ago' : Math.round(hours / 24) + ' days ago';
-}
 const trimNumber = (n: number, decimals?: number) => String(Number(n.toFixed(Math.min(decimals === undefined ? 6 : decimals, 9))));
 const isWorthless = (t: Token) => !t.verified && !((t.usd as number) >= 0.01);
 const routeText = (plan: Any[]) =>
@@ -199,10 +190,6 @@ function newModel() {
     showWorthless: false,
     tokenSeq: 0,
     tokenPanel: null as Any,
-    market: null as Any[] | null,
-    trendWindow: '24h',
-    marketSeq: 0,
-    trend: null as { pools: Any[]; at: number | null } | null,
     history: [] as Any[],
     historyShown: false,
     historyOpen: false,
@@ -531,33 +518,6 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
   };
 
   // ── market and token panel ──
-  const loadStrip = async () => {
-    try {
-      const d = await (await fetch(POINTS_API + '/api/market/tokens')).json();
-      const list = (d.tokens || []).filter((t: Any) => MINT_RE.test(t.mint));
-      m.market = list.length ? list : null;
-    } catch {
-      m.market = null;
-    }
-    paint();
-  };
-  const loadTrending = async () => {
-    const seq = ++m.marketSeq;
-    paint();
-    try {
-      const d = await (await fetch(POINTS_API + '/api/market/trending?window=' + m.trendWindow)).json();
-      if (seq !== m.marketSeq) return;
-      if (!Array.isArray(d.pools)) {
-        m.trend = null;
-        paint();
-        return;
-      }
-      m.trend = { pools: d.pools.filter((p: Any) => MINT_RE.test(p.mint)), at: d.at || null };
-    } catch {
-      if (seq === m.marketSeq) m.trend = null;
-    }
-    paint();
-  };
   const loadTokenPanel = async () => {
     const t = m.pair.out;
     if (!t) return;
@@ -1175,8 +1135,6 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
 
   // ── loading ──
   const loadSwap = async () => {
-    void loadStrip();
-    void loadTrending();
     if (m.tokens) {
       void loadHistory();
       void loadBoard();
@@ -1269,7 +1227,9 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
   if (m.holdings) for (const h of m.holdings.tokens) held[h.mint] = h;
   const favMints = m.pickerSide ? storedList('sq.swap.favs').map((f) => f.mint) : [];
   const sections: Section[] | null = !m.pickerSide ? null : m.picker.mode === 'home' ? homeSections() : m.picker.mode === 'results' ? m.picker.sections : null;
-  const tp = m.tokenPanel;
+  // The chart is for the side that moves: buying dollars with SOL, that is SOL.
+  const chart = m.pair.out && DOLLARS.has(m.pair.out.mint) && m.pair.in && !DOLLARS.has(m.pair.in.mint) ? m.pair.in : m.pair.out;
+  const panel = m.tokenPanel && chart && m.tokenPanel.mint === chart.mint ? m.tokenPanel : null;
   const board = m.board;
   const place = ['1st', '2nd', '3rd'];
   const historyRows = m.historyOpen ? m.history : m.history.slice(0, SWAP_HISTORY_SHOWN);
@@ -1454,7 +1414,6 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
           </div>
         </div>
 
-        <TokenSafety mint={m.pair.out?.mint} symbol={m.pair.out?.symbol} />
         <div className="sw-detail" id="sw-detail" hidden={!m.detailShown}>
           <div className="sw-line">
             <span>
@@ -1573,156 +1532,59 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
             Share this swap
           </button>
         </div>
-        <div className="run-by">
-          <span className="run-by-mark">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/img/partners/jupiter.jpg" alt="" loading="lazy" />
-            Jupiter
-          </span>
-          <span className="run-by-mark later">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/img/partners/titan.jpg" alt="" loading="lazy" />
-            Titan<span className="run-by-tag">Soon</span>
-          </span>
-        </div>
         <p className="sw-foot">
-          Routed by <b>Jupiter</b> across every Solana DEX, with <b>Titan</b> routing to come. Non-custodial — the swap happens in your own wallet.
+          Best price found by <b>Jupiter</b>. Swaps happen in your own wallet.
         </p>
       </div>
 
       {/* Beside the card on a laptop, under it on a phone. Keeping the price,
           the numbers and the safety read out of the card is what stops the
           button being pushed below the fold the moment a token is picked. */}
-      <aside className="sw-side" id="sw-side" hidden={!tp}>
-        <div className="sw-token" id="sw-token">
-          {tp ? (
-            <>
-              <div className="sw-token-head">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {tp.icon ? <img src={tp.icon} alt="" loading="lazy" /> : null}
-                <strong>{tp.symbol || tp.fallback}</strong>
-                {tp.verified ? (
-                  <span className="sw-tick" title={TICK}>
-                    ✓
-                  </span>
-                ) : null}
-                <span className="sw-token-price">
-                  {(tp.price ? '$' + Number(tp.price).toLocaleString(undefined, { maximumSignificantDigits: 4 }) : '–') + ' '}
-                  {tp.change24h === null || tp.change24h === undefined ? null : (
-                    <span className={tp.change24h >= 0 ? 'sw-up' : 'sw-down'}>{(tp.change24h >= 0 ? '+' : '') + tp.change24h.toFixed(2) + '% 24h'}</span>
-                  )}
-                </span>
-              </div>
-              <div className="sw-token-stats">
+      <aside className="sw-side" id="sw-side" hidden={!chart}>
+        {chart ? (
+          <TokenChart
+            active={active}
+            mint={chart.mint}
+            symbol={chart.symbol}
+            verified={!!panel?.verified}
+            price={panel?.price ? Number(panel.price) : m.prices[chart.mint] || null}
+            change24h={panel?.change24h ?? null}
+            format={fmtMarketPrice}
+          >
+            {panel ? (
+              <div className="gr-stats">
                 <div>
-                  <span>Market cap</span>
-                  <b>{fmtCompactUsd(tp.mcap)}</b>
+                  <small>Market cap</small>
+                  <b>{fmtCompactUsd(panel.mcap)}</b>
                 </div>
                 <div>
-                  <span>Liquidity</span>
-                  <b>{fmtCompactUsd(tp.liquidity)}</b>
+                  <small>Liquidity</small>
+                  <b>{fmtCompactUsd(panel.liquidity)}</b>
                 </div>
                 <div>
-                  <span>Holders</span>
-                  <b>{tp.holders ? Number(tp.holders).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 }) : '–'}</b>
+                  <small>Holders</small>
+                  <b>{panel.holders ? Number(panel.holders).toLocaleString(undefined, { notation: 'compact', maximumFractionDigits: 1 }) : '–'}</b>
                 </div>
               </div>
-            </>
-          ) : null}
-        </div>
-
-        {tp && tp.safety ? (
-          <div className={'sw-safe sw-safe-' + tp.safety.tier} id="sw-safe">
-            <span className="sw-safe-tag">{tp.safety.label}</span>
-            {tp.safety.note ? <p className="sw-safe-note">{tp.safety.note}</p> : null}
-            {(tp.safety.warnings || []).length ? (
-              <ul className="sw-safe-list">
-                {(tp.safety.warnings || []).map((w: string, i: number) => (
-                  <li key={i}>{w}</li>
-                ))}
-              </ul>
             ) : null}
-          </div>
+          </TokenChart>
         ) : null}
+
+        {/* One safety box, not two. The card used to carry TokenSafety and the
+            panel a thinner copy of the same verdict; #114 made them agree in
+            wording, which only made the duplication plainer — the page said
+            the same thing twice, in the same amber, a few inches apart.
+            TokenSafety is the one kept: it reads the full check list rather
+            than the swap's summary. It lives here because everything else
+            about the token you are buying is here, and because the card is
+            the controls. It also gives the right column something to do:
+            against an 845px card the panel ended at 263px, which is what made
+            the page look lopsided on a desktop. */}
+        <TokenSafety mint={m.pair.out?.mint} symbol={m.pair.out?.symbol} />
       </aside>
       </div>
 
-      {/* Prices read as a grid instead of a strip you have to drag sideways,
-          and they sit below the swap because they are for browsing. */}
-      <div className="mk-strip" id="mk-strip" hidden={!m.market} aria-label="Popular token prices, tap one to buy it">
-        {(m.market || []).map((t) => (
-          <button className="mk-chip" type="button" key={t.mint} data-mint={t.mint} onClick={() => void marketPick(t.mint)} title={'Buy ' + t.name}>
-            <span className="mk-sym">
-              {t.symbol}
-              {fmtMarketChange(t.change24h)}
-            </span>
-            <span className="mk-p">{fmtMarketPrice(t.price)}</span>
-            <span className="mk-v">{'24h vol ' + fmtCompactUsd(t.volume24h)}</span>
-          </button>
-        ))}
-      </div>
-
-      <div className="sw-history mk-trend" id="mk-trend" hidden={!m.trend}>
-        <div className="mk-trend-top">
-          <div className="sw-history-title">Trending on Solana</div>
-          <span className="sw-slip mk-win">
-            {['1h', '6h', '24h'].map((w) => (
-              <button
-                type="button"
-                key={w}
-                data-win={w}
-                className={m.marketSeq > 0 && m.trendWindow === w ? 'on' : undefined}
-                onClick={() => {
-                  m.trendWindow = w;
-                  void loadTrending();
-                }}
-              >
-                {w}
-              </button>
-            ))}
-          </span>
-        </div>
-        <div id="mk-trend-list">
-          {m.trend && !m.trend.pools.length ? <div className="sw-hmeta mk-empty">Nothing is trending with enough liquidity right now.</div> : null}
-          {m.trend?.pools.map((p, i) => {
-            const isNew = p.createdAt && Date.now() - p.createdAt < 48 * 3600000;
-            return (
-              <div className="sw-hrow mk-row" key={i}>
-                <div className="mk-left">
-                  {p.icon ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img className="mk-icon" src={p.icon} alt="" loading="lazy" referrerPolicy="no-referrer" />
-                  ) : (
-                    <span className="mk-icon mk-icon-blank">{(p.symbol || '?').slice(0, 1)}</span>
-                  )}
-                  <div>
-                    <div className="sw-hpair">
-                      {p.symbol}
-                      {isNew ? (
-                        <span className="mk-new" title={'Pool opened ' + fmtMarketAge(p.createdAt)}>
-                          New
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="sw-hmeta">{'Liq ' + fmtCompactUsd(p.liquidity) + ' · Vol ' + fmtCompactUsd(p.volume)}</div>
-                  </div>
-                </div>
-                <div className="sw-hright">
-                  {fmtMarketPrice(p.price)}
-                  {fmtMarketChange(p.change)}
-                  <button className="sw-inline mk-buy" type="button" data-mint={p.mint} onClick={() => void marketPick(p.mint)}>
-                    Swap
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <p className="mk-note">
-          <b>Trending means heavily traded, not safe.</b> Most of these tokens are new, and many go to zero. Pools with under $50k of liquidity are hidden.{' '}
-          <span id="mk-trend-at">{m.trend?.at ? 'Updated ' + fmtMarketAge(m.trend.at) + '.' : ''}</span> Data from GeckoTerminal.
-        </p>
-      </div>
+      <Movers active={active} format={fmtMarketPrice} onPick={(mint) => void marketPick(mint)} />
 
       <div className="sw-history" id="sw-history" hidden={!m.historyShown}>
         <div className="sw-history-title">
@@ -1763,13 +1625,14 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
 
       <Stocks active={active} onBuy={(mint) => void marketPick(mint)} />
 
-      <div className="sw-history" id="sw-board" hidden={!board}>
-        <div className="sw-history-title">
-          Top swappers this week{' '}
-          <span className="sw-board-ends" id="sw-board-ends">
-            {board ? boardEnds(board.weekEnd) : ''}
-          </span>
-        </div>
+      <details className="sw-history gr-fold" id="sw-board" hidden={!board}>
+        <summary>
+          <span className="gr-title">Top swappers this week</span>
+          <span className="gr-hint">{board?.prizes?.[0] ? '1st place wins ' + Number(board.prizes[0]).toLocaleString() + ' points' : ''}</span>
+        </summary>
+        <span className="sw-board-ends" id="sw-board-ends">
+          {board ? boardEnds(board.weekEnd) : ''}
+        </span>
         <div className="sw-board-prizes" id="sw-board-prizes">
           {board
             ? 'Fox Points: ' + board.prizes.map((p: number, i: number) => place[i] + ' ' + p.toLocaleString()).join(' · ') + ' · at least $' + board.minUsd + ' of swaps to place'
@@ -1814,7 +1677,7 @@ export default function Swap({ active, onConnect }: { active: boolean; onConnect
             ? 'Last week: ' + board.lastWeek.map((r: Any) => place[r.rank - 1] + ' ' + r.wallet.slice(0, 4) + '…' + r.wallet.slice(-4)).join(', ')
             : ''}
         </div>
-      </div>
+      </details>
     </>
   );
 }

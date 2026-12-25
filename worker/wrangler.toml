@@ -17,6 +17,16 @@ MOON_RANGERS_COLLECTION = "5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz"
 # be transferred or repointed, and money must go somewhere fixed.
 TREASURY_WALLET = "uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc"
 
+# Which storefronts we take our one per cent from. EMPTY MEANS NOBODY, which is
+# how this ships: a split payment has to be proved on real phones before a
+# creator is charged anything. A comma-separated list of slugs charges only
+# those sites; "all" charges everyone.
+#
+# Switching it on changes what a customer's wallet is asked to send, so a page
+# and a worker that disagree matter here: turn it on for one test site, check a
+# real scan, then widen it.
+PLATFORM_CUT_SITES = ""
+
 # The soulbound collectible's Core collection, written by collectible/setup.mjs
 # into collectible/cache.mainnet.json. Empty until the mint opens: while it is
 # empty the store card says "opening soon" and no perks are granted.
@@ -73,37 +83,29 @@ database_name = "solquicks-points"
 database_id = "5084c600-ba8a-4c19-96f6-e795ee8c92c3"
 
 
-# Rate limits. Keyed by wallet where the caller is signed in, by IP otherwise.
-# The scarce resource is Helius credits — the free tier allows only 2 DAS
-# requests per second — so chain-reading routes are held well below that.
+# Cloudflare's own rate limiter. Approximate and per location, but it costs the
+# database nothing. Limits that must be exact are counted in D1 instead: see
+# RATE LIMITING in src/index.js.
 
-# sign-in: nonce + session. Ten a minute is generous for a human.
+# the front door: everything one address sends, before any database work
 [[ratelimits]]
-name = "RL_AUTH"
-namespace_id = "1001"
+name = "RL_GATE"
+namespace_id = "1005"
   [ratelimits.simple]
-  limit = 10
+  limit = 300
   period = 60
 
-# routes that call Helius: rangers, stake, img
+# public reads limited to 30 a minute
 [[ratelimits]]
-name = "RL_CHAIN"
-namespace_id = "1002"
-  [ratelimits.simple]
-  limit = 20
-  period = 60
-
-# authenticated writes: visit, award, claim, unstake, migrate
-[[ratelimits]]
-name = "RL_WRITE"
+name = "RL_READ_30"
 namespace_id = "1003"
   [ratelimits.simple]
   limit = 30
   period = 60
 
-# public reads: leaderboard
+# public reads limited to 60 a minute
 [[ratelimits]]
-name = "RL_READ"
+name = "RL_READ_60"
 namespace_id = "1004"
   [ratelimits.simple]
   limit = 60

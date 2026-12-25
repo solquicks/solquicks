@@ -17,6 +17,27 @@ export function isXStock(mint) {
   return STOCK_SYMBOL.has(mint);
 }
 
+/// The regulated dollars whose issuer is supposed to hold these powers.
+///
+/// Circle really can freeze and mint USDC, and the check was right to say so —
+/// it just said it in the same words it uses for an anonymous memecoin, which
+/// made the safest asset on the page read as one of the most dangerous. These
+/// mints get the `issuer` summary instead, the same way an xStock does.
+///
+/// Kept in step with STABLE_MINTS in index.js. Deliberately a list of mints
+/// and not of symbols: anyone can mint a token called USDC.
+const STABLE_ISSUER_MINTS = new Set([
+  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
+  '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo', // PYUSD
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
+  '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH', // USDG
+  'USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB'   // USD1
+]);
+
+export function isRegulatedStable(mint) {
+  return STABLE_ISSUER_MINTS.has(mint);
+}
+
 // ── US market hours ─────────────────────────────────────────────────────────
 // xStocks trade around the clock, the stocks they track do not. Outside these
 // hours the "stock price" is the last close, so a gap means less and is not
@@ -252,13 +273,16 @@ async function walletHistory(d, env, wallet, before) {
 // ── token safety ────────────────────────────────────────────────────────────
 // Token-2022 extensions that let someone other than the holder act on the
 // holder's tokens, or that change what a transfer does.
+// `issuer` marks a power a regulated issuer is expected to hold. The swap page
+// tucks those behind a line that says so, and shows everything else, so a check
+// nobody marked is always seen.
 const RISKY_EXTENSIONS = {
-  permanentDelegate: { level: 'high', text: 'Someone can move or burn tokens out of any wallet (permanent delegate)' },
-  transferHook: { level: 'medium', text: 'Every transfer runs a program the team controls (transfer hook)' },
-  pausableConfig: { level: 'medium', text: 'The team can pause all transfers' },
-  defaultAccountState: { level: 'medium', text: 'New token accounts can start frozen' },
+  permanentDelegate: { level: 'high', issuer: true, text: 'Someone can move or burn tokens out of any wallet (permanent delegate)' },
+  transferHook: { level: 'medium', issuer: true, text: 'Every transfer runs a program the team controls (transfer hook)' },
+  pausableConfig: { level: 'medium', issuer: true, text: 'The team can pause all transfers' },
+  defaultAccountState: { level: 'medium', issuer: true, text: 'New token accounts can start frozen' },
   nonTransferable: { level: 'medium', text: 'This token cannot be transferred at all' },
-  mintCloseAuthority: { level: 'low', text: 'The mint can be closed by its authority' },
+  mintCloseAuthority: { level: 'low', issuer: true, text: 'The mint can be closed by its authority' },
 };
 
 async function tokenSafety(d, env, mint) {
@@ -272,11 +296,13 @@ async function tokenSafety(d, env, mint) {
   if (!parsed || parsed.type !== 'mint') return null;
   const m = parsed.info;
   const checks = [];
-  const flag = function (level, text) { checks.push({ level: level, text: text }); };
+  const flag = function (level, text, issuer) {
+    checks.push(issuer ? { level: level, text: text, issuer: true } : { level: level, text: text });
+  };
 
-  if (m.mintAuthority) flag('medium', 'The team can still mint more');
+  if (m.mintAuthority) flag('medium', 'The team can still mint more', true);
   else checks.push({ level: 'ok', text: 'No one can mint more' });
-  if (m.freezeAuthority) flag('medium', 'The team can freeze your tokens');
+  if (m.freezeAuthority) flag('medium', 'The team can freeze your tokens', true);
   else checks.push({ level: 'ok', text: 'No one can freeze your tokens' });
 
   const extensions = [];
@@ -297,7 +323,7 @@ async function tokenSafety(d, env, mint) {
       continue;
     }
     const risk = RISKY_EXTENSIONS[name];
-    if (risk) flag(risk.level, risk.text);
+    if (risk) flag(risk.level, risk.text, risk.issuer);
   }
 
   const t = infoMap[mint];
@@ -321,10 +347,12 @@ async function tokenSafety(d, env, mint) {
     xstock: isXStock(mint),
     token: card,
     checks: checks,
-    // An xStock's issuer keeps these powers on purpose, to follow securities
-    // rules. Calling every stock "high risk" would be noise; saying who holds
-    // the powers and why is the useful version.
-    summary: isXStock(mint) && (highs || mediums) ? 'issuer'
+    // An xStock's issuer, and a regulated dollar's, keep these powers on
+    // purpose. Calling either "high risk" would be noise; saying who holds the
+    // powers and why is the useful version. issuerKind tells the page which
+    // explanation to give, since a stablecoin is not a tokenized stock.
+    issuerKind: isXStock(mint) ? 'xstock' : isRegulatedStable(mint) ? 'stablecoin' : null,
+    summary: (isXStock(mint) || isRegulatedStable(mint)) && (highs || mediums) ? 'issuer'
       : highs ? 'high' : mediums >= 2 ? 'caution' : mediums ? 'minor' : 'standard',
   };
 }

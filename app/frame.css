@@ -1,0 +1,112 @@
+/* The look every tab of solquicks.com shares: one width, one bar, one ad strip
+   and one header with the fox on it. Scoped to .fx, which SiteApp puts on this
+   site's own pages only, so a creator's site keeps its own look. */
+body:has(.container.fx) {
+  --ink: #2F014C; --ink-soft: #5B4A6B; --muted: #7C6E8C;
+  --orange: #FE8F35; --on-accent: #2F014C;
+  --pinkk: #FD8BB1; --sky: #D0DFE2;
+  --line: 2.5px solid #2F014C;
+  --pop: 5px 6px 0 rgba(47, 1, 76, .16); --pop-big: var(--pop);
+}
+.container.fx {
+  max-width: 1112px;
+
+  & :focus-visible { outline-offset: 3px; }
+
+  /* The bar. */
+  & .nav { margin-bottom: 16px; z-index: 20; background: var(--orange); }
+  & .nav-trigger:hover, & .nav-quick-btn:hover { background: var(--orange-soft); }
+  & .nav-trigger[aria-expanded="true"], & .nav-quick-btn.active { background: var(--card); border-color: var(--ink); color: var(--ink); }
+  & .nav-trigger, & .nav-quick-btn, & .wallet-chip { font-size: 1rem; color: var(--ink); }
+  & .nav-caret { display: none; }
+  & .nav-quick-btn { padding: 7px 17px; }
+  & .wallet-chip, & .wallet-chip.connected { background: var(--ink); color: #fff; font-family: var(--font-head); font-weight: 800; padding: 9px 18px; }
+  & .wallet-chip:hover { background: #523A5C; }
+
+  /* The ad space. Unsold, it is the fox's bandana. */
+  & .banner { flex-direction: row; justify-content: center; margin: 0; border-radius: 20px; }
+  & .banner.open { height: 66px; background: repeating-linear-gradient(104deg, #fff 0 34px, var(--pinkk) 34px 54px); }
+  & .ad-open { display: flex; align-items: center; gap: 18px; padding: 0 34px; background: #fff; font-family: var(--font-head); font-weight: 700; font-size: 1.06rem; }
+  & .ad-open .short { display: none; }
+  & .banner-go { padding: 4px 16px; font-family: var(--font-head); font-size: .94rem; }
+  & .ad-sold { display: grid; grid-template-columns: 1fr 340px; width: 100%; height: 240px; }
+  & .ad-sold .art { display: grid; place-items: center; overflow: hidden; font-size: 90px; background: #fff; }
+  & .ad-sold .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  & .ad-sold .info { min-width: 0; background: var(--ink); color: #fff; padding: 24px 26px; display: flex; flex-direction: column; justify-content: space-between; }
+  & .ad-sold .by { display: block; font-family: var(--font-head); font-weight: 800; font-size: 1.5rem; line-height: 1.1; overflow-wrap: anywhere; }
+  & .ad-sold .line { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 1rem; line-height: 1.4; margin-top: 8px; }
+  & .ad-sold .go { display: flex; align-items: center; justify-content: space-between; }
+  & .ad-sold .banner-tag { position: static; background: none; border: 0; padding: 0; font-size: .88rem; font-weight: 700; letter-spacing: 0; text-transform: none; color: #fff; }
+
+  /* The tab's name, with the fox looking over the top. */
+  & .tab-head { position: relative; display: flex; align-items: center; height: 104px; margin: 38px 0 22px; padding-left: 172px; background: var(--orange); border: var(--line); border-radius: 24px; box-shadow: var(--pop); }
+  & .tab-head h1 { font-weight: 800; font-size: 2.4rem; line-height: 1; letter-spacing: -.01em; padding-top: 6px; }
+  & .tab-fox { position: absolute; left: 22px; bottom: 0; width: 136px; height: 128px; overflow: hidden; border-bottom-left-radius: 40px; }
+  & .tab-fox img { display: block; width: 100%; height: auto; }
+
+  /* The header already names the tab. */
+  & .panel > .bk-intro:not(.bk-pack-head) .bk-lead, & .panel > .section-label:first-child { display: none; }
+
+  & .panel > .bk-intro:not(.bk-pack-head) { text-align: left; }
+  & .panel > .bk-intro:not(.bk-pack-head) .bk-sub { max-width: none; margin: 0; font-size: 1rem; }
+  & #panel-account > .acct > h2:first-child { display: none; }
+  & .bk-pack-head { margin-top: 34px; }
+  & #panel-store > .product-card + .product-card { margin-top: 16px; }
+
+  /* A thing you fill in keeps a comfortable width; it is only lists that spread out. */
+  & #bk-flow { max-width: 680px; margin-inline: auto; }
+  & .sw-card, & .games { max-width: none; }
+  /* `soon` on a points row is not the whole coming-soon page. */
+  & .lb-earn-row.soon { max-width: none; border-width: 0; border-radius: 0; padding: 12px 0; text-align: left; background: none; }
+
+  /* Book The Fox: its Services | Contact switch sits in the header. */
+  & #panel-book { position: relative; }
+
+  @media (min-width: 761px) {
+    & .bk-switch { position: absolute; right: 24px; top: -96px; width: 330px; margin: 0; z-index: 2; }
+    & .bk-switch .df-side.on { background: var(--ink); color: #fff; }
+
+    /* Two across, sharing one gap, wherever a tab is a list of cards. */
+    & .bk-list:not([hidden]), & .ref-list, & .games, & #panel-store.active, & #panel-defi.active { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: stretch; }
+    & .bk-policy, & #pts-card, & .games > p, & #panel-defi > .bk-intro { grid-column: 1 / -1; }
+    & .bk-list > * { margin: 0; display: flex; flex-direction: column; }
+    & .bk-list .bk-go { margin-top: auto; }
+    & .bk-list .bk-inc { margin-bottom: 16px; }
+    & .bk-packs { gap: 20px; }
+    & #panel-defi { align-items: start; }
+    & #panel-defi > *, & #panel-store > .product-card { margin: 0; }
+    & #panel-store > .product-card:not(#pts-card) { display: flex; flex-direction: column; }
+    & #panel-store .product-info { flex: 1; }
+    & .games > a { margin: 0 !important; display: flex !important; flex-direction: column; }
+    & .games > a > :last-child { margin-top: auto; }
+
+    & .sw-layout { width: auto; margin-left: 0; gap: 20px; }
+    & .sw-layout .sw-card { max-width: 660px; }
+    & .sw-side { flex: 0 0 min(400px, 40%); }
+    & #mk-strip { width: auto; margin-left: 0; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+  }
+  @media (max-width: 900px) {
+    & .ad-sold { grid-template-columns: 1fr; height: auto; }
+    & .ad-sold .art img { height: auto; aspect-ratio: 3 / 1; }
+    & .ad-sold .info { gap: 14px; padding: 16px 18px; }
+  }
+  @media (max-width: 760px) {
+    padding: 12px 14px 60px;
+    & .nav { margin-bottom: 12px; padding: 5px; gap: 0; }
+    & .nav-trigger, & .nav-quick-btn, & .wallet-chip { font-size: .88rem; }
+    & .nav-current { display: none; }
+    & .nav-trigger { padding: 7px 10px; }
+    & .nav-quick-btn { padding: 6px clamp(5px, 2.4vw, 9px); }
+    & .wallet-chip { padding: 8px 12px; }
+    & .wallet-chip svg { display: none; }
+    & .banner { border-radius: 16px; }
+    & .banner.open { height: 56px; }
+    & .ad-open { padding: 0 14px; gap: 10px; font-size: .92rem; }
+    & .ad-open .long { display: none; }
+    & .ad-open .short { display: inline; }
+    & .banner-go { font-size: .82rem; padding: 3px 12px; }
+    & .tab-head { height: 78px; padding-left: 118px; margin: 30px 0 16px; border-radius: 20px; }
+    & .tab-head h1 { font-size: 1.65rem; }
+    & .tab-fox { left: 14px; width: 94px; height: 92px; }
+  }
+}

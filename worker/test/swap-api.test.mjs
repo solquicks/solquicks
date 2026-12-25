@@ -1651,4 +1651,65 @@ section('the split never rounds in our favour');
     }), 'a split lost or gained lamports');
 }
 
+section('a creator who has stopped their till stops earning everywhere');
+{
+  // Pausing exists for a creator who is not sure where their money is going.
+  // It has to reach the fees that are paid straight out, not only the ones
+  // that quote a price through a hold -- otherwise the one thing they asked
+  // to stop keeps running.
+  chain.rpc.getTokenAccountsByOwner = ([who, filter]) => {
+    if (filter.programId === TOKEN22) return { value: [] };
+    return { value: [{
+      pubkey: 'empty0',
+      account: { lamports: 2039280, data: { parsed: { info: { mint: USDC, owner: who,
+        state: 'initialized', tokenAmount: { amount: '0', decimals: 6, uiAmount: 0 } } } } }
+    }] };
+  };
+  chain.rpc.getAssetBatch = () => [];
+  const env = freshEnv();
+  env._db.prepare("INSERT OR REPLACE INTO kv_cache (k, n, ts) VALUES ('solusd', 1500000, ?)").run(Date.now());
+  const theirs = wallet(81);
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
+    'usdc_pct, token_pct, platform_pct, status, created_at) ' +
+    "VALUES ('halt', ?, 'Halt', '[]', '[]', 'inv-halt', 100, 0, 10, 'live', ?)"
+  ).run(theirs, Date.now());
+
+  const pause = (on) => env._db.prepare('UPDATE sites SET payments_paused_at = ? WHERE slug = ?')
+    .run(on ? Date.now() : null, 'halt');
+
+  // ── swaps ──
+  const ask = () => call(env, 'GET', '/api/swap/quote?in=' + USDC + '&out=' + BONK +
+    '&amount=1000000&slippage=50&site=halt');
+  const jupFee = () => {
+    const u = chain.jupCalls.filter((c) => c.url.includes('/swap/v1/quote')).pop().url;
+    return new URL(u).searchParams.get('platformFeeBps');
+  };
+
+  const open = await ask();
+  eq('running, the swapper is charged the whole fee', open.body.feeLamports, 2000000);
+  eq('and the storefront earns three quarters of it', open.body.creatorLamports, 1500000);
+
+  pause(true);
+  const shut = await ask();
+  eq('paused, the creator earns nothing on a swap', shut.body.creatorLamports, 0);
+  // The point of the whole exercise: their share is not charged, rather than
+  // charged and quietly kept by us.
+  eq('and the swapper is charged only our quarter', shut.body.feeLamports, 500000);
+  eq('the fee is still taken in SOL, so the price does not change shape', jupFee(), null);
+
+  const built = await call(env, 'POST', '/api/swap/build',
+    { body: { quote: shut.body.quote, user: wallet(1), site: 'halt' } });
+  eq('nothing at all is sent to the paused creator', built.body.creatorTransfer, null);
+  eq('and we are paid our quarter and no more', built.body.feeTransfer.lamports, 500000);
+
+  // ── wallet cleanup ──
+  const scan = (w) => call(env, 'GET', '/api/cleanup/scan?fresh=1&site=halt&wallet=' + w);
+  const shutScan = await scan(wallet(82));
+  eq('a paused storefront charges no cleanup fee', shutScan.body.feePct, 0);
+  pause(false);
+  const openScan = await scan(wallet(83));
+  eq('and charges it again once they start back up', openScan.body.feePct, 10);
+}
+
 finish();

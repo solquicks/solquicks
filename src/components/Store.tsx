@@ -5,6 +5,7 @@ import { refreshPlayer } from '@/lib/api';
 import { POINTS_API, mintConfigured } from '@/lib/config';
 import { mintCollectible, mintError } from '@/lib/mint';
 import { getState, useSiteState } from '@/lib/store';
+import { loadShopProduct } from '@/lib/shop';
 
 // The Store tab: the plushie (stock from the shop that holds it), the soulbound
 // collectible (count from the Worker, and the mint) and the
@@ -16,10 +17,14 @@ const SLIDES = [
   { src: '/img/plushie-3.jpg', alt: 'quicks plushie back' },
 ];
 
-type Stock = { stock: string; progress: string; fill: string };
+type Stock = { stock: string; progress: string; fill: string; ended?: boolean };
 const PLACEHOLDER: Stock = {
-  stock: '93 available',
-  progress: '7 / 100',
+  // Shown for the moment before the shop answers. It says nothing about
+  // whether one can be bought, because that is the fact it would most likely
+  // be wrong about -- it used to read "93 available" for a run that has been
+  // closed since before this was written.
+  stock: '',
+  progress: '—',
   fill: '',
 };
 // Not a fallback: leaving the typed-in numbers up when the shop can't be
@@ -30,20 +35,19 @@ let stockCache: Stock | null = null;
 
 async function loadStock(): Promise<Stock> {
   if (stockCache) return stockCache;
-  try {
-    const res = await fetch(POINTS_API + '/api/store');
-    const d = await res.json();
-    const p = d && d.product;
-    if (!p || !p.quantity) return UNKNOWN;
-    stockCache = {
-      stock: p.soldOut ? 'Sold out' : p.available + ' available',
-      progress: p.sold + ' / ' + p.quantity,
-      fill: Math.min(100, (p.sold / p.quantity) * 100) + '%',
-    };
-    return stockCache;
-  } catch {
-    return UNKNOWN;
-  }
+  // Shared with the front page, which wants the price from the same reply.
+  const p = await loadShopProduct();
+  if (!p || !p.quantity) return UNKNOWN;
+  stockCache = {
+    // A closed run is not a sold-out one: most of this run is still unsold.
+    // "Sold out" would be wrong about the stock and "92 available" wrong about
+    // whether anybody can have one, so each case gets its own words.
+    stock: p.saleEnded ? 'Sale ended' : p.soldOut ? 'Sold out' : p.available + ' available',
+    ended: p.saleEnded === true || p.soldOut === true,
+    progress: p.sold + ' / ' + p.quantity,
+    fill: Math.min(100, ((p.sold || 0) / p.quantity) * 100) + '%',
+  };
+  return stockCache;
 }
 
 function Plushie({ active }: { active: boolean }) {
@@ -67,7 +71,8 @@ function Plushie({ active }: { active: boolean }) {
   return (
     <div className="product-card">
       <div className="product-img-wrap">
-        <div className="product-badge">READY TO SHIP ✓</div>
+        {/* Nothing is ready to ship from a run that cannot be ordered from. */}
+        {!stock.ended && <div className="product-badge">READY TO SHIP ✓</div>}
         {SLIDES.map((s, i) => (
           // eslint-disable-next-line @next/next/no-img-element
           <img key={s.src} className={'carousel-img' + (i === slide ? ' active' : '')} src={s.src} alt={s.alt} loading="lazy" width={675} height={900} />
@@ -97,7 +102,7 @@ function Plushie({ active }: { active: boolean }) {
           </div>
         </div>
         <a href="https://store.fun/quicks/quicks-plushie" target="_blank" rel="noopener" className="buy-btn">
-          Buy Now →
+          {stock.ended ? 'See on store.fun →' : 'Buy Now →'}
         </a>
         <div className="run-by">
           <span className="run-by-mark">

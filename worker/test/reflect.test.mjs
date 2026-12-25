@@ -8,6 +8,7 @@
 //
 // Run: node test/reflect.test.mjs
 
+import { _internals } from '../src/index.js';
 import { chain, freshEnv, call, ok, eq, section, finish, wallet, runScheduled } from './harness.mjs';
 
 const WALLET = '6N1NhZc8CAk3eZYyRWMkKXAqZrV8LSycURz2aMhmUhAd';
@@ -374,6 +375,30 @@ section('the history has to match the USDC that really moved (L11)');
     { body: { wallet: WALLET, signature: 'K7rA9kqLm2pQwTvZ8nYcHbGdEfMxKs3RtUvWyZaBcDeFgHiJkLmNoPqRsTuVwXyZ12',
               side: 'in', amount: 1e99 } });
   eq('an amount past the ceiling is refused here too', r.status, 400);
+}
+
+// ── the chart ───────────────────────────────────────────────────────────────
+section('the daily rates the chart is drawn from');
+{
+  const now = Date.parse('2026-12-24T15:00:00Z');
+  const day = (d, bps) => ({ timestamp: '2026-12-' + d + 'T00:00:00.000Z', daily_rate_bps: bps });
+  const out = _internals.savingsRatesFromHistory(
+    { data: [day('19', 0), day('20', 421.91), day('21', 73748), day('22', null), day('23', 472.07), day('24', 120)] }, now);
+  eq('a zero day is drawn; a units mistake, a missing day and today are not',
+    JSON.stringify(out.map((p) => p.rate)), '[0,4.22,4.72]');
+  eq('each with its day', out[0].at, Date.parse('2026-12-19T00:00:00Z'));
+  eq('no history is no points', _internals.savingsRatesFromHistory(null, now).length, 0);
+
+  const env = freshEnv();
+  const ago = (n, bps) => ({ timestamp: new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) + 'T00:00:00.000Z', daily_rate_bps: bps });
+  serving({ apy: { success: true, data: { index: '0', data: [ago(3, 100), ago(2, 500), ago(1, 550), ago(0, 90)] } } });
+  const r = await call(env, 'GET', '/api/reflect/rates');
+  eq('the route answers', r.status, 200);
+  eq('with finished days only', r.body.points.map((p) => p.rate).join(), '1,5,5.5');
+  ok('having asked for a month', /historical\?days=30$/.test(chain.reflectCalls.at(-1).url));
+  const asked = chain.reflectCalls.length;
+  await call(env, 'GET', '/api/reflect/rates');
+  eq('and asks once an hour, not once a visitor', chain.reflectCalls.length, asked);
 }
 
 // ── a rate of our own ───────────────────────────────────────────────────────

@@ -2,6 +2,9 @@ import type { ReactNode } from 'react';
 import { headers } from 'next/headers';
 import './globals.css';
 import './brand.css';
+import './frame.css';
+import './home.css';
+import './graphs.css';
 
 // Two deliberate things about this head:
 //  - No Content-Security-Policy meta tag. The one policy is the header

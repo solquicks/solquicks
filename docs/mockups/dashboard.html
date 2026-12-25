@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Creator dashboard — design to pick from</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#D9E4EB;--bg-deep:#C6D7E1;--card:#FFF;--cream:#FBF7EF;--ink:#2E2440;--ink-soft:#55486B;
+    --muted:#8B819D;--orange:#F0821E;--orange-deep:#D96B0A;--orange-soft:#FFE3C4;--pink-soft:#FCE3EA;
+    --crimson:#D64570;--green:#2FA463;--blue:#4A90D9;--radius:18px;--line:2.5px solid var(--ink);
+    --pop:4px 5px 0 rgba(46,36,64,.16);--pop-big:7px 9px 0 rgba(46,36,64,.16)}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);font-family:'Nunito',sans-serif;color:var(--ink);padding:28px 18px 80px}
+  .wrap{max-width:900px;margin:0 auto}
+  h1,h2,h3,b,.ttl{font-family:'Baloo 2',sans-serif}
+  .banner{font-family:'Baloo 2',sans-serif;font-weight:800;font-size:.78rem;letter-spacing:.1em;
+    text-transform:uppercase;background:var(--orange-soft);border:var(--line);border-radius:999px;
+    padding:7px 16px;display:inline-block;margin:48px 0 10px;box-shadow:var(--pop)}
+  .banner:first-child{margin-top:0}
+  .why{font-size:.87rem;color:var(--ink-soft);line-height:1.55;max-width:66ch;margin-bottom:18px}
+  .why b{color:var(--ink)}
+  .mini{font-size:.68rem;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+
+  .card{background:var(--card);border:var(--line);border-radius:var(--radius);box-shadow:var(--pop);
+    padding:18px;margin-bottom:14px}
+  .hd{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:14px}
+  .hd h3{font-size:1.15rem;font-weight:800}
+
+  /* earnings */
+  .big{font-family:'Baloo 2';font-size:2.3rem;font-weight:800;line-height:1}
+  .sub{font-size:.8rem;color:var(--muted);margin-top:2px}
+  .split{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  .pill{flex:1;min-width:150px;background:var(--cream);border:2.5px solid rgba(46,36,64,.14);
+    border-radius:14px;padding:11px 13px}
+  .pill .n{font-family:'Baloo 2';font-size:1.3rem;font-weight:800}
+  .pill .l{font-size:.74rem;color:var(--muted);font-weight:700}
+  .bar{height:12px;border:2.5px solid var(--ink);border-radius:999px;overflow:hidden;display:flex;margin-top:16px}
+  .bar i{display:block;height:100%}
+  .key{display:flex;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:.76rem;font-weight:700}
+  .key span{display:flex;align-items:center;gap:5px}
+  .dot{width:11px;height:11px;border:2px solid var(--ink);border-radius:3px;display:inline-block}
+  .cut{margin-top:16px;background:var(--pink-soft);border:2.5px solid rgba(46,36,64,.14);
+    border-radius:14px;padding:11px 13px;font-size:.84rem;display:flex;justify-content:space-between;gap:12px}
+  .cut b{font-family:'Baloo 2';font-size:1.05rem}
+
+  /* needs attention */
+  .task{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-top:2px solid rgba(46,36,64,.1)}
+  .task:first-of-type{border-top:0;padding-top:0}
+  .ic{width:36px;height:36px;flex:none;border:2.5px solid var(--ink);border-radius:11px;display:grid;
+    place-items:center;font-size:1.05rem;background:var(--cream)}
+  .tx{flex:1;min-width:0}
+  .tx .t{font-weight:800;font-size:.94rem}
+  .tx .d{font-size:.8rem;color:var(--muted);margin-top:2px}
+  .go{font-family:'Baloo 2';font-weight:800;font-size:.8rem;border:var(--line);border-radius:11px;
+    background:var(--card);padding:6px 12px;box-shadow:var(--pop);white-space:nowrap;cursor:pointer}
+  .go.hot{background:var(--orange);color:#fff}
+  .warn{background:#FFF0F4;border:2.5px solid var(--crimson);border-radius:14px;padding:12px 14px;
+    font-size:.84rem;line-height:1.5;margin-top:4px}
+  .warn b{color:var(--crimson)}
+
+  /* edit my site */
+  .rows{display:flex;flex-direction:column}
+  .row{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:2px solid rgba(46,36,64,.1)}
+  .row:first-child{border-top:0;padding-top:0}
+  .row .t{flex:1;min-width:0}
+  .row .t b{display:block;font-size:.94rem}
+  .row .t span{font-size:.79rem;color:var(--muted)}
+  .sw{width:46px;height:26px;border:2.5px solid var(--ink);border-radius:999px;background:var(--green);
+    position:relative;flex:none}
+  .sw:after{content:'';position:absolute;top:2px;right:2px;width:18px;height:18px;background:#fff;
+    border:2px solid var(--ink);border-radius:50%}
+  .sw.off{background:var(--cream)}
+  .sw.off:after{right:auto;left:2px}
+  .sig{background:var(--orange-soft);border:2.5px solid var(--ink);border-radius:14px;padding:12px 14px;
+    font-size:.84rem;line-height:1.5;margin-top:12px}
+
+  table{width:100%;border-collapse:collapse;background:var(--card);border:var(--line);
+    border-radius:var(--radius);overflow:hidden;box-shadow:var(--pop);font-size:.84rem}
+  th,td{text-align:left;padding:10px 12px;border-bottom:2px solid rgba(46,36,64,.1);vertical-align:top}
+  th{font-family:'Baloo 2';font-weight:800;background:var(--cream);font-size:.78rem;
+    text-transform:uppercase;letter-spacing:.05em}
+  tr:last-child td{border-bottom:0}
+  .yes{color:var(--green);font-weight:800}
+  .no{color:var(--crimson);font-weight:800}
+  code{font-family:ui-monospace,monospace;font-size:.86em;background:var(--cream);
+    border:1.5px solid rgba(46,36,64,.14);border-radius:6px;padding:1px 5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1 style="font-size:1.8rem;margin-bottom:8px">Creator dashboard</h1>
+<p class="why">All three parts, as asked. A creator paying a setup fee and giving up 1% needs one place that shows both sides of that deal — so earnings and the cut sit together rather than on separate screens.</p>
+<p class="why"><b>Read the last section before approving this.</b> Some of these numbers cannot be produced from the database as it stands today, and I have marked exactly which. I would rather you knew that now than found a panel full of zeroes later.</p>
+
+<span class="banner">1 — Earnings</span>
+<p class="why">Totals at the top, by feature underneath, and what we took shown plainly in the same card rather than buried. The bar is there so the shape of the month is readable without doing arithmetic.</p>
+
+<div class="card">
+  <div class="hd">
+    <h3>Earnings</h3>
+    <span class="mini">This month · December</span>
+  </div>
+  <div class="big">$4,182.50</div>
+  <div class="sub">Paid out to your wallet · 23 payments</div>
+
+  <div class="bar">
+    <i style="width:46%;background:var(--orange)"></i>
+    <i style="width:27%;background:var(--blue)"></i>
+    <i style="width:18%;background:var(--green)"></i>
+    <i style="width:9%;background:var(--pink-soft)"></i>
+  </div>
+  <div class="key">
+    <span><i class="dot" style="background:var(--orange)"></i> Bookings</span>
+    <span><i class="dot" style="background:var(--blue)"></i> Swap share</span>
+    <span><i class="dot" style="background:var(--green)"></i> Merch</span>
+    <span><i class="dot" style="background:var(--pink-soft)"></i> Ad slot</span>
+  </div>
+
+  <div class="split">
+    <div class="pill"><div class="n">$1,920</div><div class="l">Bookings · 6</div></div>
+    <div class="pill"><div class="n">$1,131</div><div class="l">Swap share · 240 swaps</div></div>
+    <div class="pill"><div class="n">$752</div><div class="l">Merch · 14 orders</div></div>
+    <div class="pill"><div class="n">$379</div><div class="l">Ad slot · 2 weeks</div></div>
+  </div>
+
+  <div class="cut">
+    <span>Our 1%, taken from everything except swaps</span>
+    <b>−$30.51</b>
+  </div>
+  <div class="cut" style="background:var(--cream)">
+    <span>Swap fee split — 75% yours, 25% ours</span>
+    <b>−$377</b>
+  </div>
+</div>
+
+<span class="banner">2 — Needs attention</span>
+<p class="why">Only things with a deadline or a person waiting. Anything that is merely informational belongs in Earnings, not here — a list that cries wolf stops being read.</p>
+
+<div class="card">
+  <div class="hd">
+    <h3>Needs attention</h3>
+    <span class="mini">4 things</span>
+  </div>
+
+  <div class="task">
+    <div class="ic">📦</div>
+    <div class="tx">
+      <div class="t">2 orders to ship</div>
+      <div class="d">Oldest is 3 days old · @dee and @ria</div>
+    </div>
+    <button class="go hot">Ship these</button>
+  </div>
+
+  <div class="task">
+    <div class="ic">📅</div>
+    <div class="tx">
+      <div class="t">New booking — Hosted X Space</div>
+      <div class="d">Friday 2 Jan, 7:00pm · paid $300 · time to be confirmed</div>
+    </div>
+    <button class="go">Confirm</button>
+  </div>
+
+  <div class="task">
+    <div class="ic">💬</div>
+    <div class="tx">
+      <div class="t">1 enquiry unanswered</div>
+      <div class="d">MC or speaking · 2 days ago</div>
+    </div>
+    <button class="go">Reply</button>
+  </div>
+
+  <div class="task">
+    <div class="ic">🌐</div>
+    <div class="tx">
+      <div class="t">Domain renews in 74 days</div>
+      <div class="d">yourname.xyz · reminders started at 90 days</div>
+    </div>
+    <button class="go">Renew now</button>
+  </div>
+
+  <div class="warn">
+    <b>At 30 days, this card turns red and says what happens.</b> If the renewal has not been paid by then, all of your site's revenue is held against what is owed until it is — never more than the amount owed, and we never pay a renewal before the money is in. You agree to this at signup, so by the time it appears here it is a reminder and not a surprise. If it is still unpaid at expiry the domain lapses and your site goes back to <code>yourname.solquicks.com</code> — the site keeps working.
+  </div>
+</div>
+
+<span class="banner">3 — Edit my site</span>
+<p class="why">The largest of the three by a wide margin, because none of it exists yet — see the last section. Grouped so the dangerous thing is not next to the harmless ones.</p>
+
+<div class="card">
+  <div class="hd"><h3>Edit my site</h3><span class="mini">yourname.xyz</span></div>
+  <div class="rows">
+    <div class="row">
+      <div class="t"><b>Services and prices</b><span>4 on sale · from $150</span></div>
+      <button class="go">Edit</button>
+    </div>
+    <div class="row">
+      <div class="t"><b>Merch</b><span>3 products · 1 out of stock</span></div>
+      <button class="go">Edit</button>
+    </div>
+    <div class="row">
+      <div class="t"><b>Colours and typeface</b><span>Your own kit, from your picture</span></div>
+      <button class="go">Edit</button>
+    </div>
+    <div class="row">
+      <div class="t"><b>Pages in the menu</b><span>Swap, Book, Merch, Wishlist</span></div>
+      <button class="go">Edit</button>
+    </div>
+    <div class="row">
+      <div class="t"><b>Swap</b><span>On · you keep 75% of the fee</span></div>
+      <div class="sw"></div>
+    </div>
+    <div class="row">
+      <div class="t"><b>Wishlist</b><span>Off</span></div>
+      <div class="sw off"></div>
+    </div>
+  </div>
+
+  <div class="sig">
+    <b>Payout wallet</b> sits on its own, below everything else, and changing it asks you to sign with the <i>new</i> wallet as well as the old one. This is the one setting that redirects your income, so a stolen login must not be enough to move it — being signed in is not proof you still hold the wallet.
+    <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <code>7xKX…9mPq</code>
+      <button class="go">Change — needs a signature</button>
+    </div>
+  </div>
+</div>
+
+<span class="banner">What exists today, and what does not</span>
+<p class="why">Checked against <code>main</code>. The design above is what it should look like; this is the work behind it. <b>Nothing here changes the design</b> — it changes how long it takes, and it means some panels would start out empty.</p>
+
+<table>
+  <tr><th>Panel</th><th>Can we show it?</th><th>What is actually there</th></tr>
+  <tr>
+    <td><b>Bookings</b></td><td class="yes">Yes</td>
+    <td><code>bookings.site_slug</code>, <code>total_usd</code> and <code>paid_at</code> all exist. Ads, bundles and baskets carry a site too.</td>
+  </tr>
+  <tr>
+    <td><b>Swap share</b></td><td class="no">No</td>
+    <td><code>swaps</code> has <b>no site column at all</b>. The creator is paid their 75% on-chain in the same transaction, so they do get the money — but nothing records which site earned it, so this figure cannot be produced. Needs a column and a backfill, and until it is backfilled this number starts from the day it ships.</td>
+  </tr>
+  <tr>
+    <td><b>Merch</b></td><td class="no">No</td>
+    <td><code>/api/store</code> returns solquicks's own product to every site. Per-site merch is part of "Edit my site", not a separate job.</td>
+  </tr>
+  <tr>
+    <td><b>Our 1%</b></td><td class="no">No</td>
+    <td><code>LAUNCH_PLATFORM_PCT</code> is written to <code>sites.platform_pct</code> at launch and <b>never read again</b>. No 1% has ever been taken, so showing a figure here would be showing money we did not take. The split has to move money before this panel can be honest.</td>
+  </tr>
+  <tr>
+    <td><b>Orders to ship</b></td><td class="yes">Partly</td>
+    <td>Wishlist claims carry a site and a status. Merch orders do not exist per site yet, per the row above.</td>
+  </tr>
+  <tr>
+    <td><b>Domain renewal</b></td><td class="no">No</td>
+    <td><code>sites.domain</code> is a bare string — no registration date, no expiry, nothing. And the diversion rule depends on Doma letting a non-owner pay somebody else's renewal, which their public docs do not answer.</td>
+  </tr>
+  <tr>
+    <td><b>Edit my site</b></td><td class="no">No</td>
+    <td>There is <b>no <code>UPDATE sites</code> statement anywhere in the worker.</b> A creator cannot currently change their name, colours, tabs or payout wallet, because nothing exists to change them. Every row in part 3 is new.</td>
+  </tr>
+</table>
+
+<p class="why" style="margin-top:18px"><b>What I would do about it.</b> Build part 3 first even though it is the biggest, because it is the part with nothing behind it and the part a creator notices the absence of fastest. Part 2 next, minus the domain row, which waits on Doma. Part 1 last, because two of its four figures need the 1% to actually move money first — and a dashboard that reports a cut we never took is worse than one that does not mention it.</p>
+<p class="why">Tell me if you would rather see all three thin and working than one deep, and I will reorder it.</p>
+
+</div>
+</body>
+</html>

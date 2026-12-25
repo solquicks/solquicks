@@ -29,6 +29,16 @@ function d1(db) {
     const p = pauses.find((x) => !x.hit && x.re.test(sql));
     if (p) { p.hit = true; p.arrived(); await p.gate; }
   };
+  // Statements set to blow up, for testing what happens when a write fails
+  // half way through something. Each fires once and then stands aside, so the
+  // retry under test reaches a working database.
+  const breaks = [];
+  const maybeBreak = (sql) => {
+    const i = breaks.findIndex((b) => !b.used && b.re.test(sql));
+    if (i < 0) return;
+    breaks[i].used = true;
+    throw new Error('database write failed on purpose: ' + sql.slice(0, 60));
+  };
   const norm = (v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v);
   const statement = (sql, args = []) => ({
     _sql: sql,
@@ -41,10 +51,17 @@ function d1(db) {
       }
       return statement(this._sql, a.map(norm));
     },
-    async first() { await tick(sql); return db.prepare(sql).get(...args) ?? null; },
-    async all() { await tick(sql); return { results: db.prepare(sql).all(...args), success: true }; },
-    async run() { await tick(sql); const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: r.changes } }; },
-    _exec() { return db.prepare(sql).run(...args); }
+    async first() { await tick(sql); maybeBreak(sql); return db.prepare(sql).get(...args) ?? null; },
+    async all() { await tick(sql); maybeBreak(sql); return { results: db.prepare(sql).all(...args), success: true }; },
+    async run() { await tick(sql); maybeBreak(sql); const r = db.prepare(sql).run(...args); return { success: true, meta: { changes: r.changes } }; },
+    _exec() {
+      maybeBreak(sql);
+      // The same shape as run(), because that is what real D1's batch returns.
+      // Handing back SQLite's raw result made `r.meta.changes` throw here and
+      // work in production, which is the worst way for a test to be wrong.
+      const r = db.prepare(sql).run(...args);
+      return { success: true, meta: { changes: r.changes } };
+    }
   });
   return {
     pauseBefore(re) {
@@ -54,9 +71,15 @@ function d1(db) {
       pauses.push(p);
       return p;
     },
+    /// Make the next statement matching `re` throw, once. For proving what
+    /// happens when a write fails half way through a settlement.
+    failBefore(re) { breaks.push({ re, used: false }); },
     prepare: (sql) => statement(sql),
     async batch(list) {
-      await tick('');
+      // Each statement's own SQL, not '': a pause set on a write that has since
+      // moved into a batch has to still find it, or the test quietly stops
+      // covering the race it was written for.
+      for (const s of list) await tick(s._sql);
       db.exec('BEGIN');
       try { const out = list.map((s) => s._exec()); db.exec('COMMIT'); return out; }
       catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -77,6 +100,8 @@ export const chain = {
   me: null,        // a test's Magic Eden stand-in: (url) => body
   store: null,     // a test's store.fun stand-in: (url) => body
   gt: null,        // a test's GeckoTerminal stand-in: (url) => body, or a Response
+  calendly: null,  // a test's Calendly stand-in: (url, init) => body, or a Response
+  calendlyCalls: [],
   web: null,       // any other host a test answers: (url, init) => body, a Response, or undefined to fall through
   gtCalls: [], gtKeys: [],
   rpcCalls: [], jupCalls: [], meCalls: [],
@@ -88,18 +113,31 @@ export const chain = {
 // `to` is who was actually paid, which is this site's treasury unless a test
 // says otherwise. A creator's site is settled against their wallet, so paying
 // the wrong one has to be expressible.
-export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY }) {
+// `also` is a second recipient in the same transaction, for a split payment:
+// { to, usdc }. It lands on its own account index, so the two sides are read
+// exactly as two real token accounts would be.
+export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY, memo = null, also = null }) {
   const sig = 'sig' + String(++chain.n).padStart(84, '0');
-  const keys = [from, to].concat(reference ? [reference] : []);
+  const keys = [from, to].concat(also ? [also.to] : []).concat(reference ? [reference] : []);
   chain.txs.set(sig, {
     blockTime: Math.floor(clock / 1000),
-    transaction: { message: { accountKeys: keys.map((k) => ({ pubkey: k })) } },
+    transaction: { message: {
+      accountKeys: keys.map((k) => ({ pubkey: k })),
+      instructions: memo ? [{ program: 'spl-memo', parsed: memo }] : []
+    } },
     meta: {
       err: failed ? { InstructionError: [0, 'Custom'] } : null,
       preBalances: [5e9, 1e9],
       postBalances: [5e9 - sol, 1e9 + sol],
-      preTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: '1000000000' } }],
+      // The payer's own balance falls too. Without this row nothing could tell
+      // who actually parted with the money -- the first account is the fee
+      // payer, which with a relayer paying fees is not the customer at all.
+      preTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: '1000000000' } }]
+        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: '1000000000' } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: '1000000000' } }] : []),
       postTokenBalances: [{ accountIndex: 1, mint: USDC, owner: to, uiTokenAmount: { amount: String(1e9 + usdc) } }]
+        .concat(also ? [{ accountIndex: 2, mint: USDC, owner: also.to, uiTokenAmount: { amount: String(1e9 + (also.usdc || 0)) } }] : [])
+        .concat(from !== to && usdc ? [{ accountIndex: 0, mint: USDC, owner: from, uiTokenAmount: { amount: String(1e9 - usdc - (also ? (also.usdc || 0) : 0)) } }] : [])
     }
   });
   if (reference) chain.byRef.set(reference, [{ signature: sig, err: failed ? {} : null }].concat(chain.byRef.get(reference) || []));
@@ -184,6 +222,18 @@ globalThis.fetch = async (url, init) => {
     if (out === null || out === undefined) return new Response('', { status: 503 });
     return new Response(JSON.stringify(out), { status: 200 });
   }
+  // Calendly. The bearer token is recorded as well as the path, because a
+  // token that never reaches Calendly is the failure most easily missed: the
+  // picker simply goes quiet and every time looks free.
+  if (u.startsWith('https://api.calendly.com/')) {
+    const headers = (init && init.headers) || {};
+    const auth = headers.Authorization || headers.authorization || null;
+    chain.calendlyCalls.push({ url: u, token: auth ? String(auth).replace(/^Bearer /, '') : null });
+    const out = chain.calendly ? await chain.calendly(new URL(u), init) : null;
+    if (out instanceof Response) return out;
+    if (out === null || out === undefined) return new Response('', { status: 503 });
+    return new Response(JSON.stringify(out), { status: 200 });
+  }
   if (u.startsWith('https://api.telegram.org/')) {
     chain.alerts.push(JSON.parse(init.body).text);
     return new Response('{"ok":true}', { status: 200 });
@@ -233,7 +283,7 @@ const newIp = () => '10.0.' + Math.floor(++ipSeq / 250) + '.' + (ipSeq % 250);
 
 // Runs one request through the real handler. waitUntil work is collected and
 // finished after the response, which is what the Workers runtime does.
-export async function call(env, method, path, { body, ip, token, origin, country, cf } = {}) {
+export async function call(env, method, path, { body, ip, token, origin, country, cf, headers: extra } = {}) {
   globalThis.caches = { default: env._cache };
   const pending = [];
   // Every creator's site is a subdomain calling this worker, so which origin
@@ -242,6 +292,9 @@ export async function call(env, method, path, { body, ip, token, origin, country
   if (country) headers['CF-IPCountry'] = country;
   if (origin !== null) headers.Origin = origin || 'https://solquicks.com';
   if (token) headers.Authorization = 'Bearer ' + token;
+  // A test that needs to send its own header, such as If-None-Match when it
+  // is checking that a cached answer really is not sent twice.
+  if (extra) for (const k of Object.keys(extra)) headers[k] = extra[k];
   const req = new Request('https://api.test' + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   // Cloudflare puts request.cf on the Request; a plain one has no such thing,
   // so a test that needs it says so.

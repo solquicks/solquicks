@@ -5,6 +5,7 @@ import { USDC_PLUS_MINTS } from '@/lib/config';
 import { POINTS_API } from '@/lib/config';
 import { sendBuiltTransaction, tokenBalance, USDC_DECIMALS, USDC_MINT } from '@/lib/send';
 import { getState, useSiteState } from '@/lib/store';
+import SavingsRate from './SavingsRate';
 import YieldCompare from './YieldCompare';
 
 // Savings (Reflect): USDC in, USDC+ back, yield out. Ported from the old page
@@ -400,18 +401,6 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
       </div>
 
       <div className="sw-card">
-        <div className="df-rate">
-          <div className="df-rate-label" id="df-apy-label" hidden={!rateShown}>
-            Earning now
-          </div>
-          <div className="df-rate-value" id="df-apy" hidden={rate.apy === null}>
-            {rate.apy !== null ? rate.apy.toFixed(2) + '%' : ''}
-          </div>
-          <div className="df-rate-note" id="df-apy-note">
-            {rate.note}
-          </div>
-        </div>
-
         <div className="df-sides">
           <button type="button" className={'df-side' + (side === 'in' ? ' on' : '')} id="df-side-in" onClick={() => pickSide('in')}>
             Deposit
@@ -500,11 +489,8 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
           </a>
         </div>
 
-        <div className="run-by">
-          <span className="run-by-mark">Reflect</span>
-        </div>
         <p className="sw-foot">
-          Powered by <b>Reflect</b>. Non-custodial — your USDC moves straight from your wallet into the protocol, and we never hold it.
+          Powered by <b>Reflect</b>. Your USDC goes straight from your wallet into the protocol, and we never hold it.
         </p>
         {/* Saying nothing here would cap the withdrawal silently and leave
             somebody certain the rest had vanished. */}
@@ -534,13 +520,19 @@ export default function Savings({ active, onConnect }: { active: boolean; onConn
           </div>
         </div>
 
-        <div className="df-risk">
-          <b>Worth knowing before you deposit.</b> The yield comes from lending your USDC to borrowers who put up more collateral than they take out. That is not
-          risk-free: there is no insurance pool, and getting out depends on there being liquidity to get out into, which can tighten when markets are rough. Reflect
-          has been audited by Offside Labs and Adevar Labs and publishes both reports. Only deposit what you could stand to be without.
-        </div>
+        <details className="df-risk">
+          <summary>
+            <b>Not insured.</b> Your USDC is lent to borrowers, and withdrawals can slow down in rough markets. Only deposit what you could stand to be without.{' '}
+            <u>Read more</u>
+          </summary>
+          <p>
+            The yield comes from borrowers who put up more collateral than they take out. That is not risk-free: there is no insurance pool, and getting out
+            depends on there being liquidity to get out into. Reflect has been audited by Offside Labs and Adevar Labs and publishes both reports.
+          </p>
+        </details>
       </div>
 
+      <SavingsRate active={active} apy={rate.apy} note={rate.note} shown={rateShown} />
       <YieldCompare active={active} reflectApy={rate.apy} />
     </>
   );

@@ -60,8 +60,16 @@ const makeWorker = (o) => (p, url, body) => {
 const read = async (page, tag) => {
   await page.waitForTimeout(700);
   return tag + ' ' + JSON.stringify({
-    // sections added after the migration (data-added) have no old-page twin
-    text: await page.$eval('#panel-defi', (e) => [...e.querySelectorAll('[data-added]')].reduce((s, a) => s.replace(a.innerText, ''), e.innerText).replace(/\s+/g, ' ').trim()),
+    // sections added after the migration (data-added) have no old-page twin, and
+    // the rate, the footer and the risk note were redrawn: next-graphs.test.mjs reads those
+    text: await page.$eval('#panel-defi', (e) => {
+      const out = [...e.querySelectorAll('[data-added], .df-rate, .run-by, .sw-foot:not([id]), .df-risk')];
+      const was = out.map((a) => a.style.display);
+      out.forEach((a) => { a.style.display = 'none'; });
+      const text = e.innerText.replace(/\s+/g, ' ').trim();
+      out.forEach((a, i) => { a.style.display = was[i]; });
+      return text;
+    }),
     go: await page.$eval('#df-go', (b) => b.textContent + (b.disabled ? ' (off)' : '')),
     msg: await page.$eval('#df-msg', (e) => e.className + ':' + e.textContent),
     gain: await page.$eval('#df-pos-gain', (e) => e.className),

@@ -28,7 +28,7 @@ const FOX_EVENTS: Record<string, string> = {
 const EARN: { icon: string; name: string; sub: string; pts: string; href?: string; soon?: boolean }[] = [
   { icon: '👋', name: 'Daily points', sub: 'Claim once a day, just for showing up', pts: '+10' },
   { icon: '🧸', name: 'Buy a quicks Plushie', sub: 'Redeem the code that comes with your order', pts: '+500' },
-  { icon: '🌕', name: 'Stake your Moon Rangers', sub: 'Every day, for each Ranger you stake', pts: '+100 ea' },
+  { icon: '🌕', name: 'Stake your Moon Rangers', sub: 'Every day, for each Ranger you stake', pts: '+1,000 ea' },
   { icon: '♻️', name: 'Clean up your wallet', sub: '2 per account closed · 5 per burn · 250 a day', pts: '+2 ea' },
   { icon: '💱', name: 'Swap tokens', sub: '1 point per dollar swapped · $5 minimum · 500 a day', pts: '+1 / $' },
   { icon: '🪙', name: 'Win a coin flip', sub: 'Double your wager — or lose it', pts: '×2' },

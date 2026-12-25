@@ -210,7 +210,7 @@ try {
     return (p, url, body, method) => {
       if (p in over) return typeof over[p] === 'function' ? over[p](body, method) : over[p];
       if (p === '/api/rangers') return { verified: true, rangers: MINTS.map((m, i) => ({ mint: m, name: 'Ranger ' + (i + 1), image: '' })), staked: [MINTS[2]], stakedAt: { [MINTS[2]]: NOW - 3 * DAY - 1000 }, feeLamports: 0 };
-      if (p === '/api/mission') return { standing: { label: 'Q1 2027', status: 'active', starts: NOW - 30 * DAY, ends: NOW + 60 * DAY, daysLeft: 60, prize: null, tickets: 1234, multiplier: 2, missionDays: 90, rangers: 1, streak: 1, projectedTickets: 180 }, field: { rangers: 321 }, rewards: [{ id: 1, kind: 'points', amount: 5000, mission_id: 'Q4-2026', claimed: false }, { id: 2, kind: 'code', detail: '30% off', mission_id: 'Q4-2026', claimed: true }] };
+      if (p === '/api/mission') return { standing: { label: 'Season 1', status: 'active', starts: NOW - 30 * DAY, ends: NOW + 60 * DAY, daysLeft: 60, prize: null, tickets: 1234, multiplier: 2, missionDays: 90, rangers: 1, streak: 1, projectedTickets: 180 }, field: { rangers: 321 }, rewards: [{ id: 1, kind: 'points', amount: 5000, mission_id: 'Q4-2026', claimed: false }, { id: 2, kind: 'code', detail: '30% off', mission_id: 'Q4-2026', claimed: true }] };
       if (p === '/api/me') return { player: { points: 500, total: 500, log: [], stake: { staked: true, since: NOW - 2 * DAY, count: 1, accrued: 200 } } };
       return pub(p, url);
     };
@@ -226,7 +226,7 @@ try {
     ['holder, nothing staked, mission upcoming', 2, {
       '/api/me': { player: { points: 0, total: 0, log: [], stake: { staked: false, since: 0, count: 0, accrued: 0 } } },
       '/api/rangers': { verified: true, rangers: MINTS.slice(0, 2).map((m, i) => ({ mint: m, name: 'Ranger ' + (i + 1) })), staked: [], stakedAt: {}, feeLamports: 5000000 },
-      '/api/mission': { standing: { label: 'Q1 2027', status: 'upcoming', starts: NOW + 20 * DAY, ends: NOW + 110 * DAY, daysLeft: 110, prize: 'A Seeker phone', tickets: 0, multiplier: 1, missionDays: 90, rangers: 2, streak: 0, projectedTickets: 180 }, rewards: [] },
+      '/api/mission': { standing: { label: 'Season 1', status: 'upcoming', starts: NOW + 20 * DAY, ends: NOW + 110 * DAY, daysLeft: 110, prize: 'A Seeker phone', tickets: 0, multiplier: 1, missionDays: 90, rangers: 2, streak: 0, projectedTickets: 180 }, rewards: [] },
     }],
     ['not a holder, no mission', 0, { '/api/me': { player: { points: 0, total: 0, log: [] } }, '/api/rangers': { verified: false }, '/api/mission': { standing: null } }],
   ]) {
@@ -306,6 +306,30 @@ try {
     await b.page.evaluate(() => { location.hash = '#moon'; });
     await b.page.click('.moon-perk button:has-text("See the rates")');
     eq('perk: book', await b.page.$eval('#panel-book', (e) => e.classList.contains('active')), true);
+    await b.close();
+  }
+
+  console.log('the staking rate, a day after it rose');
+  {
+    // Midnight UTC on 24 December, for a Ranger staked on the 19th: three of its
+    // four days are at the old rate and one at the new. The tests' own clock
+    // stops before the change, so this page's is moved on.
+    const b = await open(env, env.NEW, '/#moon', {
+      signedIn: true, wallet: true, rpc: das(3), worker: signedWorker(),
+      init: () => {
+        const real = Date.now, ahead = 31 * 3600e3;
+        Date.now = () => real() + ahead;
+        const s = JSON.parse(localStorage.getItem('fox_session'));
+        localStorage.setItem('fox_session', JSON.stringify({ ...s, expires: Date.now() + 3600e3 }));
+      },
+    });
+    await connect(b.page);
+    await b.page.waitForSelector('#rg-grid .rg-stat');
+    eq('days before the rate rose stay at the old rate', await text(b.page, '#rg-grid .rg-stat'), '4 days · 1,300 pts');
+    await b.page.click('#rg-selall'); // every free one starts picked
+    eq('one staked Ranger earns the new rate', await text(b.page, '#rg-cost'), '1 staked · earning 1,000 / day');
+    await b.page.click('#rg-grid .rg-card >> nth=0');
+    ok('and so would one more', (await text(b.page, '#rg-cost')).includes('+1,000 pts/day'), await text(b.page, '#rg-cost'));
     await b.close();
   }
 } finally {

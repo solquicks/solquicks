@@ -14,6 +14,22 @@ TELEGRAM_ALERT_CHAT=
 # Optional: a scheduling link shown after a consulting hour is paid for.
 CONSULT_CALENDLY=
 
+# Calendly, read-only, for the booking picker. With it, the picker marks which
+# of the site's own times the user is actually free for; without it every time
+# is simply offered unmarked. It can never refuse a booking either way.
+#
+# A personal access token, with all three scopes ticked when it is created --
+# Calendly shows the token once and the scopes cannot be changed afterwards:
+#   event_types:read      the event type, and its open times
+#   scheduled_events:write putting the booking on the calendar
+#   users:read            this account's own URI
+CALENDLY_TOKEN=
+
+# Optional: which event type to book through, by slug, when the account has
+# more than one. Unset, the first active one is used. Not a secret, but it
+# lives here with the token it belongs to.
+CALENDLY_EVENT_SLUG=
+
 # Optional: lamports charged per Ranger staked. Unset means free.
 STAKE_FEE_LAMPORTS=
 

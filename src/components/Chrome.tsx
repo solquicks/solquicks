@@ -17,6 +17,16 @@ export function Footer() {
   );
 }
 
+/** The top of every tab but the front page: the tab's name, and the fox. */
+export function TabHead({ name }: { name: string }) {
+  return (
+    <header className="tab-head">
+      <div className="tab-fox"><img src="/img/home/fox.webp" alt="" width={1394} height={1418} /></div>
+      <h1>{name}</h1>
+    </header>
+  );
+}
+
 /** On every page of every site built from this template: it is how the next creator finds it. */
 export function PoweredBadge() {
   return (
@@ -61,7 +71,7 @@ function countBanner(slot: string, kind: 'view' | 'click'): void {
  * The sponsored slot. Hidden until it knows what to show; an unsold slot
  * advertises itself and is one click from booking it.
  */
-export function SponsorSlot({ onBook }: { onBook: () => void }) {
+export function SponsorSlot({ onBook, own = false }: { onBook: () => void; own?: boolean }) {
   const [state, setSlotState] = useState<{ slot: Slot | null } | null>(null);
 
   useEffect(() => {
@@ -89,6 +99,16 @@ export function SponsorSlot({ onBook }: { onBook: () => void }) {
         setTimeout(() => card.classList.remove('bk-ad-flash'), 1600);
       }, 300);
     };
+    if (own) {
+      return (
+        <a className="banner visible open" id="banner" href="#" onClick={book}>
+          <span className="ad-open">
+            <span id="banner-art"><span className="long">This space is open for an ad</span><span className="short">Open for an ad</span></span>
+            <b className="banner-go">Book it</b>
+          </span>
+        </a>
+      );
+    }
     return (
       <a className="banner visible for-sale" id="banner" href="#" onClick={book}>
         <span className="banner-canvas">
@@ -108,6 +128,23 @@ export function SponsorSlot({ onBook }: { onBook: () => void }) {
 
   // Only ever an https page: anything else in a reviewed slot is a mistake, not a destination.
   const href = /^https:\/\//i.test(slot.url || '') ? slot.url : '#';
+  if (own) {
+    return (
+      <a className="banner visible sold" id="banner" href={href} target="_blank" rel="noopener sponsored"
+        onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>
+        <span className="ad-sold">
+          <span className="art" id="banner-art">{slot.image ? <img src={slot.image} alt="" /> : slot.emoji || '🦊'}</span>
+          <span className="info">
+            <span>
+              <b className="by" id="banner-sponsor">{slot.sponsor || ''}</b>
+              <span className="line" id="banner-headline">{slot.headline || ''}</span>
+            </span>
+            <span className="go"><b className="banner-go">Visit</b><span id="banner-tag">Paid ad</span></span>
+          </span>
+        </span>
+      </a>
+    );
+  }
   return (
     <a className="banner visible" id="banner" href={href} target="_blank" rel="noopener sponsored"
       onClick={() => countBanner('ad:' + (slot.sponsor || 'unknown'), 'click')}>

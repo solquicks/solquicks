@@ -77,7 +77,13 @@ CREATE TABLE IF NOT EXISTS banner_bookings (
   total_usd REAL NOT NULL, sol_price REAL, lamports INTEGER, signature TEXT,
   status TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, hold_until INTEGER,
   name TEXT, contact TEXT, sponsor TEXT, headline TEXT, url TEXT, image_url TEXT,
-  created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT);
+  created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT,
+  -- what we take, fixed when the price was quoted (migration 025)
+  fee_usdc INTEGER,
+  fee_to TEXT,
+  fee_taken INTEGER);
 
 CREATE TABLE IF NOT EXISTS banner_stats (slot TEXT NOT NULL, day TEXT NOT NULL, views INTEGER NOT NULL DEFAULT 0, clicks INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (slot, day));
 
@@ -100,15 +106,28 @@ CREATE TABLE IF NOT EXISTS bookings (
   hold_until INTEGER,
   name TEXT, contact TEXT, brief TEXT,
   created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, details TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT,
   -- set when this session was redeemed from a bundle rather than bought on its own
-  bundle_ref TEXT);
+  bundle_ref TEXT,
+  -- when the creator marked it dealt with, so it leaves Needs attention (023)
+  handled_at INTEGER,
+  -- when the creator agreed the time with the customer (024)
+  time_confirmed_at INTEGER,
+  fee_usdc INTEGER,
+  fee_to TEXT,
+  fee_taken INTEGER);
 
 -- A basket paid for in one go. The bookings and ad runs inside it each hold
 -- their own slot from the moment they are added; this row only carries the
 -- single payment that settles all of them. starts_at is always NULL: a cart
 -- has no time of its own, which is what lets it share the settlement path
 -- with bookings and ad runs.
-CREATE TABLE IF NOT EXISTS cart_groups (ref TEXT PRIMARY KEY, wallet TEXT, total_usd REAL NOT NULL, status TEXT NOT NULL, hold_until INTEGER, name TEXT, contact TEXT, created_at INTEGER NOT NULL, reference TEXT, signature TEXT, paid_at INTEGER, starts_at INTEGER, site_slug TEXT);
+CREATE TABLE IF NOT EXISTS cart_groups (ref TEXT PRIMARY KEY, wallet TEXT, total_usd REAL NOT NULL, status TEXT NOT NULL, hold_until INTEGER, name TEXT, contact TEXT, created_at INTEGER NOT NULL, reference TEXT, signature TEXT, paid_at INTEGER, starts_at INTEGER, site_slug TEXT, pay_to TEXT,
+  -- what we take, fixed when the price was quoted (migration 025)
+  fee_usdc INTEGER,
+  fee_to TEXT,
+  fee_taken INTEGER);
 
 CREATE TABLE IF NOT EXISTS collectibles (wallet TEXT PRIMARY KEY, asset TEXT NOT NULL UNIQUE, signature TEXT NOT NULL, minted_at INTEGER NOT NULL, points INTEGER NOT NULL DEFAULT 0);
 
@@ -238,6 +257,25 @@ CREATE TABLE IF NOT EXISTS sites (
   -- Null is the house look.
   brand TEXT,
   domain TEXT,
+  -- Their own opening hours. Null hours_tz means not set up, and a service
+  -- that needs a time then offers none rather than offering mine.
+  -- hours_days is a JSON array of weekday numbers, Sunday 0 to Saturday 6.
+  -- Where the money goes, when that is not the owner wallet. Null means the
+  -- owner is paid. Only ever a destination: it never signs in, edits the site
+  -- or moderates anything. See ownerOf and payeeFor.
+  payout_wallet TEXT,
+  -- When ownership last moved, so a payout change can be held after it.
+  owner_changed_at INTEGER,
+  -- When the payout wallet last cancelled a change its owner asked for. Null
+  -- is the ordinary case; set, it means the owner's next request is held.
+  payee_refused_at INTEGER,
+  -- The owner's stop button. Set, the site quotes nothing new; orders already
+  -- quoted still settle, to the address each was shown.
+  payments_paused_at INTEGER,
+  hours_tz TEXT,
+  hours_open INTEGER,
+  hours_close INTEGER,
+  hours_days TEXT,
   invite_code TEXT NOT NULL,
   usdc_pct INTEGER NOT NULL,
   token_pct INTEGER NOT NULL,
@@ -269,8 +307,14 @@ CREATE TABLE IF NOT EXISTS bundles (
   expires_at INTEGER,
   name TEXT, contact TEXT, brief TEXT,
   created_at INTEGER NOT NULL, paid_at INTEGER, reference TEXT, group_ref TEXT, site_slug TEXT,
+  -- who this was quoted to, read back at settle (migration 020)
+  pay_to TEXT,
   -- never reserves time of its own; here so the settle statement binds alike
-  starts_at INTEGER);
+  starts_at INTEGER,
+  -- what we take, fixed when the price was quoted (migration 025)
+  fee_usdc INTEGER,
+  fee_to TEXT,
+  fee_taken INTEGER);
 CREATE INDEX IF NOT EXISTS bundles_status ON bundles(status);
 CREATE INDEX IF NOT EXISTS bookings_bundle ON bookings(bundle_ref);
 
@@ -480,7 +524,15 @@ CREATE TABLE IF NOT EXISTS wishlist_items (
   kind        TEXT NOT NULL DEFAULT 'community',
   url         TEXT NOT NULL,
   title       TEXT,
+  -- `note` is the member's reason for wanting it; `summary` is what the thing
+  -- actually is. Both are needed: the reason only lands once you know the
+  -- object. See migrations/016.
   note        TEXT,
+  summary     TEXT,
+  -- A small data URL, never a link to somebody else's server.
+  image       TEXT,
+  -- The member's own rough figure, shown as "~$99" and never as a promise.
+  price_usd   REAL,
   country     TEXT NOT NULL,
   postal_code TEXT NOT NULL,
   status      TEXT NOT NULL DEFAULT 'open',
@@ -566,3 +618,132 @@ CREATE TABLE IF NOT EXISTS game_ranked_results (
   rating_after INTEGER NOT NULL,
   at INTEGER NOT NULL,
   PRIMARY KEY (match_id, wallet));
+
+-- A creator's own rate card.
+--
+-- Until a site has rows here it sells no services at all: /api/booking/types
+-- answers with an empty card rather than falling back to solquicks's own. A
+-- creator who has not set their prices must never be quietly selling mine at
+-- my prices into their wallet.
+--
+-- `ref` is what the page and a hold use to name a service, and it is unique
+-- per site rather than globally, so two creators may both have a "space".
+CREATE TABLE IF NOT EXISTS site_services (
+  id TEXT PRIMARY KEY,
+  site_slug TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  name TEXT NOT NULL,
+  -- 'slot' picks a time, 'async' is agreed afterwards, 'enquiry' takes no money
+  mode TEXT NOT NULL,
+  minutes INTEGER NOT NULL DEFAULT 60,
+  price_usd REAL NOT NULL,
+  blurb TEXT,
+  includes TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_services_ref ON site_services(site_slug, ref);
+CREATE INDEX IF NOT EXISTS idx_site_services_site ON site_services(site_slug, active, sort);
+
+-- A creator's own merch.
+--
+-- This site's shop is one product read from store.fun's public feed, and the
+-- buying happens over there. A creator's is the same idea: they list what they
+-- sell and where it is bought. We do not take the payment, for them or for
+-- ourselves, so this is a catalogue rather than a checkout.
+--
+-- The point of the table is that /api/store?site=... must never answer with
+-- solquicks's plushie. A creator who has listed nothing has an empty shop.
+CREATE TABLE IF NOT EXISTS site_products (
+  id TEXT PRIMARY KEY,
+  site_slug TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  name TEXT NOT NULL,
+  price_usdc REAL NOT NULL,
+  -- where it is actually bought; null means "ask me"
+  url TEXT,
+  image TEXT,
+  -- null means they do not count stock
+  quantity INTEGER,
+  sold INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  sort INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_site_products_ref ON site_products(site_slug, ref);
+CREATE INDEX IF NOT EXISTS idx_site_products_site ON site_products(site_slug, active, sort);
+
+-- Who a payment was quoted to, written when the price is locked. The settle
+-- reads this rather than resolving the site's wallet again, so a payout change
+-- cannot refuse a customer's payment after they have made it.
+-- (migration 020; added to the four tables above by ALTER)
+
+CREATE TABLE IF NOT EXISTS payout_nonces (
+  nonce      TEXT PRIMARY KEY,
+  site_slug  TEXT NOT NULL,
+  old_wallet TEXT NOT NULL,
+  new_wallet TEXT NOT NULL,
+  expires    INTEGER NOT NULL,
+  used_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_payout_nonces_site ON payout_nonces(site_slug, expires);
+
+-- A payout change waiting out its 24 hours. new_wallet null means going back
+-- to being paid at the owner wallet.
+CREATE TABLE IF NOT EXISTS payout_changes (
+  id            TEXT PRIMARY KEY,
+  site_slug     TEXT NOT NULL,
+  new_wallet    TEXT,
+  requested_by  TEXT NOT NULL,
+  effective_at  INTEGER NOT NULL,
+  applied_at    INTEGER,
+  cancelled_at  INTEGER,
+  -- Set when the payout wallet has already stopped a change this owner asked
+  -- for. The row waits for a person instead of for the clock: neither side
+  -- should win a dispute by repeating itself.
+  held_at       INTEGER,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_payout_changes_due
+  ON payout_changes(site_slug, applied_at, cancelled_at, effective_at);
+-- One waiting change per site, enforced here rather than by a read-then-write
+-- at the endpoint, which two requests started at the same instant both pass.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payout_changes_one_waiting
+  ON payout_changes(site_slug) WHERE applied_at IS NULL AND cancelled_at IS NULL;
+
+-- Requests to change where the money goes, apart from the ones that hand a
+-- whole site over, so neither endpoint can find the other's.
+CREATE TABLE IF NOT EXISTS payee_nonces (
+  nonce       TEXT PRIMARY KEY,
+  site_slug   TEXT NOT NULL,
+  owner       TEXT NOT NULL,
+  new_wallet  TEXT,
+  expires     INTEGER NOT NULL,
+  used_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_payee_nonces_site ON payee_nonces(site_slug, expires);
+
+-- What we owe a buyer back after a split payment was refunded (migration 025).
+CREATE TABLE IF NOT EXISTS refunds_owed (
+  ref TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  site_slug TEXT,
+  buyer TEXT NOT NULL,
+  reference TEXT,
+  usdc INTEGER NOT NULL,
+  fee_to TEXT,
+  group_ref TEXT,
+  signature TEXT,
+  created_at INTEGER NOT NULL,
+  returned_at INTEGER,
+  returned_signature TEXT
+);
+CREATE INDEX IF NOT EXISTS refunds_owed_open ON refunds_owed (returned_at, created_at);
+CREATE INDEX IF NOT EXISTS refunds_owed_group ON refunds_owed (group_ref);
+-- One transaction closes one debt, ever. Without this a single payment to a
+-- buyer owed twice closed both of their debts at once.
+CREATE UNIQUE INDEX IF NOT EXISTS refunds_owed_returned_sig
+  ON refunds_owed (returned_signature) WHERE returned_signature IS NOT NULL;

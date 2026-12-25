@@ -69,8 +69,7 @@ async function both(label, opts, script) {
     if ((opts.fixed || []).includes(o.split(' {')[0])) continue;
     if (!eq(label + ': ' + o.split(' {')[0] + ' as saved', seen.new.snaps[i], o) && process.env.SHOW) console.log('     saved:', o);
   }
-  // The old page fetched the packs twice when it opened on #store; once is enough.
-  eq(label + ': pack requests as saved (less a duplicate on landing)', seen.new.gets, seen.saved.gets.replace(/^(\w+),\1/, '$1')) || console.log('     saved:', seen.saved.gets);
+  eq(label + ': pack requests as saved', seen.new.gets, seen.saved.gets) || console.log('     saved:', seen.saved.gets);
   eq(label + ': posts as saved', JSON.stringify(seen.new.posts), JSON.stringify(seen.saved.posts));
   eq(label + ': no page errors', seen.new.errors.join(' | '), '');
   return seen;

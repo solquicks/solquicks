@@ -1,0 +1,147 @@
+/* The front page of solquicks.com. The frame around it (bar, ad strip, width,
+   colours) is app/frame.css, the same on every tab. */
+.hm-page {
+  font-weight: 600; font-size: 1.03rem;
+
+  & h1, & h2, & .wide { font-family: var(--font-head); font-weight: 800; letter-spacing: -.01em; line-height: 1.05; }
+  & h2 { font-size: 2.1rem; }
+  & p { margin-top: 10px; max-width: 27em; color: var(--ink-soft); }
+  & button { font: inherit; color: inherit; cursor: pointer; }
+  & img { display: block; }
+
+  & section, & .hm-hero { border: var(--line); border-radius: 24px; box-shadow: var(--pop); background: var(--card); position: relative; }
+  & section { padding: 32px; overflow: hidden; }
+  & .hm-act { display: inline-block; margin-top: 20px; padding: 8px 22px; background: var(--orange); color: var(--ink); border: var(--line); border-radius: 999px; font-family: var(--font-head); font-weight: 800; font-size: 1rem; text-decoration: none; }
+  & .hm-act:hover { background: var(--card); }
+  & .hm-act.dark { background: var(--ink); color: #fff; }
+  & .hm-act.dark:hover { background: #523A5C; }
+
+  /* The fox, the name and the business card. */
+  & .hm-hero { height: 330px; margin: 78px 0 22px; background: var(--orange); }
+  & .hm-fox { position: absolute; left: 358px; bottom: 0; width: 420px; height: 386px; overflow: hidden; border-bottom-left-radius: 110px 44px; }
+  & .hm-fox img { width: 100%; height: auto; }
+  & .hm-name { position: absolute; left: 36px; top: 50%; transform: translateY(-42%); }
+  & h1 { font-size: 3.4rem; }
+  & h1 span { color: #fff; }
+  & .hm-say { margin: 2px 0 0; color: var(--ink); font-size: 1.4rem; }
+
+  /* It grows when it is turned over: every link has its name beside its logo. */
+  & .hm-card { position: absolute; right: 28px; bottom: 44px; width: 262px; height: 160px; perspective: 1400px; transform: rotate(4deg); cursor: pointer; transition: width .45s, height .45s, right .45s, bottom .45s, margin .45s, transform .45s; z-index: 2; }
+  & .hm-card.flipped { width: 306px; height: 316px; right: 12px; bottom: 5px; transform: none; }
+  & .hm-turn { width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .6s cubic-bezier(.3, 1.4, .5, 1); }
+  & .flipped .hm-turn { transform: rotateY(180deg); }
+  & .hm-face { position: absolute; inset: 0; overflow: hidden; backface-visibility: hidden; -webkit-backface-visibility: hidden; background: var(--ink); color: #fff; border-radius: 16px; padding: 18px 20px; box-shadow: 5px 6px 0 rgba(47, 1, 76, .28); }
+  & .hm-face .wide { font-size: 1.55rem; }
+  & .hm-face small { font-size: .82rem; }
+  & .hm-face img { position: absolute; right: 8px; bottom: -5px; height: 94px; width: auto; }
+  & .hm-flip { position: absolute; left: 20px; bottom: 18px; background: var(--pinkk); color: var(--ink); border: 0; border-radius: 999px; padding: 6px 15px; font-family: var(--font-head); font-weight: 800; font-size: .9rem; }
+  & .hm-back { transform: rotateY(180deg); background: var(--card); color: var(--ink); border: var(--line); padding: 12px; display: grid; gap: 8px; grid-template-rows: 1fr 4fr; }
+  & .hm-reach, & .hm-social { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  & .hm-back a, & .hm-social button { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 14px; border: 0; border-radius: 12px; background: var(--ink); color: #fff; font-family: var(--font-head); font-weight: 700; font-size: 1.05rem; text-decoration: none; white-space: nowrap; }
+  & .hm-back svg { width: 22px; height: 22px; flex: none; fill: currentColor; }
+  & .hm-reach a { background: var(--orange); color: var(--ink); }
+  & .hm-social button { background: var(--pinkk); color: var(--ink); justify-content: center; }
+  & .hm-back a:hover, & .hm-social button:hover { background: #523A5C; color: #fff; }
+
+  /* The cards. */
+  & .hm-grid { display: grid; grid-template-columns: repeat(47, 1fr); gap: 22px 0; margin-bottom: 22px; }
+  & .hm-launch { grid-column: 1 / -1; padding-block: 22px; display: grid; grid-template-columns: 1fr 1.05fr; gap: 20px; align-items: center; }
+  & .hm-launch h2 { font-size: 2.6rem; }
+  & .hm-rev { width: 100%; display: block; }
+  & .hm-rev text { font-family: var(--font-head); font-weight: 800; }
+  & .hm-book, & .hm-merch, & .hm-moon, & .hm-wish { grid-column: span 27; }
+  & .hm-save, & .hm-swap, & .hm-wallet, & .hm-refer { grid-column: span 19; }
+  & .hm-save, & .hm-merch, & .hm-moon, & .hm-refer { grid-column-end: -1; }
+  & .hm-games { grid-column: 1 / -1; }
+
+  & .hm-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+  & .hm-head .hm-act { margin: 0; flex: none; }
+  & .hm-row { width: 100%; background: none; border: 0; border-top: 2px solid #E4DFE8; padding: 8px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left; font-weight: 700; }
+  & .hm-arrow { flex: none; width: 32px; height: 32px; padding: 4px; border: var(--line); border-radius: 50%; background: var(--orange); fill: none; stroke: var(--ink); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+  & .hm-row:hover .hm-arrow { background: var(--card); }
+  & .hm-row:hover { background: var(--cream); }
+
+  & .hm-save { background: var(--orange-soft); }
+  & .hm-coins { position: absolute; left: 32px; right: 32px; bottom: -6px; display: flex; align-items: end; gap: 9px; }
+  & .hm-coins i { flex: 1; }
+  & .hm-coins b { display: block; height: 27px; border: var(--line); border-radius: 14px; background: #fff; margin-bottom: -2.5px; }
+  & .hm-coins b:nth-child(even) { background: var(--pinkk); }
+
+  & .hm-swap { background: var(--ink); color: #fff; }
+  & .hm-swap p { color: #DCCFE6; }
+  & .hm-tok { display: flex; justify-content: space-between; align-items: center; background: #46195F; border-radius: 16px; padding: 12px 18px; margin-top: 8px; font-weight: 700; }
+  & .hm-swap p + .hm-tok { margin-top: 18px; }
+  & .hm-tok .wide { font-size: 1.8rem; }
+  & .hm-tok .to { color: var(--orange); }
+
+  & .hm-merch { background: var(--pinkk); }
+  & .hm-merch > div { width: 52%; }
+  & .hm-merch p { color: var(--ink); }
+  & .hm-merch .hm-price { font-size: 2.2rem; margin-top: 14px; }
+  & .hm-merch .hm-stock { margin-top: 2px; font-size: .95rem; font-weight: 700; }
+  & .hm-merch img { position: absolute; right: 34px; top: 22px; height: 410px; width: auto; }
+
+  & .hm-wallet { background: var(--sky); }
+  & .hm-wallet ul { list-style: none; margin-top: 16px; }
+  & .hm-wallet li { background: #fff; border: var(--line); border-radius: 14px; padding: 8px 16px; margin-top: 9px; font-family: var(--font-head); font-weight: 700; font-size: 1.06rem; }
+
+  & .hm-moon { padding: 0; background: var(--ink); color: #fff; }
+  & .hm-moon img { width: 100%; height: auto; }
+  & .hm-moon > div { padding: 22px 32px 30px; }
+  & .hm-moon p { color: #DCCFE6; }
+
+  & .hm-wish { background: var(--pinkk); display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+  & .hm-wish p { color: var(--ink); }
+  & .hm-wish svg { flex: 0 1 220px; min-width: 0; stroke: var(--ink); stroke-width: 4; stroke-linejoin: round; }
+
+  & .hm-logos { display: flex; gap: 10px; margin-top: 16px; }
+  & .hm-logos img { flex: 1; min-width: 0; max-width: 52px; aspect-ratio: 1; object-fit: cover; border: var(--line); border-radius: 14px; }
+
+  & .hm-play { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  & .hm-play a { display: block; overflow: hidden; border: var(--line); border-radius: 18px; background: var(--ink); color: #fff; text-decoration: none; }
+  & .hm-play img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+  & .hm-play span { display: block; padding: 14px 18px 16px; }
+  & .hm-play b { display: block; font-size: 1.4rem; }
+  & .hm-play small { display: block; margin-top: 4px; font-size: .94rem; color: #DCCFE6; }
+  & .hm-play a:hover { background: #523A5C; }
+
+  /* Between a phone and the full width, the name, fox and card share less room. */
+  @media (min-width: 761px) and (max-width: 1100px) {
+    & h1 { font-size: 2.5rem; }
+    & .hm-say { font-size: 1.1rem; }
+    & .hm-name { left: 26px; top: 20px; transform: none; }
+    & .hm-fox { left: 24%; width: 330px; height: 303px; border-bottom-left-radius: 90px 36px; }
+    & .hm-hero { margin-top: 24px; }
+    & .hm-launch h2 { font-size: 2.1rem; }
+    & h2 { font-size: 1.8rem; }
+    & .hm-merch img { right: 14px; height: 340px; top: auto; bottom: -20px; }
+  }
+  @media (max-width: 760px) {
+    font-size: 1rem;
+    & h2, & .hm-launch h2 { font-size: 1.75rem; }
+    & section { padding: 22px; border-radius: 20px; }
+    & .hm-hero { height: auto; transition: margin .45s; margin: 54px 0 92px; border-radius: 20px; }
+    & .hm-fox { position: relative; left: 0; width: 290px; height: 262px; margin: -34px auto 0; border-bottom-left-radius: 80px 50px; }
+    & .hm-name { position: static; transform: none; background: var(--card); border-top: var(--line); border-radius: 0 0 17px 17px; padding: 18px 16px 108px; text-align: center; }
+    & h1 { font-size: 2.6rem; }
+    & h1 span { color: var(--orange-deep); }
+    & .hm-say { font-size: 1.2rem; max-width: none; }
+    & .hm-card { position: relative; right: auto; bottom: auto; margin: -92px auto -68px; transform: rotate(-2deg); }
+    & .hm-card.flipped { right: auto; bottom: auto; width: min(344px, calc(100% - 20px)); height: 330px; margin-bottom: -238px; }
+    & .hm-hero:has(.flipped) { margin-bottom: 262px; }
+    & .hm-back a { padding: 0 11px; gap: 8px; font-size: 1rem; }
+
+    & .hm-grid { display: block; margin-bottom: 0; }
+    & section { margin-bottom: 16px; }
+    & .hm-launch { grid-template-columns: 1fr; }
+    & .hm-save { min-height: 370px; }
+    & .hm-merch { padding-bottom: 0; }
+    & .hm-merch > div { width: auto; }
+    & .hm-merch img { position: static; height: 270px; margin: 14px auto -30px; }
+    & .hm-moon { padding: 0; }
+    & .hm-moon > div { padding: 18px 22px 22px; }
+    & .hm-wish svg { flex-basis: 110px; }
+    & .hm-play { grid-template-columns: 1fr; gap: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) { & .hm-turn, & .hm-card, & .hm-hero { transition: none; } }
+}

@@ -585,6 +585,8 @@
     .iv-claim button:disabled { background: var(--cream); color: var(--muted); cursor: default; }
     .iv-note { font-size: 0.8rem; color: var(--muted); margin-top: 8px; line-height: 1.5; }
 
+    .games { max-width: 520px; }
+
     /* The four pages that are not open yet. Deliberately calm: a page that is
        coming should look considered, not like something that failed to load. */
     .soon {
@@ -1363,18 +1365,73 @@
     .wl-full, .wl-why { color: var(--ink-soft); font-size: 0.85rem; margin: 10px 0 0; }
     .wl-msg { color: var(--orange); font-weight: 700; margin: 10px 0; }
     .wl-list { list-style: none; padding: 0; margin: 0; }
+    /* One row per item: picture, then everything about it. The reason someone
+       wants the thing is what makes a stranger buy it, so the row gives that
+       room rather than squeezing it into a grid cell. */
     .wl-item {
-      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
-      padding: 12px 0; border-bottom: var(--line);
+      display: flex; gap: 14px; align-items: flex-start;
+      padding: 14px 0; border-bottom: var(--line);
     }
-    .wl-item a { font-weight: 800; }
+    .wl-shot {
+      width: 92px; height: 92px; flex: none; overflow: hidden;
+      border: 2.5px solid rgba(46, 36, 64, 0.14); border-radius: 14px;
+      background: var(--cream); display: grid; place-items: center;
+    }
+    .wl-shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .wl-noshot { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 1.8rem; color: var(--muted); }
+    .wl-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .wl-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    /* The title links out to the shop, so it has to read as a link without
+       reading as a default browser link — the one thing on the old row that
+       looked unstyled. Ink, with a faint underline that firms up on hover. */
+    .wl-name {
+      font-weight: 800; font-size: 1.02rem; line-height: 1.25; color: var(--ink);
+      text-decoration: underline; text-decoration-thickness: 2px;
+      text-decoration-color: rgba(46, 36, 64, 0.22); text-underline-offset: 3px;
+    }
+    .wl-name:hover { color: var(--orange-deep); text-decoration-color: currentColor; }
+    .wl-price { font-family: 'Baloo 2', sans-serif; font-weight: 800; font-size: 1.05rem; white-space: nowrap; }
+    .wl-what { color: var(--ink-soft); font-size: 0.86rem; line-height: 1.45; }
+    /* The member's own words, set apart so it reads as theirs and not as ours. */
+    .wl-quote {
+      font-size: 0.86rem; line-height: 1.5; background: var(--cream);
+      border-left: 3px solid var(--orange); border-radius: 0 10px 10px 0; padding: 7px 11px;
+    }
+    .wl-quote::before { content: '\201C'; }
+    .wl-quote::after { content: '\201D'; }
+    .wl-foot { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+    .wl-who { display: flex; align-items: center; gap: 7px; color: var(--ink-soft); font-size: 0.8rem; min-width: 0; }
+    .wl-pfp {
+      width: 22px; height: 22px; flex: none; border-radius: 50%; overflow: hidden;
+      border: 2px solid var(--ink); background: var(--cream);
+      display: grid; place-items: center; font-size: 0.68rem; font-weight: 800; color: var(--ink);
+    }
+    .wl-pfp img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .wl-acts { display: flex; gap: 4px; align-items: center; margin-left: auto; }
     .wl-meta { color: var(--ink-soft); font-size: 0.85rem; }
-    .wl-soon { color: var(--ink-soft); font-size: 0.8rem; font-style: italic; margin-left: auto; }
+    .wl-soon { color: var(--ink-soft); font-size: 0.8rem; font-style: italic; }
     .wl-buy {
-      margin-left: auto; font: inherit; font-weight: 800; cursor: pointer; padding: 8px 14px;
+      font: inherit; font-weight: 800; cursor: pointer; padding: 8px 14px;
       border: var(--line); border-radius: 999px; background: var(--orange); color: var(--on-accent);
     }
+    .wl-edit { margin-top: 10px; padding-top: 10px; border-top: 2px dashed rgba(46, 36, 64, 0.2); display: flex; flex-direction: column; gap: 8px; }
+    /* A file input is unstyleable, so the label is the button and the input
+       itself is hidden behind it. */
+    .wl-file {
+      font-weight: 800; cursor: pointer; padding: 8px 14px; white-space: nowrap;
+      border: var(--line); border-radius: 999px; background: var(--card);
+    }
+    .wl-file input { display: none; }
+    .wl-thumb {
+      width: 44px; height: 44px; object-fit: contain; background: var(--cream);
+      border: 2.5px solid rgba(46, 36, 64, 0.14); border-radius: 10px;
+    }
     .wl-empty { color: var(--ink-soft); padding: 14px 0; }
+
+    @media (max-width: 420px) {
+      .wl-shot { width: 68px; height: 68px; }
+      .wl-item { gap: 10px; }
+    }
 
     /* The wallet chip's own menu, and the member page behind it. */
     .wallet-wrap { position: relative; display: inline-flex; }
@@ -1915,7 +1972,7 @@
     .sw-quoting { text-transform: none; letter-spacing: 0; font-weight: 700; margin-left: 4px; }
     .sw-unit {
       margin-left: 6px; padding: 1px 7px; border-radius: 999px; cursor: pointer;
-      border: 1px solid var(--line); background: transparent; color: var(--muted);
+      border: 1.5px solid rgba(46,36,64,0.28); background: var(--card); color: var(--ink-soft);
       font: inherit; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.04em;
     }
     .sw-unit:hover { color: var(--orange-deep); border-color: var(--orange); }
@@ -2007,7 +2064,46 @@
 
     .sw-side .sw-token { margin-top: 0; background: var(--card); border: var(--line);
       border-radius: var(--radius); box-shadow: var(--pop); padding: 13px 15px; }
-    .sw-side .sw-token-stats { flex-direction: column; gap: 10px; }
+    /* This used to say flex-direction on a grid, which does nothing — so the
+       stats stayed in three columns inside a 272px panel, "MARKET CAP"
+       wrapped to two lines, and its value dropped a line below the other
+       two. Label left, figure right, one per row: nothing wraps and the
+       numbers line up on their right edge. */
+    .sw-side .sw-token-stats { grid-template-columns: 1fr; gap: 7px; }
+    .sw-side .sw-token-stats div {
+      flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px;
+    }
+    .sw-side .sw-token-stats span { white-space: nowrap; }
+    .sw-side .sw-token-stats b { white-space: nowrap; }
+
+    /* The two legs were 120px and 117px, and the token pills 39, 68 and 78px
+       wide. Three pixels and three widths are each invisible on their own and
+       together are exactly what reads as "not symmetrical". */
+    .sw-leg { min-height: 120px; display: flex; flex-direction: column; justify-content: center; }
+    .sw-pick { min-width: 104px; justify-content: space-between; }
+
+    /* The amount you pay and the amount you receive are the same control and
+       should look it. The receive side was darker and heavier than the pay
+       side for no reason a reader could name. */
+    .sw-amount, .sw-amount.est, .sw-amount.est:disabled { font-weight: 800; }
+
+    /* On a desktop the swap sat in the site's 640px column: a 322px card and
+       a 272px panel, phone-sized, with most of a 1440px screen empty beside
+       them. The page's column is right for reading and wrong for a pair of
+       panels, so the swap — and only the swap — is allowed out of it. */
+    @media (min-width: 1040px) {
+      .sw-layout { width: 880px; margin-left: calc((100% - 880px) / 2); justify-content: center; }
+      .sw-side { flex: 0 0 340px; }
+      /* The card must not grow to fill the room the panel would have used.
+         Before a token is picked the panel is hidden, and a swap form 880px
+         wide puts the amount and its token pill at opposite ends of the
+         screen. Capped, it stays a form; with the panel beside it the pair
+         fills the width. */
+      .sw-card { max-width: 516px; }
+      /* The price grid sits outside .sw-layout, so widening only the layout
+         left the two edges out of line by 120px. */
+      #mk-strip { width: 880px; margin-left: calc((100% - 880px) / 2); }
+    }
 
     /* ── the three tiers ──────────────────────────────────────────────
        A regulated dollar and an anonymous memecoin both have a live freeze
@@ -2378,6 +2474,9 @@
     .bk-slot:hover { border-color: var(--orange); }
     .bk-slot.on { background: var(--orange-soft); border-color: var(--orange); }
     .bk-slot em { display: block; font-style: normal; font-size: 0.66rem; color: var(--crimson); font-weight: 800; }
+    /* A time to be confirmed is a normal outcome, not a surcharge, so it does
+       not get the crimson that "rush +50%" earns. */
+    .bk-slot em.bk-tbc { color: var(--muted); font-weight: 700; }
     .bk-day { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 12px 0 6px; }
 
     .bk-field { margin-bottom: 12px; }
@@ -2945,6 +3044,10 @@
 .fi-verdict.minor { background: var(--cream); }
 .fi-verdict.caution { background: var(--orange-soft); }
 .fi-verdict.high { background: var(--pink-soft); }
+/* Issuer-controlled is its own tier, not a caution: an xStock's issuer and a
+   regulated dollar's hold these powers on purpose. Same amber as the swap
+   panel's issuer tag so the two read as one idea. */
+.fi-verdict.issuer { background: var(--orange-soft); }
 .fi-checks { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 .fi-check { font-size: 0.84rem; color: var(--ink); display: flex; gap: 8px; }
 .fi-check span { flex: 0 0 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 0.7rem; font-weight: 900; color: #fff; }
@@ -2987,3 +3090,238 @@
     .card-buy-note { margin-top: 6px; font-size: 0.82rem; color: var(--muted, #666); }
     .card-buy-note.ok { color: var(--green); font-weight: 700; }
     .card-buy-note.bad { color: #C0392B; font-weight: 700; }
+
+/* ── A creator's own dashboard (#dashboard) ────────────────────────────────
+   Follows the swap card's shape so it sits in the same house, with the
+   wallets deliberately in a card of their own: one of them can cost a creator
+   their income if it is wrong, and it should not sit in a list next to a
+   typeface. */
+/* The dashboard borrows .sw-card for its look, and with it the 516px cap the
+   swap needs above 1040px -- a cap that exists so a swap form does not put the
+   amount and its token pill at opposite ends of a wide screen. A dashboard is
+   a column of rows and wants the page's full width, so it opts back out and
+   lines up with everything else on the page instead of sitting off to one
+   side of it. */
+.cd-card { margin-top: 16px; max-width: none; width: 100%; margin-left: auto; margin-right: auto; }
+.cd-site + .cd-site { margin-top: 26px; }
+.cd-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+.cd-hd h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; color: var(--ink); margin: 0; }
+.cd-mini { font-size: 0.74rem; font-weight: 700; color: var(--muted); }
+.cd-note { font-size: 0.82rem; color: var(--muted); font-weight: 700; padding: 10px 0; }
+
+.cd-rows { display: flex; flex-direction: column; }
+.cd-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px;
+  padding: 12px 0; border-top: 2px solid #E7DFD2;
+}
+.cd-rows .cd-row:first-child { border-top: 0; }
+.cd-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cd-t b { font-size: 0.92rem; color: var(--ink); font-weight: 800; }
+.cd-t span { font-size: 0.78rem; color: var(--ink-soft); line-height: 1.45; }
+.cd-t code {
+  font-size: 0.74rem; color: var(--muted); background: var(--cream);
+  border: 2px solid #E7DFD2; border-radius: 8px; padding: 2px 7px;
+  align-self: flex-start; margin-top: 4px;
+}
+
+.cd-go {
+  font-family: var(--font-head); font-weight: 800; font-size: 0.86rem;
+  background: var(--orange); color: var(--on-accent); border: var(--line);
+  border-radius: 12px; padding: 9px 16px; cursor: pointer; box-shadow: var(--pop);
+  text-decoration: none; display: inline-block;
+}
+.cd-go:hover { background: var(--orange-deep); }
+/* Says plainly that a row is not wired up yet, rather than offering a button
+   that does nothing. */
+.cd-soon {
+  font-size: 0.7rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--muted); background: var(--cream); border: 2px solid #E7DFD2;
+  border-radius: 999px; padding: 4px 10px; white-space: nowrap;
+}
+
+.cd-warn {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--orange-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting {
+  font-size: 0.78rem; line-height: 1.55; color: var(--ink); background: var(--pink-soft);
+  border: var(--line); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0;
+}
+.cd-waiting code { font-size: 0.74rem; }
+.cd-empty h3 { font-family: var(--font-head); font-weight: 800; font-size: 1.1rem; margin: 0 0 6px; }
+.cd-empty p, .cd-pending p { font-size: 0.82rem; line-height: 1.55; color: var(--ink-soft); margin: 0 0 12px; }
+.cd-pending p { margin-bottom: 0; }
+
+@media (max-width: 480px) {
+  .cd-row { align-items: flex-start; }
+  .cd-soon { margin-top: 2px; }
+}
+
+/* ── The editors behind each row ───────────────────────────────────────── */
+.cd-edit {
+  margin-top: 14px; padding: 14px; border: var(--line); border-radius: 12px;
+  background: var(--cream);
+}
+.cd-edit-hd { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.cd-edit-hd b { font-family: var(--font-head); font-size: 1rem; color: var(--ink); }
+.cd-x {
+  font-size: 0.78rem; font-weight: 800; color: var(--ink-soft); background: none;
+  border: 2px solid #E7DFD2; border-radius: 999px; padding: 4px 12px; cursor: pointer;
+}
+.cd-x:hover { background: #fff; }
+
+.cd-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.cd-field > span { font-size: 0.78rem; font-weight: 800; color: var(--ink); }
+.cd-field small { font-size: 0.72rem; color: var(--muted); }
+.cd-field input, .cd-field select, .cd-draft input, .cd-draft select {
+  font: inherit; font-size: 0.85rem; color: var(--ink); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 10px; padding: 8px 10px; width: 100%;
+}
+.cd-field input:focus, .cd-field select:focus { outline: 2px solid var(--orange); outline-offset: 1px; }
+.cd-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cd-socials { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+
+.cd-check { display: flex; align-items: center; gap: 8px; margin: 6px 0 10px; font-size: 0.82rem; font-weight: 700; }
+.cd-check input { width: 16px; height: 16px; }
+
+.cd-colour { display: flex; gap: 8px; align-items: center; }
+.cd-colour input[type="color"] { width: 44px; height: 36px; padding: 2px; flex: 0 0 auto; }
+
+.cd-days { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.cd-days button, .cd-pick button {
+  font-size: 0.76rem; font-weight: 800; color: var(--ink-soft); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 999px; padding: 6px 11px; cursor: pointer;
+}
+.cd-days button.on, .cd-pick button.on {
+  background: var(--orange); color: var(--on-accent); border-color: var(--ink);
+}
+.cd-pick { display: flex; gap: 5px; flex-shrink: 0; }
+
+.cd-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 10px 0; border-top: 2px solid #E7DFD2;
+}
+.cd-item:first-of-type { border-top: 0; }
+.cd-item-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cd-small {
+  font-family: var(--font-head); font-weight: 800; font-size: 0.8rem;
+  color: var(--ink); background: #fff; border: var(--line); border-radius: 10px;
+  padding: 7px 13px; cursor: pointer; white-space: nowrap;
+}
+.cd-small:hover { background: var(--orange-soft); }
+.cd-small:disabled { opacity: 0.55; cursor: default; }
+.cd-danger { color: var(--crimson); }
+.cd-danger:hover { background: var(--pink-soft); }
+
+.cd-draft { margin-top: 12px; padding: 12px; background: #fff; border: 2px solid #E7DFD2; border-radius: 10px; }
+.cd-quiet { font-size: 0.78rem; line-height: 1.5; color: var(--ink-soft); margin: 0 0 10px; }
+.cd-err {
+  font-size: 0.78rem; line-height: 1.5; color: var(--crimson); background: var(--pink-soft);
+  border: 2px solid var(--crimson); border-radius: 10px; padding: 8px 11px; margin: 10px 0;
+}
+.cd-ok {
+  font-size: 0.78rem; line-height: 1.5; color: var(--ink); background: #E6F5EC;
+  border: 2px solid var(--green); border-radius: 10px; padding: 8px 11px; margin: 10px 0;
+}
+/* The words a wallet is about to sign, shown in full and never truncated:
+   somebody handing over a site should be able to read what they agree to. */
+.cd-words {
+  font-size: 0.74rem; line-height: 1.6; color: var(--ink); background: #fff;
+  border: 2px solid #E7DFD2; border-radius: 10px; padding: 10px 12px; margin: 0 0 10px;
+  white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace;
+}
+.cd-pause { margin-top: 12px; }
+.cd-pause .cd-quiet { margin: 0; }
+.cd-many { font-size: 0.8rem; font-weight: 700; color: var(--ink-soft); margin: 16px 0 0; text-align: center; }
+
+@media (max-width: 480px) {
+  .cd-socials, .cd-two { grid-template-columns: 1fr; }
+  .cd-item { flex-direction: column; align-items: flex-start; }
+}
+
+/* An open row's button says Close and looks pressed, so it is obvious which
+   row the form below belongs to when several are stacked down a page. */
+.cd-small.cd-on {
+  background: var(--ink);
+  color: var(--cream);
+  border-color: var(--ink);
+}
+/* The form sits inside the row list, so it needs the breathing room the rows
+   give each other and a clear left edge tying it to the row above it. */
+.cd-rows > div > .cd-edit {
+  margin: 0 0 14px;
+  border-left: var(--line);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+/* One thing waiting on the creator: an icon, what it is, and the way to
+   clear it. Same row rhythm as the editors so the page reads as one page. */
+.cd-task { padding: 12px 0; border-top: 1px solid rgba(46, 36, 64, 0.12); }
+.cd-task:first-of-type { border-top: 0; }
+.cd-task-ic { font-size: 1.3rem; line-height: 1; flex: 0 0 auto; }
+.cd-task .cd-t { flex: 1 1 auto; min-width: 0; }
+.cd-not-counted { margin-top: 14px; font-size: 0.82rem; opacity: 0.75; }
+
+/* A task row: the thing waiting on top, and what you need to answer it
+   underneath once opened. */
+.cd-task-top { display: flex; align-items: center; gap: 12px; }
+.cd-task-do { display: flex; gap: 6px; flex: 0 0 auto; }
+.cd-reach {
+  margin: 10px 0 2px 34px; padding: 10px 12px;
+  border-left: var(--line); border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--cream); font-size: 0.88rem;
+}
+.cd-reach p { margin: 0 0 6px; }
+.cd-reach p:last-child { margin-bottom: 0; }
+.cd-brief { white-space: pre-wrap; }
+/* The way back from a mark that has already removed its own row. */
+.cd-undo {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: var(--line); border-radius: var(--radius);
+  padding: 8px 12px; margin: 0 0 12px; font-size: 0.88rem; background: var(--cream);
+}
+/* The warning carries the button that answers it. */
+.cd-warn > p { margin: 0 0 8px; }
+.cd-warn > button { margin-top: 2px; }
+.cd-go {
+  display: inline-block; margin-left: 8px; padding: 1px 8px;
+  border: 1.5px solid var(--ink); border-radius: 999px;
+  font-size: 0.82rem; text-decoration: none;
+  background: var(--card); color: var(--ink);
+}
+.cd-go:hover { background: var(--orange-soft); }
+.cd-gos { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
+/* The one number a creator opens this page for. */
+.cd-big { font-family: var(--font-head); font-size: 2.6rem; line-height: 1.1; margin-top: 6px; }
+.cd-sub { color: var(--ink-soft); font-size: 0.9rem; margin: 2px 0 14px; }
+
+/* The shape of the month, so it reads without arithmetic. */
+.cd-bar {
+  display: flex; height: 14px; border: var(--line); border-radius: 999px;
+  overflow: hidden; background: var(--cream);
+}
+.cd-bar > i { display: block; }
+.cd-bar > i + i { border-left: var(--line); }
+.cd-key { display: flex; flex-wrap: wrap; gap: 14px; margin: 10px 0 4px; font-size: 0.85rem; }
+.cd-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.cd-dot { width: 10px; height: 10px; border-radius: 999px; border: 1.5px solid var(--ink); }
+
+/* One tile per income stream. */
+.cd-split {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px; margin: 12px 0 4px;
+}
+.cd-pill {
+  border: var(--line); border-radius: var(--radius);
+  padding: 10px 12px; background: var(--cream);
+}
+.cd-n { font-family: var(--font-head); font-size: 1.3rem; }
+.cd-l { color: var(--ink-soft); font-size: 0.82rem; }
+
+/* What we took, on its own line rather than folded into a total. */
+.cd-cut {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  border: var(--line); border-radius: var(--radius);
+  padding: 10px 12px; margin-top: 12px; font-size: 0.9rem;
+}
+.cd-months { display: flex; gap: 8px; margin-top: 14px; }

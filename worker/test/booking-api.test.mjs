@@ -953,7 +953,7 @@ section('after paying — the details I actually need');
 
 section('the consulting hour');
 {
-  const env = freshEnv({ CONSULT_CALENDLY: 'https://calendly.com/solquicks/secret-hour' });
+  const env = freshEnv({ CONSULT_CALENDLY: 'https://calendly.com/not-a-real-account/not-a-real-slug' });
   const types = (await call(env, 'GET', '/api/booking/types')).body.types;
   const consult = types.find((t) => t.id === 'consult');
   ok('it is on the rate card', !!consult, types.map((t) => t.id).join(','));
@@ -966,11 +966,11 @@ section('the consulting hour');
     'Go-to-market strategy · Marketing advisory · Community building strategy · ' +
     'Solana networking · Events planning');
   eq('with no calendar of its own', consult.mode, 'async');
-  eq('and the scheduling link comes from config', consult.calendly, 'https://calendly.com/solquicks/secret-hour');
+  eq('and the scheduling link comes from config', consult.calendly, 'https://calendly.com/not-a-real-account/not-a-real-slug');
 
   const h = await call(env, 'POST', '/api/booking/hold', { body: { type: 'consult', ...guest } });
   eq('it can be booked', h.status, 200);
-  eq('the link comes back with the booking', h.body.calendly, 'https://calendly.com/solquicks/secret-hour');
+  eq('the link comes back with the booking', h.body.calendly, 'https://calendly.com/not-a-real-account/not-a-real-slug');
   eq('and it is paid for like anything else', h.body.usdc, PRICE.consult * 1e6);
 
   // Calendly's free plan allows one event type and the 30-minute link is

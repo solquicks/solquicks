@@ -6,7 +6,7 @@
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
-  | 'portfolio' | 'check' | 'revenue' | 'account';
+  | 'portfolio' | 'check' | 'revenue' | 'account' | 'dashboard';
 
 export interface Partner { name: string; logo?: string; what?: string }
 
@@ -46,17 +46,26 @@ export const TABS: TabDef[] = [
   // once, under `portfolio`; #cleanup still opens it, on the cleanup side.
   { tab: 'cleanup', name: 'Wallet Manager', note: 'Reclaim rent from dead token accounts', icon: 'svg:cleanup', hidden: true },
   // Moved into the Profile, which is where a member's own things now live.
-  // Hidden from the nav rather than removed, so #leaderboard, #portfolio
-  // and #wishlist still open what they always did.
+  // Hidden from the nav rather than removed, so #leaderboard still opens what
+  // it always did.
+  //
+  // Wallet Manager is NOT one of them. It earns its own money — a share of
+  // the rent reclaimed from dead accounts — so burying it behind a profile
+  // tab cost it the visitors who had never heard of it. It is a feature the
+  // site sells, not a member's own page, and it belongs in the menu.
   { tab: 'leaderboard', name: 'Fox Points', note: 'Daily claim, the flip, and the leaderboard', icon: '☆', hidden: true },
   { tab: 'moon', name: 'Moon Rangers', note: 'Stake, missions, and collection stats', icon: '◑' },
   { tab: 'referrals', name: 'Referrals', note: 'Platforms I use, and what you get for joining', icon: '◈' },
   { tab: 'defi', name: 'Savings', note: 'Earn on the USDC you already hold', icon: '◉' },
-  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔', hidden: true },
+  { tab: 'portfolio', name: 'Wallet Manager', note: 'Holdings, a tax CSV, and rent to reclaim', icon: '◔' },
   // Runs by itself inside the swap now, against the token you are about to
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
   { tab: 'revenue', name: 'Revenue', hidden: true },
+  // A creator's own dashboard. Hidden until all three parts of it exist and a
+  // creator can be emailed about their own bookings -- showing them a page
+  // that cannot tell them about a booking would be worse than no page.
+  { tab: 'dashboard', name: 'Your dashboard', hidden: true },
   // Reached from the wallet chip's own menu, not the nav: it is the member's
   // page, not another thing the site sells.
   { tab: 'account', name: 'Profile', note: 'Your name, your email, your wishlist', icon: '☻', hidden: true },
@@ -97,7 +106,11 @@ export const TABS: TabDef[] = [
   },
   { tab: 'games', name: 'Games', icon: '◈', note: 'Play for free, earn Fox Points' },
   {
-    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto', hidden: true,
+    // In the menu AND in the Profile, which is the right shape for it: the
+    // Profile copy is where a member edits their own listings, and the menu
+    // row is how someone just browsing finds the wishlist to buy from. It is
+    // a shopfront as much as a member's page, so it needs both doors.
+    tab: 'wishlist', name: 'Wishlist', icon: '✦', note: 'My Amazon wishlist, paid in crypto',
     soon: {
       lead: 'Wishlist',
       what: 'My Amazon wishlist, so anything on it can be sent straight from a ' +

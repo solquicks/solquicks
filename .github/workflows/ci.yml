@@ -189,6 +189,13 @@ jobs:
         with:
           node-version: 24
 
+      # pay-request decodes the transaction this worker hands a phone with the
+      # same library a wallet uses, so that one test needs the dependencies.
+      # Without this it failed in CI while passing locally, where node_modules
+      # happened to be there already.
+      - name: Dependencies
+        run: npm ci
+
       - name: Worker parses
         run: node --check worker/src/index.js
 
@@ -210,6 +217,13 @@ jobs:
       # setting in the wrong section fails silently in production.
       - name: Every setting the Worker reads is declared
         run: node worker/test/env-check.mjs
+
+      # What the page promises must match what the Worker pays. Six pieces of
+      # copy said 100 a day for half an hour after the rate became 1,000, and
+      # every suite passed, because the one that compares the two pages found
+      # them agreeing - wrongly, on both sides.
+      - name: The staking rate on the page matches the Worker
+        run: node worker/test/rate-copy.mjs
 
       # Session wallet only, server-side challenge values, and match reports
       # that pay a wallet once. Not part of the original Worker job.
@@ -247,6 +261,41 @@ jobs:
         working-directory: worker
         run: node test/draw.test.mjs
 
+      # Every declared rate limit is applied, and a flood costs D1 nothing.
+      - name: Rate limits and overload
+        working-directory: worker
+        run: node test/limits.test.mjs
+
+      # A payment taken and an order that never moved: the write after the
+      # claim is made to fail, for every kind of order, and the retry, the
+      # poll and the sweep each have to finish the job exactly once.
+      - name: Half-finished settlements
+        working-directory: worker
+        run: node test/stuck-settlement.test.mjs
+
+      # Our one per cent of a creator's sale: the rule, the payment gate, the
+      # transaction a scanned QR hands back, and settlement end to end.
+      - name: The creator split
+        working-directory: worker
+        run: |
+          for suite in platform-cut platform-cut-settle pay-request; do
+            node "test/$suite.test.mjs"
+          done
+
+      # Every suite in worker/test must be named in this file. The list above
+      # is kept by hand, and three suites sat unrun for a day because adding a
+      # file does not add it here.
+      - name: No suite is left unrun
+        run: node worker/test/suites-in-ci.mjs
+
+      # These suites existed but were never run here.
+      - name: Wishlist, profiles, sessions, staking and hardening
+        working-directory: worker
+        run: |
+          for suite in announcements hardening profile-hub races session stake swap-safety wishlist; do
+            node "test/$suite.test.mjs"
+          done
+
       # Booking prices, the rush surcharge and the holder discount — plus the
       # check that the breakdown shown on the payment screen adds up to the
       # amount the wallet is actually asked for.
@@ -261,6 +310,13 @@ jobs:
       - name: Booking and ad checkouts, end to end
         working-directory: worker
         run: node test/booking-api.test.mjs
+
+      # Calendly's open times, which are a hint to the picker and never a gate.
+      # The assertions that matter are the negative ones: a clash cannot refuse
+      # a booking, and an outage at Calendly must not read as a full calendar.
+      - name: Calendly open times stay a hint
+        working-directory: worker
+        run: node test/calendly.test.mjs
 
       # Which swaps earn the fee and in which token, the Jupiter address in use,
       # wallet holdings across both token programs, and swap history.
@@ -405,6 +461,18 @@ jobs:
       - name: Next.js site, buy with card (MoonPay)
         working-directory: test/browser
         run: node next-onramp.test.mjs
+
+      # The suites whose names do not start with next-feature, which the glob
+      # above silently skipped. Several of these had never run in CI at all:
+      # they passed locally and nowhere else, which is the same as not having
+      # them. Listed one by one so adding a file is a deliberate act.
+      - name: Next.js site, the rest of the pages
+        working-directory: test/browser
+        run: |
+          for t in next-wishlist next-profile next-swap-redesign next-graphs next-logout next-wallet; do
+            echo "== $t"
+            node "$t.test.mjs" || exit 1
+          done
 
       # The build Vercel runs, with D3 DNA routing in front (proxy.ts), and the
       # per-visit nonce policy proxy.ts sets, checked in a real browser.
