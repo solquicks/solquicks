@@ -86,3 +86,7 @@ SP3ND_API_SECRET=
 # "true" in wrangler.toml. Unset, sign-up says mail is not switched on yet
 # rather than losing somebody's code.
 RESEND_API_KEY=
+
+# Where to write when a domain or a plan refund needs a person. A secret only so
+# that it is not published with the code. Without it nothing is sent.
+OWNER_EMAIL=

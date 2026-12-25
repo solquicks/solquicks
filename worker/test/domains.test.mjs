@@ -2,14 +2,22 @@
 // never past a limit, and never "failed" when nobody knows.
 
 import {
-  MIN, HOUR, clock, advance, chain, pay, freshEnv, call as rawCall, runScheduled,
-  wallet, signIn, eq, ok, section, finish
+  MIN, HOUR, clock, advance, chain, pay, freshEnv, call as rawCall, runScheduled as sweepAll,
+  wallet, signIn, TREASURY, eq, ok, section, finish
 } from './harness.mjs';
 import { looksLikeUs, cleanName } from '../src/domains.js';
 import worker from '../src/index.js';
 import registrarWorker, { Ledger } from '../../worker-registrar/src/index.js';
 
 const DAY = 24 * HOUR;
+// The other half-hourly jobs wait between tries at services that are not here.
+// Those waits are real time, and over a minute of it in this file, so they are
+// twenty times shorter while a sweep runs. Nothing in domains.js waits there.
+async function runScheduled(env) {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms, ...rest) => real(f, (ms || 0) / 20, ...rest);
+  try { await sweepAll(env); } finally { globalThis.setTimeout = real; }
+}
 const A = wallet(1), B = wallet(2), C = wallet(3);
 const CONTACT = {
   firstName: 'Zelda', lastName: 'Quimby', email: 'zelda@example.test', phone: '+1.5550100', address1: '9 Secret Lane',
@@ -20,7 +28,9 @@ const CONTACT = {
 const vercel = { free: {}, calls: [], buys: 0, onBuy: null, orders: {}, owned: new Set() };
 const name = (n, buy = 11.9, renew = 11.9, more) => { vercel.free[n] = Object.assign({ years: 1, price: buy, renewalPrice: renew, premium: false }, more); };
 const answer = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const mail = { sent: [], fail: false };
 chain.web = async (url, init) => {
+  if (url.host === 'api.resend.com') { if (mail.fail) return answer({}, 500); mail.sent.push(JSON.parse(init.body)); return answer({ id: 'm' }); }
   if (url.host !== 'api.vercel.com') return undefined;
   const body = init.body ? JSON.parse(init.body) : null;
   vercel.calls.push({ path: url.pathname, method: init.method, auth: (init.headers || {}).Authorization || null, team: url.searchParams.get('teamId'), body });
@@ -615,6 +625,91 @@ section('the buying Worker keeps its own count');
   eq('a clear no is given back', vercel.buys - n, 1);
   vercel.onBuy = null; n = vercel.buys; await post(one);
   eq('not knowing is not', vercel.buys - n, 0);
+}
+
+section('what needs a person');
+{
+  const env = live({ OWNER_EMAIL: 'owner@example.test', RESEND_API_KEY: 'k' });
+  const list = async () => (await admin(env)).body;
+  mail.sent.length = 0;
+  await runScheduled(env);
+  eq('nothing to do, nothing sent', mail.sent.length + ' ' + (await list()).count, '0 0');
+  const one = await paid(env, A, 'one.com');
+  mail.fail = true; await runScheduled(env); mail.fail = false;
+  await runScheduled(env); await runScheduled(env);
+  eq('one mail for one name, after one that failed', mail.sent.length, 1);
+  ok('to the owner, with the name and price', mail.sent[0].to[0] === 'owner@example.test' && /one\.com, \$11\.90: to approve/.test(mail.sent[0].text), JSON.stringify(mail.sent[0]));
+  eq('the page has it too', (await list()).needs.domains.map((p) => p.name + ' ' + p.need).join(), 'one.com approve');
+  const first = (await list()).needs.domains[0];
+  ok('with the plan and what they paid', !!first.plan && first.paid_units > first.price_cents * 10000 && first.site_name === null, JSON.stringify(first));
+  await approve(env, one.d);
+  eq('approved, it is the creator\'s turn', (await list()).count, 0);
+  vercel.onBuy = () => answer({}, 500); await buy(env, A, one.d); vercel.onBuy = null;
+  const two = await paid(env, B, 'two.com');
+  await call(env, B, 'POST', '/api/checkout/refund', { ref: two.ref });
+  await runScheduled(env);
+  eq('two new things, one mail', mail.sent.length, 2);
+  ok('which says both', /one\.com.*stuck/.test(mail.sent[1].text) && /\$111\.90 to send back/.test(mail.sent[1].text), mail.sent[1].text);
+  const l = await list();
+  eq('and the page counts both', l.count + ' ' + l.needs.domains[0].need + ' ' + l.needs.refunds[0].usdc, '2 stuck 111900000');
+  eq('with what has been used', JSON.stringify(l.used), '{"today":1,"monthCents":1190}');
+  ok('nothing personal in any mail', !/Zelda|Quimby|Secret Lane|zelda@/.test(JSON.stringify(mail.sent)));
+  eq('a creator cannot see the list', (await call(env, A, 'GET', '/api/domains/admin')).status, 401);
+  eq('nor the refunds', (await call(env, A, 'GET', '/api/admin/refunds')).status, 401);
+  eq('signed out is the same', (await call(env, null, 'GET', '/api/admin/refunds')).status + ' ' + (await call(env, null, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'x' })).status, '401 401');
+  eq('nor close one', (await call(env, A, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'x' })).status, 401);
+  eq('the treasury wallet can see them', (await call(env, TREASURY, 'GET', '/api/admin/refunds')).body.owedUsdc, 111900000);
+  eq('but not close one without a real payment', (await call(env, TREASURY, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'made-up' })).status, 409);
+}
+{
+  // Mail is down the whole time. The purchase must not notice, and the page
+  // must still say everything the mail could not.
+  const env = live({ OWNER_EMAIL: 'owner@example.test', RESEND_API_KEY: 'k' });
+  mail.sent.length = 0; mail.fail = true;
+  const p = await ready(env, A, 'one.com');
+  await paid(env, B, 'two.com');
+  await buy(env, A, p.d);
+  Object.assign(vercel.orders['ord_' + vercel.buys], { status: 'completed', line: 'completed' });
+  await runScheduled(env);
+  mail.fail = false;
+  eq('mail being down does not hold up a purchase', row(env, p.d.id).state, 'bought');
+  eq('and the page still lists what is waiting', (await admin(env)).body.needs.domains.map((x) => x.name).join(), 'two.com');
+  eq('nothing went out', mail.sent.length, 0);
+}
+{
+  // One address asking over and over is stopped, whoever it says it is.
+  const env = live();
+  const codes = [];
+  for (let i = 0; i < 40; i++) codes.push((await rawCall(env, 'GET', '/api/admin/refunds', { ip: '10.77.0.1' })).status);
+  ok('the refund list is rate limited', codes[0] === 401 && codes.at(-1) === 429, codes.join());
+}
+{
+  const env = live({ RESEND_API_KEY: 'k' });
+  mail.sent.length = 0; await paid(env, A, 'one.com'); await runScheduled(env);
+  eq('with no address set, nothing is sent', mail.sent.length, 0);
+}
+{
+  const renv = registrarEnv({ MAX_PER_DAY: '1' });
+  const env = live({ REGISTRAR: { fetch: (u, init) => registrarWorker.fetch(new Request(u, init), renv) } });
+  const p = await ready(env, A, 'one.com');
+  await buy(env, A, p.d);
+  const seen = (await rawCall(env, 'GET', '/api/domains/admin/ledger', { token: 'admin-test' })).body.spent;
+  eq('the buying Worker says what it counted', seen.map((s) => s.name + ' ' + s.cents).join(), 'one.com 1190');
+  eq('only to us', (await call(env, A, 'GET', '/api/domains/admin/ledger')).status, 401);
+  const q = await ready(env, B, 'two.com');
+  eq('full', (await buy(env, B, q.d)).status, 409);
+  await env.REGISTRAR.fetch('https://registrar/spent', { method: 'POST', body: JSON.stringify({ giveBack: seen[0].id, list: false }) });
+  await approve(env, q.d);
+  eq('asking does not make room', (await buy(env, B, q.d)).status, 409);
+  for (const none of ['', undefined, 'nonsense', ',,']) {
+    renv.LEDGER_FORGET = none;
+    const left = (await rawCall(env, 'GET', '/api/domains/admin/ledger', { token: 'admin-test' })).body.spent;
+    eq(JSON.stringify(none) + ' forgets nothing', left.length, 1);
+    ok('and it says what and when, not who', left[0].at > 0 && Object.keys(left[0]).sort().join() === 'at,cents,id,name', JSON.stringify(left));
+  }
+  renv.LEDGER_FORGET = 'nonsense, ' + seen[0].id;
+  await approve(env, q.d);
+  eq('its own setting does', (await buy(env, B, q.d)).status, 200);
 }
 
 eq('no stray calls', chain.unexpected.join(), '');

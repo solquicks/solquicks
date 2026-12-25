@@ -1104,7 +1104,7 @@ const RATE_RULES = [
   { match: ['/api/domains/buy'], name: 'domainbuy', by: 'ip', limit: 10, windowMs: 3600000 },
   { match: ['/api/domains/mine', '/api/domains/form', '/api/domains/admin', '/api/domains/admin/approve',
     '/api/domains/admin/check', '/api/domains/admin/close', '/api/domains/admin/return',
-    '/api/domains/admin/released', '/api/domains/return'], name: 'domainread', by: 'ip', limit: 30, windowMs: 60000 },
+    '/api/domains/admin/released', '/api/domains/admin/ledger', '/api/domains/return'], name: 'domainread', by: 'ip', limit: 30, windowMs: 60000 },
   { match: ['/api/cart/watch'], name: 'cartwatch', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/banner/rates', '/api/banner/live'], name: 'adread', by: 'ip', limit: 60, windowMs: 60000 },
   { match: ['/api/market/tokens', '/api/market/trending', '/api/market/movers'], name: 'marketread', by: 'ip', limit: 60, windowMs: 60000 },
@@ -1549,7 +1549,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'domain-buying-2026-12-25c';
+const BUILD = 'domain-approvals-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3872,7 +3872,7 @@ function checkoutDeps(ctx) {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
     verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT,
-    siteHost, ourOwnHost,
+    siteHost, ourOwnHost, sendEmail,
     waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
   };
@@ -8197,7 +8197,7 @@ export default {
       // by hand, and a debt is closed only against a transaction that really
       // happened.
       if (path === '/api/admin/refunds' && request.method === 'GET') {
-        if (!tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) {
+        if (!await checkoutAdmin(checkoutDeps(), request, env)) {
           return json(request, env, { error: 'not authorised' }, 401);
         }
         const rows = await env.DB.prepare(
@@ -8224,7 +8224,7 @@ export default {
       }
 
       if (path === '/api/admin/refunds/returned' && request.method === 'POST') {
-        if (!tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) {
+        if (!await checkoutAdmin(checkoutDeps(), request, env)) {
           return json(request, env, { error: 'not authorised' }, 401);
         }
         const body = await request.json().catch(function () { return {}; });
