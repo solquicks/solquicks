@@ -1525,7 +1525,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'the-address-we-actually-serve-2026-12-25';
+const BUILD = 'an-error-is-not-an-empty-name-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4344,11 +4344,23 @@ function siteOf(url, body) {
   return /^[a-z0-9-]{3,32}$/.test(slug) ? slug : null;
 }
 
-/// Where a storefront lives, for a link in an email. Built from the slug and
-/// never from the request's Origin header, which the caller controls: a link
-/// we put in somebody's inbox must point at our own site.
-function siteOrigin(siteSlug) {
+/// The page a storefront lives at, for a link in an email. Built from the
+/// slug and never from the request's Origin header, which the caller
+/// controls: a link we put in somebody's inbox must point at our own site.
+///
+/// NOT an origin, despite what this used to be called. It returns a path on
+/// solquicks.com, so joining a file onto it gives solquicks.com/c/<slug>/...,
+/// which 404s. That is exactly what happened to the wallet icon below. For a
+/// file, use assetOrigin().
+function sitePageUrl(siteSlug) {
   return siteSlug ? 'https://' + siteAddress(siteSlug) : 'https://solquicks.com';
+}
+
+/// Where our static files are served from, for any URL that is a file rather
+/// than a page. Always the bare origin: a creator's site is a path on it, not
+/// a host of its own, so no slug belongs here.
+function assetOrigin() {
+  return 'https://solquicks.com';
 }
 
 /// Where a site actually answers, which is not where we would like it to.
@@ -9498,7 +9510,7 @@ export default {
           "UPDATE wishlist_items SET status = 'claimed', updated_at = ? WHERE id = ?"
         ).bind(now, item.id).run();
 
-        const where = siteOrigin(item.site_slug);
+        const where = sitePageUrl(item.site_slug);
         const ask = where + '/#wishlist?claim=' + claimId + '&t=' + askToken;
         const sent = await sendEmail(env, {
           to: owner.email,
@@ -9627,7 +9639,7 @@ export default {
             text: 'The delivery address is confirmed, so this can go ahead:\n\n' +
               (item.title || item.url) + '\n\n' +
               'Total: ' + (cents / 100).toFixed(2) + ' ' + (d.currency || 'USDC') + '\n\n' +
-              'Pay it here: ' + siteOrigin(item.site_slug) + '/#wishlist\n\n' +
+              'Pay it here: ' + sitePageUrl(item.site_slug) + '/#wishlist\n\n' +
               'Nothing has been taken yet. You pay when you are ready.'
           });
         }
@@ -12087,8 +12099,10 @@ export default {
           return json(request, env, {
             label: shop || 'solquicks',
             // A file that exists. /favicon.png does not, so every wallet that
-            // showed this got a broken picture.
-            icon: siteOrigin(shop) + '/icons/icon-192.png',
+            // showed this got a broken picture. The origin, not the site's
+            // page: /c/<slug>/icons/icon-192.png is a 404, which broke the
+            // picture a second time.
+            icon: assetOrigin() + '/icons/icon-192.png',
           });
         }
 

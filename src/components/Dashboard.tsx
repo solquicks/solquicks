@@ -5,6 +5,7 @@ import {
   hoursLine, myServices, mySites,
   type Service, type Site,
 } from '@/lib/dashboard';
+import { publicAddress } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { signIn } from '@/lib/wallet/signin';
 import {
@@ -182,7 +183,7 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
                     sites sees this heading twice and the domain alone is not
                     what they call them. */}
                 <h3>Edit {site.name}</h3>
-                <span className="cd-mini">{site.domain || site.slug + '.solquicks.com'}</span>
+                <span className="cd-mini">{site.domain || publicAddress(site.slug)}</span>
               </div>
 
               {/* Each form opens directly under the row whose button opened it.

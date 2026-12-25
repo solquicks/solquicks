@@ -6,6 +6,14 @@ import { setState, type CreatorSite } from './store';
 // or /c/<slug> where a wildcard subdomain is not available. Port of the old
 // siteSlugFromLocation + whoseSite + siteParam/withSite/siteKnown.
 
+/// The address a creator can actually hand out. `<name>.SITE_ROOT` has no DNS
+/// behind it, so printing it promises an address that does not answer. Matches
+/// `siteAddress` in the Worker and `publicAddress` on the launch page; all
+/// three change together when wildcard DNS exists.
+export function publicAddress(slug: string): string {
+  return SITE_ROOT + '/c/' + slug;
+}
+
 export function siteSlugFromLocation(): string | null {
   const path = window.location.pathname.match(/^\/c\/([a-z0-9-]{3,32})\/?$/);
   if (path) return path[1];
@@ -45,6 +53,14 @@ export function loadCreator(): Promise<CreatorSite | null> {
     try {
       const res = await fetch(POINTS_API + '/api/site?' +
         (slug ? 'slug=' + encodeURIComponent(slug) : 'host=' + encodeURIComponent(own as string)));
+      // A 500 or a 429 still carries a JSON body, so without this the error
+      // parsed cleanly, found no `site`, and fell through to "nobody has
+      // claimed this name" -- told to a working creator's customers while
+      // their shop was merely unreachable. Only a 200 can mean unclaimed.
+      if (!res.ok) {
+        setState({ creator: null, noSite: true, siteFailed: true });
+        return null;
+      }
       const d = await res.json();
       if (d && d.site) {
         creator = d.site as CreatorSite;
