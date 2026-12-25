@@ -6,7 +6,7 @@
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
-  | 'portfolio' | 'check' | 'revenue' | 'account' | 'dashboard';
+  | 'portfolio' | 'check' | 'revenue' | 'approvals' | 'account' | 'dashboard';
 
 /** Somebody else's service that a page runs on, or is being built on. `url` is their own site. */
 export interface Partner { name: string; url: string; logo: string; what?: string }
@@ -68,6 +68,8 @@ export const TABS: TabDef[] = [
   // receive. Kept at #check for looking up a token you are not buying.
   { tab: 'check', name: 'Token Check', note: 'What a token’s team can still do to holders', icon: '✓', hidden: true },
   { tab: 'revenue', name: 'Revenue', hidden: true },
+  // Domain purchases and refunds waiting on the owner. Reached at #approvals.
+  { tab: 'approvals', name: 'Approvals', hidden: true },
   // A creator's own dashboard. Hidden until all three parts of it exist and a
   // creator can be emailed about their own bookings -- showing them a page
   // that cannot tell them about a booking would be worse than no page.

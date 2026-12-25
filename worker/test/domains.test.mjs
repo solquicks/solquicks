@@ -640,6 +640,8 @@ section('what needs a person');
   eq('one mail for one name, after one that failed', mail.sent.length, 1);
   ok('to the owner, with the name and price', mail.sent[0].to[0] === 'owner@example.test' && /one\.com, \$11\.90: to approve/.test(mail.sent[0].text), JSON.stringify(mail.sent[0]));
   eq('the page has it too', (await list()).needs.domains.map((p) => p.name + ' ' + p.need).join(), 'one.com approve');
+  const first = (await list()).needs.domains[0];
+  ok('with the plan and what they paid', !!first.plan && first.paid_units > first.price_cents * 10000 && first.site_name === null, JSON.stringify(first));
   await approve(env, one.d);
   eq('approved, it is the creator\'s turn', (await list()).count, 0);
   vercel.onBuy = () => answer({}, 500); await buy(env, A, one.d); vercel.onBuy = null;

@@ -29,6 +29,7 @@ import Panel from './Panel';
 import Particles from './Particles';
 import WalletManager from './WalletManager';
 import Profile from './Profile';
+import Approvals from './Approvals';
 import Revenue from './Revenue';
 import Dashboard from './Dashboard';
 import TokenCheck from './TokenCheck';
@@ -224,6 +225,8 @@ export default function SiteApp() {
               <TokenCheck />
             ) : t.tab === 'revenue' ? (
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
+            ) : t.tab === 'approvals' ? (
+              <Approvals active={active === 'approvals'} onConnect={connectAndWait} />
             ) : t.tab === 'dashboard' ? (
               <Dashboard active={active === 'dashboard'} onConnect={connectAndWait} />
             ) : t.tab === 'account' ? (

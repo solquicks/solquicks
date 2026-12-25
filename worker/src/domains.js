@@ -368,14 +368,20 @@ async function follow(d, env, p) {
 async function needsYou(env, now) {
   const [domains, refunds] = await Promise.all([
     env.DB.prepare(
-      "SELECT * FROM domain_purchases WHERE state IN ('waiting', 'unknown', 'refused', 'failed') " +
-      "OR (state = 'approved' AND approved_until <= ?1) " +
-      "OR (state = 'buying' AND order_id IS NOT NULL AND buying_at < ?2) ORDER BY created_at LIMIT 100"
+      // Who it is for and what they paid, so nobody approves a bare name.
+      'SELECT p.*, o.plan, o.total_units AS paid_units, s.name AS site_name FROM domain_purchases p ' +
+      'LEFT JOIN plan_orders o ON o.ref = p.plan_ref ' +
+      'LEFT JOIN entitlements e ON e.source_ref = p.plan_ref LEFT JOIN sites s ON s.slug = e.spent_by_site ' +
+      "WHERE p.state IN ('waiting', 'unknown', 'refused', 'failed') " +
+      "OR (p.state = 'approved' AND p.approved_until <= ?1) " +
+      "OR (p.state = 'buying' AND p.order_id IS NOT NULL AND p.buying_at < ?2) ORDER BY p.created_at LIMIT 100"
     ).bind(now, now - HOUR).all(),
     // Plans and the domains bought with them. Other sales have their own list.
     env.DB.prepare(
-      "SELECT ref, buyer, usdc, created_at FROM refunds_owed WHERE kind = 'plan' AND returned_at IS NULL AND usdc > 0 " +
-      'ORDER BY created_at LIMIT 100').all()
+      // A domain's own debt is its order's ref with -domain on the end.
+      'SELECT r.ref, r.buyer, r.usdc, r.created_at, p.name AS domain FROM refunds_owed r ' +
+      "LEFT JOIN domain_purchases p ON p.plan_ref = replace(r.ref, '-domain', '') AND p.plan_ref <> r.ref " +
+      "WHERE r.kind = 'plan' AND r.returned_at IS NULL AND r.usdc > 0 ORDER BY r.created_at LIMIT 100").all()
   ]);
   const why = { waiting: 'approve', approved: 'approve', unknown: 'stuck', buying: 'stuck', refused: 'not_bought', failed: 'not_bought' };
   return {
