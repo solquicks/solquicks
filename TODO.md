@@ -495,7 +495,7 @@ Registered **through Doma**, with **our markup on top**.
 > question, and one for Doma rather than for us. Do not treat the launchpad
 > ambition as still true without checking it.
 
-### 4.4a Bringing your own domain — shipped 2026-12-24 (PR 148)
+### 4.4a Bringing your own domain — shipped 2026-12-25 (PR 148)
 
 The setup flow **offered this and could not do it**. `checkDomain` accepted a
 domain only when the registry said it was free — the one thing a creator's own
@@ -552,8 +552,10 @@ the weekly re-check bounds that to a week. Clearing it automatically would
 knock a legitimately sold site offline at the moment of sale, which may be
 worse. The user has to pick which failure they prefer.
 
-**Migration 027 has to run on the live database before the Worker that needs
-it**, and that needs the user's own yes.
+~~**Migration 027 has to run on the live database before the Worker that needs
+it**, and that needs the user's own yes.~~ **Done 2026-12-25**, with the user's
+yes and before the Worker went out. The five columns and both indexes are on
+the live database. **Do not run it again** — its `ALTER`s would fail.
 
 ### 4.4b Buying a domain through us — **next**, not built
 
@@ -1110,15 +1112,18 @@ proposer and the payout wallet is cleared, so the new owner is paid.
 ## 7 — Open PRs
 
 Shipped 2026-12-25: **#113** (the old page removed — `index.html`, `js/` and
-`css/` are gone, so the site is the Next app alone), **#152** (the partner
-credit in the header), **#154** (creator merch linking to Store.fun, travel
-paid separately), and **#150** / **#151** / **#156** / **#157**.
+`css/` are gone, so the site is the Next app alone), **#148** (a domain you
+already own can point here), **#152** (the partner credit in the header),
+**#154** (creator merch linking to Store.fun, travel paid separately), and
+**#150** / **#151** / **#156** / **#157**.
+
+**Migration 027 has been applied to the live database** — the five columns and
+both indexes are there. Do not run it again; its `ALTER`s would fail.
 
 | PR | State |
 |---|---|
 | [#153](https://github.com/solquicks/solquicks/pull/153) | Checkout, part one — the entitlements table, and `plan` / `swap_pct` / `renewals_included_until` on `sites`. Another session's. Migration **028**. |
 | [#155](https://github.com/solquicks/solquicks/pull/155) | Checkout, part two — each site charged its own plan's rate, **switched off**. Stacked on #153. |
-| [#148](https://github.com/solquicks/solquicks/pull/148) | A domain you already own can point here. Reviewed and passed. Needs migration **027** applied before it goes live. |
 | [#149](https://github.com/solquicks/solquicks/pull/149) | This list. Docs only. |
 | [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect — draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
 
