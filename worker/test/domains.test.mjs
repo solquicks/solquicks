@@ -223,6 +223,31 @@ section('refused');
   eq('and the plan stays', rows(env, 'entitlements')[0].voided_at, null);
 }
 
+section('our own buying Worker says no');
+for (const [code, over] of [['over_budget', { MAX_PER_DAY: '0' }], ['over_limit', { MAX_CENTS: '1' }], ['switched_off', { REGISTRAR_LIVE: 'false' }],
+  ['no_ledger', { LEDGER: undefined }], ['not_set_up', { VERCEL_REGISTRAR_TOKEN: '' }]]) {
+  const env = live({ REGISTRAR: registrar(over) });
+  const { d } = await ready(env, A, 'one.com');
+  const n = vercel.buys, was = chain.alerts.length;
+  const r = await buy(env, A, d);
+  eq(code + ': they are told it is waiting on us', r.status + ' ' + /waiting on us/.test(r.body.error) + ' ' + r.body.domain.state, '409 true waiting');
+  ok('and we are told why, with nothing personal', chain.alerts.slice(was).some((t) => JSON.stringify(t).includes(code)) && !/Zelda|Secret/.test(JSON.stringify(chain.alerts)));
+  eq('they are not asked for their address again', (await call(env, A, 'GET', '/api/domains/mine')).body.domains[0].state, 'waiting');
+  await buy(env, A, d);
+  eq('pressing again tells us nothing new', chain.alerts.slice(was).filter((t) => JSON.stringify(t).includes(code)).length, 1);
+  eq('nothing was bought or counted', (vercel.buys - n) + ' ' + row(env, d.id).buying_at, '0 null');
+  env.REGISTRAR = registrar(); await approve(env, d);
+  eq('put right and approved again, it goes through', (await buy(env, A, d)).status, 200);
+}
+{
+  const env = live();
+  const p = await ready(env, A, 'one.com');
+  const inner = registrar({ REGISTRAR_LIVE: 'false' });
+  env.REGISTRAR = { fetch: async (u, init) => { await call(env, A, 'POST', '/api/checkout/refund', { ref: p.ref }); return inner.fetch(u, init); } };
+  await buy(env, A, p.d);
+  eq('refunded meanwhile, all of it is owed', rows(env, 'refunds_owed').reduce((s, x) => s + x.usdc, 0), 111900000);
+}
+
 section('nobody knows');
 for (const [what, how] of [
   ['a dropped connection', () => { throw new Error('reset'); }],

@@ -243,15 +243,28 @@ async function purchase(d, env, p, wallet, contact) {
 
   const r = await registrar(env, '/buy', { name: p.name, priceCents: p.price_cents, contact: contact });
   if (typeof r.orderId === 'string' && r.orderId) await keepOrder(d, env, p, r.orderId.slice(0, 120));
-  else if (r.sent === false || r.refused === true) {
+  else if (r.sent === false) {
+    // Our own buying Worker said no: a limit, a switch or a missing setting.
+    // Typing an address again cannot help, so it waits for a person to put
+    // that right and approve it again.
     const code = codeOf(r.code);
-    const again = r.sent === false || TYPE_AGAIN.indexOf(code) >= 0;
+    await endAs(d, env, id, "state = 'waiting', error_code = ?, approved_until = NULL, buying_at = NULL", [code]);
+    await d.alertOnce(env, 'domainheld:' + id + ':' + code + ':' + Math.floor(Date.now() / DAY),
+      '⚠️ ' + p.name + ' was not bought: our buying Worker said ' + code + '. Nothing was spent. Put that right, then approve it again.');
+    return waitingOnUs(await reread(env, id));
+  } else if (r.refused === true) {
+    const code = codeOf(r.code);
+    const again = TYPE_AGAIN.indexOf(code) >= 0;
     // No buying_at, because nothing was spent.
     const done = await endAs(d, env, id, "state = ?, error_code = ?, buying_at = NULL", [again ? 'approved' : 'refused', code]);
     if (done && !again) await d.alert(env, '⚠️ Domain refused — ' + p.name + ' — ' + code + '. Nothing was bought. New name, or send that part back.');
   } else await lost(d, env, p, codeOf(r.code));
   return { body: { domain: view(await reread(env, id)) }, status: 200 };
 }
+
+const waitingOnUs = function (p) {
+  return { body: { error: 'this is waiting on us. Nothing is lost, and we have been told.', domain: view(p) }, status: 409 };
+};
 
 /// Why an approved purchase did not start, and who has to do something about it.
 async function notStarted(d, env, p) {
@@ -267,7 +280,7 @@ async function notStarted(d, env, p) {
     await d.alertOnce(env, 'domainlimit:' + p.id + ':' + Math.floor(Date.now() / DAY),
       '⚠️ ' + p.name + ' was approved but a spending limit, or a missing connection, stopped it.');
   } else if (now.state === 'approved') await askApproval(d, env, now);
-  return { body: { error: 'this is waiting on us. Nothing is lost, and we have been told.', domain: view(now) }, status: 409 };
+  return waitingOnUs(now);
 }
 
 /// The order number is the only thing that can ever find a purchase again, so
@@ -313,7 +326,7 @@ function giveBackStmts(env, id, states, when) {
 async function endAs(d, env, id, set, binds, from, fromBinds) {
   const done = await env.DB.batch([
     env.DB.prepare('UPDATE domain_purchases SET ' + set + ' WHERE id = ? AND ' + (from || "state = 'buying'")).bind(...binds, id, ...(fromBinds || [])),
-    ...giveBackStmts(env, id, ['approved', 'refused', 'failed'], "AND o.status = 'refunded'")
+    ...giveBackStmts(env, id, ['waiting', 'approved', 'refused', 'failed'], "AND o.status = 'refunded'")
   ]);
   if (done[2].meta.changes === 1) {
     const p = await reread(env, id);
