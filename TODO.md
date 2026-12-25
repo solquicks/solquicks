@@ -557,18 +557,23 @@ it**, and that needs the user's own yes.
 
 ### 4.4b Buying a domain through us — **next**, not built
 
-**This is the next feature**, by the user's order of 2026-12-25 (see Build
-order). Another session is building it, against a stand-in, with no real
-purchases. It reuses the `_solquicks` proof check and host handling that
-shipped in #148 rather than copying them.
+**Next: buying a domain through us. Design done, being built with purchases
+switched off.** The user's order of 2026-12-25 (see Build order). It reuses the
+`_solquicks` proof check and host handling that shipped in #148 rather than
+copying them.
 
-**Two things settled while #148 was being built, both of which this depends
-on:**
+**Two things this depends on, carried over from #148. The first is only half
+answered, and the design is built so that does not matter:**
 
-- **A Vercel token can be scoped to one project**, so the key that buys
-  domains should belong to a separate creator-domains project, not the main
-  site's. A key that can buy domains can also delete every domain on whatever
-  it is scoped to.
+- **A key that can buy domains can also delete every domain it can reach**, so
+  it must be kept away from the key that serves the site. A Vercel token *can*
+  be scoped to a single project — that part is confirmed from Vercel's own
+  access-token page. What is **not** confirmed is whether a project-scoped
+  token is allowed to buy at all, since registrar purchases are billed to the
+  team rather than the project. So the design does not depend on the answer:
+  the buying key lives behind its own small Worker with a fixed list of
+  actions, whatever its scope turns out to be. A separate project on top of
+  that is a bonus, not the safeguard.
 - **`<name>.solquicks.com` does not work and must not be designed around.**
   There is no DNS record for the wildcard, a wildcard certificate needs
   delegation that nobody has set up, and the Worker's origin allowlist is an
