@@ -310,9 +310,9 @@ function giveBackStmts(env, id, states, when) {
 
 /// Ends a purchase that was under way without a domain. If the plan was
 /// refunded meanwhile, that refund kept this part back, so it is owed now.
-async function endAs(d, env, id, set, binds, from) {
+async function endAs(d, env, id, set, binds, from, fromBinds) {
   const done = await env.DB.batch([
-    env.DB.prepare('UPDATE domain_purchases SET ' + set + " WHERE id = ? AND state = '" + (from || 'buying') + "'").bind(...binds, id),
+    env.DB.prepare('UPDATE domain_purchases SET ' + set + ' WHERE id = ? AND ' + (from || "state = 'buying'")).bind(...binds, id, ...(fromBinds || [])),
     ...giveBackStmts(env, id, ['approved', 'refused', 'failed'], "AND o.status = 'refunded'")
   ]);
   if (done[2].meta.changes === 1) {
@@ -408,9 +408,12 @@ async function admin(d, request, env, route) {
   if (route === 'POST /api/domains/admin/close') {
     if (b.as !== 'bought' && b.as !== 'failed') return out({ error: 'as is bought or failed' }, 400);
     const orderId = typeof b.orderId === 'string' && b.orderId ? b.orderId.slice(0, 120) : null;
+    // An unknown one, or one whose order has said nothing we can act on for an
+    // hour. Before that the code is still following it.
     const closed = await endAs(d, env, p.id, 'state = ?, bought_at = ?, order_id = COALESCE(order_id, ?)',
-      [b.as, b.as === 'bought' ? now : null, orderId], 'unknown');
-    return closed ? fresh() : out({ error: 'only an unknown one is closed by hand', state: p.state }, 409);
+      [b.as, b.as === 'bought' ? now : null, orderId],
+      "(state = 'unknown' OR (state = 'buying' AND order_id IS NOT NULL AND buying_at < ?))", [now - HOUR]);
+    return closed ? fresh() : out({ error: 'only an unknown one, or one stuck for over an hour, is closed by hand', state: p.state }, 409);
   }
 
   if (route === 'POST /api/domains/admin/return') {

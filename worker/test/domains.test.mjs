@@ -443,6 +443,30 @@ section('an order and its name disagree');
   ok('and a person hears after an hour', chain.alerts.length > before);
 }
 
+section('a person closes one that is stuck');
+for (const [status, line, as] of [['failed', 'completed', 'bought'], ['completed', 'failed', 'failed'], ['completed', 'refunded', 'failed']]) {
+  const env = live();
+  const p = await ready(env, A, 'one.com');
+  await buy(env, A, p.d);
+  const no = row(env, p.d.id).order_id;
+  Object.assign(vercel.orders[no], { status, line });
+  if (as === 'failed') await call(env, A, 'POST', '/api/checkout/refund', { ref: p.ref });
+  advance(59 * MIN); await runScheduled(env);
+  eq(status + '/' + line + ' is not closed inside the hour', (await admin(env, 'close', { id: p.d.id, as })).status + ' ' + row(env, p.d.id).state, '409 buying');
+  advance(2 * MIN);
+  eq('after it, a person can', (await admin(env, 'close', { id: p.d.id, as })).status, 200);
+  eq('and the order number stays', row(env, p.d.id).order_id, no);
+  eq('it ends where it should', row(env, p.d.id).state, as === 'bought' ? 'bought' : 'returned');
+  eq('and a refunded plan is owed all of it', rows(env, 'refunds_owed').reduce((s, x) => s + x.usdc, 0), as === 'bought' ? 0 : 111900000);
+  eq('once only', (await admin(env, 'close', { id: p.d.id, as })).status, 409);
+}
+{
+  const env = live();
+  const { d } = await ready(env, A, 'one.com');
+  env._db.prepare("UPDATE domain_purchases SET state = 'buying', buying_at = ? WHERE id = ?").run(clock - 2 * HOUR, d.id);
+  eq('one with no order number goes through unknown first', (await admin(env, 'close', { id: d.id, as: 'failed' })).status, 409);
+}
+
 section('the name went to somebody else');
 {
   const env = live();
