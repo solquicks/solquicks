@@ -197,7 +197,7 @@ jobs:
         run: npm ci
 
       - name: Worker parses
-        run: node --check worker/src/index.js
+        run: node --check worker/src/index.js && node --check worker-registrar/src/index.js
 
       - name: RPC proxy only relays what the site uses
         run: node worker/rpc-proxy/test/proxy.test.mjs
@@ -278,7 +278,7 @@ jobs:
       - name: The creator split
         working-directory: worker
         run: |
-          for suite in checkout site-rates platform-cut platform-cut-settle pay-request; do
+          for suite in checkout domains site-rates platform-cut platform-cut-settle pay-request; do
             node "test/$suite.test.mjs"
           done
 

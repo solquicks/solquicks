@@ -7,6 +7,8 @@
 // already exists from being settled, refunded or looked at: turning a switch
 // off while somebody is paying must not cost them their money.
 
+import { quoteFor, openPurchaseStmt } from './domains.js';
+
 const MINUTE = 60000;
 export const PLAN_HOLD_MS = 30 * MINUTE;
 // A payment made just before the hold ended can land just after it. The place
@@ -104,9 +106,10 @@ export function batchAt(sold) {
 }
 
 // An order that holds a place: paid for with money, or still able to be.
-// A waived plan (total 0) never uses up a place at a price.
+// A waived plan never uses up a place at a price, even when a domain was paid for
+// with it.
 const RESERVED = "(status = 'held' AND hold_until + " + PLAN_GRACE_MS + ' > ?)';
-const SOLD = "(status = 'paid' AND total_units > 0)";
+const SOLD = "(status = 'paid' AND list_units > discount_units)";
 
 async function soldCount(env, plan) {
   const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM plan_orders WHERE plan = ? AND ' + SOLD).bind(plan).first();
@@ -240,7 +243,8 @@ async function settleOne(d, env, order, signature, unsure) {
           "UPDATE plan_orders SET status = 'paid', signature = ?, paid_at = ?, paid_from = ? " +
           "WHERE ref = ? AND status IN ('held','lapsed')"
         ).bind(signature, now, v.paidFrom || v.payer, order.ref),
-        grantStmt(d, env, order.ref, signature, now)
+        grantStmt(d, env, order.ref, signature, now),
+        openPurchaseStmt(d, env, order.ref, signature, now)
       ]);
       if (done[1].meta.changes === 1) return { status: 'paid' };
       const cur = await env.DB.prepare('SELECT status, signature FROM plan_orders WHERE ref = ?').bind(order.ref).first();
@@ -392,12 +396,18 @@ async function sweepOne(d, env, o, budget, most, now) {
 
 // ── what the page sees ──────────────────────────────────────────────────────
 
+// The part of an order that paid for a domain we have bought, may have bought,
+// or have already sent back. None of that is refunded with the plan.
+const KEPT = 'COALESCE((SELECT o.domain_units FROM domain_purchases p WHERE p.plan_ref = o.ref ' +
+  "AND p.state IN ('buying', 'unknown', 'bought', 'returned')), 0)";
+
 async function orderView(d, env, ref) {
   const o = await env.DB.prepare(
-    'SELECT o.*, e.id AS ent, e.spent_by_site, e.voided_at FROM plan_orders o ' +
+    'SELECT o.*, ' + KEPT + ' AS kept, e.id AS ent, e.spent_by_site, e.voided_at FROM plan_orders o ' +
     'LEFT JOIN entitlements e ON e.source_ref = o.ref WHERE o.ref = ?'
   ).bind(ref).first();
   const payable = o.status === 'held' && Date.now() < o.hold_until;
+  const refundable = o.status === 'paid' && o.total_units > o.kept && !!o.ent && !o.spent_by_site && !o.voided_at;
   return {
     ref: o.ref, plan: o.plan, status: o.status, code: o.code,
     listUsdc: o.list_units, discountUsdc: o.discount_units, usdc: o.total_units,
@@ -406,11 +416,12 @@ async function orderView(d, env, ref) {
     usdcMint: d.usdcMint, payTo: payable ? o.pay_to : null, reference: payable ? o.reference : null,
     holdUntil: o.hold_until, serverNow: Date.now(), paidAt: o.paid_at,
     entitlement: o.ent && !o.voided_at ? { id: o.ent, usedBy: o.spent_by_site || null } : null,
-    refundable: o.status === 'paid' && o.total_units > 0 && !!o.ent && !o.spent_by_site && !o.voided_at
+    domain: o.domain_name ? { name: o.domain_name, usdc: o.domain_units } : null,
+    refundable: refundable, refundUsdc: refundable ? o.total_units - o.kept : 0
   };
 }
 
-async function isAdmin(d, request, env) {
+export async function isAdmin(d, request, env) {
   if (d.tokenMatches(request.headers.get('Authorization') || '', env.ADMIN_TOKEN)) return true;
   const who = await d.getSession(request, env);
   return !!who && !!env.TREASURY_WALLET && who === env.TREASURY_WALLET;
@@ -452,7 +463,15 @@ async function hold(d, request, env, wallet) {
   const batch = batchAt(sold);
   const list = usd(plan.prices[batch.index]);
   const discount = discountFor(codeRow, list);
-  const total = list - discount;
+  const planUnits = list - discount;
+  // A code is for the plan. It never pays for a domain.
+  let domain = null;
+  if (body.domain) {
+    if (!plan.ownDomain) return say({ error: 'that plan does not come with its own domain' }, 400);
+    domain = await quoteFor(d, env, body);
+    if (domain.error) return say({ error: domain.error, domain: domain.domain }, domain.status);
+  }
+  const total = planUnits + (domain ? domain.units : 0);
   const free = total === 0;
   const ref = d.refCode('PLAN-', 10);
 
@@ -462,11 +481,11 @@ async function hold(d, request, env, wallet) {
     "NOT EXISTS (SELECT 1 FROM plan_orders WHERE account_wallet = ? AND status = 'held' AND hold_until > ?) " +
     'AND (SELECT COUNT(*) FROM plan_orders WHERE account_wallet = ? AND ' + RESERVED + ') < ?';
   const binds = [wallet, now, wallet, now, MAX_RESERVED_PER_WALLET];
-  if (!free) {
+  if (planUnits > 0) {
     where += ' AND (SELECT COUNT(*) FROM plan_orders WHERE plan = ? AND ' + SOLD + ') >= ?';
     binds.push(planId, batch.from);
     if (Number.isFinite(batch.to)) {
-      where += ' AND (SELECT COUNT(*) FROM plan_orders WHERE plan = ? AND (' + SOLD + ' OR (total_units > 0 AND ' + RESERVED + '))) < ?';
+      where += ' AND (SELECT COUNT(*) FROM plan_orders WHERE plan = ? AND (' + SOLD + ' OR (list_units > discount_units AND ' + RESERVED + '))) < ?';
       binds.push(planId, now, batch.to);
     }
   }
@@ -474,11 +493,12 @@ async function hold(d, request, env, wallet) {
 
   const writes = [env.DB.prepare(
     'INSERT INTO plan_orders (ref, account_wallet, plan, batch, list_units, discount_units, total_units, code, ' +
-    'reference, pay_to, status, hold_until, agreement_version, created_at, paid_at) ' +
-    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ' + where
+    'reference, pay_to, status, hold_until, agreement_version, created_at, paid_at, ' +
+    'domain_name, domain_units, domain_renewal_cents) ' +
+    'SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ' + where
   ).bind(ref, wallet, planId, batch.index + 1, list, discount, total, code,
     d.newReference(), env.TREASURY_WALLET, free ? 'paid' : 'held', now + PLAN_HOLD_MS, agreement, now, free ? now : null,
-    ...binds)];
+    domain ? domain.name : null, domain ? domain.units : 0, domain ? domain.renewalCents : null, ...binds)];
   // Nothing to pay, so nothing to wait for.
   if (free) writes.push(grantStmt(d, env, ref, null, now));
   const made = await env.DB.batch(writes);
@@ -504,13 +524,19 @@ async function refund(d, request, env, wallet) {
     env.DB.prepare(
       'UPDATE entitlements SET voided_at = ?, void_mark = ? WHERE source_ref = ? AND wallet = ? ' +
       "AND source = 'order' AND spent_by_site IS NULL AND voided_at IS NULL " +
-      "AND EXISTS (SELECT 1 FROM plan_orders WHERE ref = ? AND status = 'paid' AND total_units > 0)"
+      "AND EXISTS (SELECT 1 FROM plan_orders o WHERE o.ref = ? AND o.status = 'paid' AND o.total_units > " + KEPT + ')'
     ).bind(now, mark, ref, wallet, ref),
     env.DB.prepare(
       'INSERT INTO refunds_owed (ref, kind, site_slug, buyer, reference, usdc, fee_to, signature, created_at) ' +
-      "SELECT o.ref, 'plan', NULL, o.paid_from, o.reference, o.total_units, o.pay_to, o.signature, ? " +
+      "SELECT o.ref, 'plan', NULL, o.paid_from, o.reference, o.total_units - " + KEPT + ', o.pay_to, o.signature, ? ' +
       'FROM plan_orders o WHERE o.ref = ? AND EXISTS (SELECT 1 FROM entitlements WHERE source_ref = o.ref AND void_mark = ?)'
     ).bind(now, ref, mark),
+    // A domain not yet bought must not be bought for somebody who has left.
+    env.DB.prepare(
+      "UPDATE domain_purchases SET state = 'cancelled' WHERE plan_ref = ? " +
+      "AND state IN ('waiting', 'approved', 'refused', 'failed') " +
+      'AND EXISTS (SELECT 1 FROM entitlements WHERE source_ref = ? AND void_mark = ?)'
+    ).bind(ref, ref, mark),
     env.DB.prepare(
       "UPDATE plan_orders SET status = 'refunded' WHERE ref = ? AND " +
       'EXISTS (SELECT 1 FROM entitlements WHERE source_ref = ? AND void_mark = ?)'
@@ -525,7 +551,8 @@ async function refund(d, request, env, wallet) {
       order: view
     }, 409);
   }
-  await d.alert(env, '↩️ Plan refund to send — ' + ref + ' — ' + (o.total_units / 1000000) + ' USDC to ' + o.paid_from);
+  const owed = await env.DB.prepare('SELECT usdc FROM refunds_owed WHERE ref = ?').bind(ref).first();
+  await d.alert(env, '↩️ Plan refund to send — ' + ref + ' — ' + (owed.usdc / 1000000) + ' USDC to ' + o.paid_from);
   return say(await orderView(d, env, ref));
 }
 

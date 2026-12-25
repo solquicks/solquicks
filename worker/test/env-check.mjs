@@ -14,7 +14,9 @@ const src = readdirSync(new URL('src/', here), { recursive: true })
 const toml = readFileSync(new URL('wrangler.toml', here), 'utf8');
 const example = readFileSync(new URL('.dev.vars.example', here), 'utf8');
 
-const declared = new Set();
+// A binding to a Worker that is not deployed yet. Naming it in wrangler.toml
+// would make every deploy fail, and the code treats its absence as "off".
+const declared = new Set(['REGISTRAR']);
 const misplaced = [];
 let section = '';
 for (const raw of toml.split('\n')) {

@@ -35,6 +35,17 @@ CHECKOUT_LIVE = "false"
 # is ready, and nothing can be sold even with the switch on.
 CREATOR_AGREEMENT_VERSION = ""
 
+# Buying domains for creators. Anything but "true" means no name can be searched
+# or bought. Migration 029 has to be applied before this Worker is deployed. The
+# REGISTRAR binding is added when worker-registrar/ is deployed; without it
+# nothing can be bought even with the switch on.
+DOMAINS_LIVE = "false"
+# What our own code may spend. Missing means zero, which means nothing.
+DOMAIN_MAX_PER_DAY = "5"
+DOMAIN_MAX_USD_MONTH = "300"
+DOMAIN_MAX_USD_EACH = "60"
+DOMAIN_MAX_PER_CREATOR = "3"
+
 # The soulbound collectible's Core collection, written by collectible/setup.mjs
 # into collectible/cache.mainnet.json. Empty until the mint opens: while it is
 # empty the store card says "opening soon" and no perks are granted.
