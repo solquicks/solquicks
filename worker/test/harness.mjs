@@ -117,7 +117,8 @@ export const chain = {
 // { to, usdc }. It lands on its own account index, so the two sides are read
 // exactly as two real token accounts would be.
 export function pay({ from, usdc = 0, sol = 0, reference = null, failed = false, to = TREASURY, memo = null, also = null }) {
-  const sig = 'sig' + String(++chain.n).padStart(84, '0');
+  // Only characters a real signature can have, which leaves out zero.
+  const sig = 'sig' + String(++chain.n).replace(/0/g, 'A').padStart(84, 'z');
   const keys = [from, to].concat(also ? [also.to] : []).concat(reference ? [reference] : []);
   chain.txs.set(sig, {
     blockTime: Math.floor(clock / 1000),
@@ -158,7 +159,16 @@ globalThis.fetch = async (url, init) => {
     else if (method === 'getSignaturesForAddress') {
       chain.lookups++;
       chain.lookupsFor[params[0]] = (chain.lookupsFor[params[0]] || 0) + 1;
-      result = chain.byRef.get(params[0]) || [];
+      // Newest first, stopping before `until`, starting after `before`, as a node does.
+      const o = params[1] || {};
+      let list = (chain.byRef.get(params[0]) || []).map((s) => {
+        const tx = chain.txs.get(s.signature);
+        return s.blockTime === undefined && tx ? { ...s, blockTime: tx.blockTime } : s;
+      });
+      if (o.before) list = list.slice(list.findIndex((s) => s.signature === o.before) + 1);
+      const stop = o.until ? list.findIndex((s) => s.signature === o.until) : -1;
+      if (stop >= 0) list = list.slice(0, stop);
+      result = list.slice(0, o.limit || 1000);
     }
     else if (chain.rpc[method]) result = chain.rpc[method](params);
     // the scheduled handler also refreshes analytics and checks health; those

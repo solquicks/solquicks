@@ -3663,7 +3663,7 @@ async function rpcCall(env, method, params) {
 function checkoutDeps() {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
-    verifyInvoice, retryableLookup, paymentRpc, newReference, newId, refCode, usdcMint: USDC_MINT
+    verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT
   };
 }
 
@@ -4542,15 +4542,17 @@ async function verifyInvoice(env, wallet, signature, minUsdc, purpose, treasury,
   // USDC only. SOL is deliberately not accepted, even if someone sends the
   // right value by hand — bookings are priced and settled in dollars.
   if (p.usdc !== minUsdc) {
+    // What did reach us, for a caller that writes down what it has to return.
+    const arrived = { usdc: p.usdc, sol: p.sol, payer: p.payer, paidFrom: p.usdcPayer };
     if (p.usdc === 0 && p.sol > 0) {
-      return { ok: false, error: 'this was paid in SOL — bookings are USDC only. Get in touch with your reference for a refund' };
+      return { ok: false, error: 'this was paid in SOL — bookings are USDC only. Get in touch with your reference for a refund', arrived: arrived };
     }
     if (p.usdc > minUsdc) {
       await alert(env, '⚠️ Overpayment not settled — ' + purpose + ' expected ' + minUsdc +
         ' micro-USDC, got ' + p.usdc + ' from ' + p.payer + '. signature ' + signature);
-      return { ok: false, error: 'that payment is more than this order costs — get in touch with your reference for a refund' };
+      return { ok: false, error: 'that payment is more than this order costs — get in touch with your reference for a refund', arrived: arrived };
     }
-    return { ok: false, error: p.usdc > 0 ? 'payment was too small' : 'payment did not go to the right wallet' };
+    return { ok: false, error: p.usdc > 0 ? 'payment was too small' : 'payment did not go to the right wallet', arrived: arrived };
   }
 
   if (!await claim()) return { ok: false, error: 'this payment was already used' };

@@ -99,7 +99,8 @@ section('paying');
   eq('it belongs to the account, not the payer', all(env, 'entitlements')[0].wallet, A);
   eq('and is for what was bought', all(env, 'entitlements')[0].plan, 'founder');
   await runScheduled(env); await look(env, A, h.ref);
-  eq('looking again changes nothing', all(env, 'entitlements').length + all(env, 'refunds_owed').length, 1);
+  eq('looking again changes nothing', all(env, 'entitlements').length, 1);
+  eq('and the $400 sent first is owed back, once', all(env, 'refunds_owed').map((r) => r.buyer + r.usdc).join(), A + '400000000');
 }
 {
   // One transfer carrying two orders' references must not pay for both.
@@ -129,6 +130,150 @@ section('paying');
   pay({ from: A, usdc: 100e6, reference: h.reference });
   for (let i = 0; i < 60; i++) pay({ from: C, usdc: 1, reference: h.reference });
   eq('junk with the reference cannot hide the payment', (await look(env, A, h.ref)).body.status, 'paid');
+}
+
+section('a payment buried under junk');
+{
+  // A first try that fails makes the reference public before anything is paid.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  pay({ from: A, usdc: 100e6, reference: h.reference, failed: true });
+  for (let i = 0; i < 90; i++) pay({ from: C, usdc: 1, reference: h.reference });
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  advance(3 * MIN);
+  let looks = 0;
+  while (looks < 12 && order(env, h.ref).status !== 'paid') { looks++; await look(env, A, h.ref); }
+  eq('found within a few looks, never re-reading the same junk', looks, 5);
+  eq('with its plan', all(env, 'entitlements').length, 1);
+  await look(env, A, h.ref);
+  const before = chain.rpcCalls.length;
+  await look(env, A, h.ref);
+  eq('and what was read is not read again', chain.rpcCalls.slice(before).join(), 'getSignaturesForAddress');
+}
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  pay({ from: A, usdc: 100e6, reference: h.reference, failed: true });
+  for (let i = 0; i < 90; i++) pay({ from: C, usdc: 1, reference: h.reference });
+  const sig = pay({ from: A, usdc: 100e6, reference: h.reference });
+  const r = await call(env, A, 'GET', '/api/checkout/order?ref=' + h.ref + '&signature=' + sig);
+  eq('the buyer\'s own page settles it at once', r.body.status, 'paid');
+  const b = (await hold(env, B, 'pro')).body;
+  const stolen = await call(env, B, 'GET', '/api/checkout/order?ref=' + b.ref + '&signature=' + sig);
+  eq('somebody else\'s payment does not settle mine', stolen.body.status, 'held');
+  eq('and nothing is owed for it', all(env, 'refunds_owed').length, 0);
+}
+{
+  // More than can be listed: the oldest are out of sight, so say so and mark nothing.
+  const env = live({ TELEGRAM_ALERT_TOKEN: 't', TELEGRAM_ALERT_CHAT: 'c' });
+  const h = (await hold(env, A, 'pro')).body;
+  const real = pay({ from: A, usdc: 100e6, reference: h.reference });
+  const junk = Array.from({ length: 5100 }, (_, i) => ({ signature: 'junk' + i, err: null, blockTime: Math.floor(clock / 1000) }));
+  const dust = chain.txs.get(pay({ from: C, usdc: 1, reference: h.reference }));
+  for (const j of junk) chain.txs.set(j.signature, dust);
+  chain.byRef.set(h.reference, junk.concat(chain.byRef.get(h.reference)));
+  advance(3 * MIN); chain.alerts.length = 0;
+  await look(env, A, h.ref); await look(env, A, h.ref);
+  eq('nothing is marked as read past what could be listed', order(env, h.ref).read_to, null);
+  eq('it is reported, once', chain.alerts.filter((a) => a.includes(h.ref)).length, 1);
+  eq('and the signature still settles it',
+    (await call(env, A, 'GET', '/api/checkout/order?ref=' + h.ref + '&signature=' + real)).body.status, 'paid');
+}
+{
+  // A node that has not caught up shows a newer transaction before an older one.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  const real = chain.byRef.get(h.reference)[0];
+  pay({ from: C, usdc: 1, reference: h.reference });
+  const newest = chain.byRef.get(h.reference)[0];
+  chain.byRef.set(h.reference, [newest]);
+  await look(env, A, h.ref);
+  chain.byRef.set(h.reference, [newest, real]);
+  eq('a payment that turns up behind a newer one is still found', (await look(env, A, h.ref)).body.status, 'paid');
+}
+{
+  // One nobody can read must not hide the one behind it, or be passed too soon.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  const bad = pay({ from: C, usdc: 100e6, reference: h.reference });
+  const tx = chain.txs.get(bad); chain.txs.delete(bad);
+  chain.byRef.set(h.reference, [{ signature: bad, err: null, blockTime: tx.blockTime }]);
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  advance(3 * MIN);
+  eq('the one behind it is honoured', (await look(env, A, h.ref)).body.status, 'paid');
+  eq('it is not passed while it might still be read', order(env, h.ref).read_to, null);
+  chain.txs.set(bad, tx);
+  await look(env, A, h.ref);
+  eq('and once it can be read, it is owed back', all(env, 'refunds_owed').map((r) => r.buyer).join(), C);
+}
+
+{
+  // An on-time payment nobody can read yet, then a late one.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  const first = pay({ from: A, usdc: 100e6, reference: h.reference });
+  const tx = chain.txs.get(first); chain.txs.delete(first);
+  chain.byRef.set(h.reference, [{ signature: first, err: null, blockTime: tx.blockTime }]);
+  advance(40 * MIN);
+  const second = pay({ from: A, usdc: 100e6, reference: h.reference });
+  await call(env, A, 'GET', '/api/checkout/order?ref=' + h.ref + '&signature=' + second);
+  ok('a late one does not close the order meanwhile', order(env, h.ref).status !== 'refunded');
+  chain.txs.set(first, tx);
+  eq('so the one in time still buys the plan', (await look(env, A, h.ref)).body.status, 'paid');
+  eq('and the late one is owed back', all(env, 'refunds_owed').map((r) => r.signature).join(), second);
+}
+{
+  const env = live({ TELEGRAM_ALERT_TOKEN: 't', TELEGRAM_ALERT_CHAT: 'c' });
+  const h = (await hold(env, A, 'pro')).body;
+  chain.byRef.set(h.reference, [{ signature: 'gone', err: null, blockTime: Math.floor(clock / 1000) }]);
+  chain.alerts.length = 0;
+  advance(61 * MIN);
+  await look(env, A, h.ref); await look(env, A, h.ref);
+  eq('one that never can be read is passed after an hour', order(env, h.ref).read_to, 'gone');
+  eq('and reported once', chain.alerts.filter((a) => a.includes('gone')).length, 1);
+  const v = (await look(env, A, h.ref)).body;
+  eq('an ended hold shows nowhere to pay', JSON.stringify([v.payTo, v.reference]), '[null,null]');
+}
+
+section('the wrong amount');
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  pay({ from: B, usdc: 99e6, reference: h.reference });
+  const short = (await look(env, A, h.ref)).body;
+  eq('$99 for a $100 plan leaves the order open', short.status, 'held');
+  ok('and says what happened', /\$99\.00.*sent back/.test(short.note), short.note);
+  pay({ from: B, usdc: 101e6, reference: h.reference });
+  await Promise.all([look(env, A, h.ref), look(env, A, h.ref)]); await runScheduled(env);
+  eq('both are owed back, once each, to whoever paid',
+    all(env, 'refunds_owed').map((r) => r.buyer === B && r.usdc).join(), '99000000,101000000');
+  pay({ from: C, usdc: 5000, reference: h.reference });
+  await look(env, A, h.ref);
+  eq('dust is not a debt', all(env, 'refunds_owed').length, 2);
+  pay({ from: A, sol: 1e9, reference: h.reference });
+  ok('SOL is said to be coming back', /SOL/.test((await look(env, A, h.ref)).body.note));
+  eq('and is written down', all(env, 'payments').filter((p) => p.purpose.endsWith(':sol')).map((p) => p.lamports).join(), '1000000000');
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  eq('the right amount still buys it', (await look(env, A, h.ref)).body.status, 'paid');
+}
+
+section('the scheduled look stays inside the free plan');
+{
+  const env = live();
+  for (let i = 0; i < 25; i++) {
+    const h = (await hold(env, wallet(500 + i), 'pro')).body;
+    pay({ from: wallet(500 + i), usdc: 100e6, reference: h.reference });
+  }
+  const calls = () => chain.rpcCalls.filter((m) => m === 'getTransaction' || m === 'getSignaturesForAddress').length;
+  let before = calls();
+  await runScheduled(live());
+  const usual = calls() - before;
+  before = calls();
+  await runScheduled(env);
+  ok('one run adds at most sixteen outside calls', calls() - before - usual <= 16, calls() - before - usual);
+  for (let i = 0; i < 4; i++) { advance(MIN); await runScheduled(env); }
+  eq('and nobody is left out', all(env, 'plan_orders').filter((o) => o.status === 'paid').length, 25);
 }
 
 section('late, twice, and switched off in between');

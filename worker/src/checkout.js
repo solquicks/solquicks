@@ -18,6 +18,18 @@ const MAX_RESERVED_PER_WALLET = 3;
 const SIG_PAGE = 1000;
 const SIG_PAGES = 5;
 const INSPECT_LIMIT = 20;
+// A Worker on Cloudflare's free plan may make 50 outside calls per run, and the
+// scheduled run is shared with every other job.
+const SWEEP_CALLS = 16;
+// Nodes can disagree about the last few moments, so nothing newer than this is
+// ever marked as read.
+const READ_LAG_MS = 2 * MINUTE;
+// One that still cannot be read after this long is reported and passed, or a
+// single bad one would stop everything behind it for ever.
+const UNREADABLE_MS = 60 * MINUTE;
+// Less than this is junk, not a buyer who got the amount wrong.
+const WRONG_MIN_UNITS = 1000000;
+const WRONG_MIN_LAMPORTS = 5000000;
 
 const usd = function (n) { return n * 1000000; };
 
@@ -139,19 +151,54 @@ async function oweBack(env, order, signature, v, closeOrder, now) {
   await env.DB.batch(writes);
 }
 
+/// A payment that is not the price. One of real size is written down, so it can
+/// be sent back; the order stays open for the right amount.
+async function wrongPayment(d, env, order, signature, v) {
+  const got = v.arrived || { usdc: 0, sol: 0 };
+  const dollars = got.usdc >= WRONG_MIN_UNITS;
+  if (!dollars && !(got.usdc === 0 && got.sol >= WRONG_MIN_LAMPORTS)) return { status: 'skip', error: v.error };
+  try {
+    if (dollars) {
+      await oweBack(env, order, signature, { amount: got.usdc, payer: got.payer, paidFrom: got.paidFrom }, false, Date.now());
+    } else {
+      // Debts are kept in USDC, so this one is recorded as a payment received
+      // and said out loud.
+      await env.DB.prepare('INSERT INTO payments (signature, wallet, lamports, purpose, ts) VALUES (?, ?, ?, ?, ?)')
+        .bind(signature, got.payer, got.sol, purposeOf(order.ref) + ':sol', Date.now()).run();
+      await d.logError(env, 'planPaidInSol', order.ref + ' ' + got.sol + ' lamports from ' + got.payer + ' ' + signature);
+    }
+  } catch (e) {
+    const used = await env.DB.prepare('SELECT 1 FROM payments WHERE signature = ?').bind(signature).first();
+    if (!used) throw e;
+    return { status: 'skip', error: v.error };
+  }
+  // Too much has already been reported by the check that refused it.
+  if (got.usdc <= order.total_units) await d.alert(env, '⚠️ Plan payment to send back — ' + order.ref + ' — ' +
+    (dollars ? got.usdc / 1000000 + ' USDC' : got.sol / 1e9 + ' SOL') + ' is not the price. signature ' + signature);
+  return {
+    status: 'owed',
+    error: dollars
+      ? 'we received $' + (got.usdc / 1000000).toFixed(2) + ', which is not the exact price. It will be sent back. Pay the exact amount to get this plan'
+      : 'that was paid in SOL. It will be sent back. Pay the exact amount in USDC to get this plan'
+  };
+}
+
 /// One payment against one order. Returns 'paid', 'owed' (recorded as a
 /// refund), 'skip' (not a payment for this) or 'retry' (could not be read).
-async function settleOne(d, env, order, signature) {
+async function settleOne(d, env, order, signature, unsure) {
   const v = await d.verifyInvoice(env, null, signature, order.total_units, purposeOf(order.ref), order.pay_to,
     // `resuming`: every check runs, the claim is left to the batch below, so a
     // claim and what it paid for are never two separate writes.
     { reference: order.reference, createdAt: order.created_at }, null, true);
-  if (!v.ok) return { status: d.retryableLookup(v.error) ? 'retry' : 'skip', error: v.error };
+  if (!v.ok) return d.retryableLookup(v.error) ? { status: 'retry', error: v.error } : wrongPayment(d, env, order, signature, v);
   // No time on it means late or not cannot be told apart. Ask again.
   if (v.blockTime === null || v.blockTime === undefined) return { status: 'retry' };
 
   const now = Date.now();
   const late = v.blockTime > order.hold_until + PLAN_GRACE_MS;
+  // Late closes the order. An earlier payment that cannot be read yet may have
+  // been in time, so nothing is closed until that one is known.
+  if (late && unsure) return { status: 'retry' };
   try {
     if (!late) {
       const done = await env.DB.batch([
@@ -185,40 +232,81 @@ async function settleOne(d, env, order, signature) {
   }
 }
 
-/// Every successful transaction carrying the reference, oldest first.
+/// Every transaction carrying the reference since the last one read, oldest
+/// first, so an earlier payment is always settled before a later one.
 ///
-/// Oldest first because nobody but the buyer knows a reference until their
-/// payment is public. Junk tagged with it afterwards can only come later, so
-/// it can never push the real payment out of reach.
-async function paymentsOldestFirst(d, env, reference) {
-  let all = [], before;
-  for (let i = 0; i < SIG_PAGES; i++) {
-    const opts = before ? { limit: SIG_PAGE, before: before } : { limit: SIG_PAGE };
-    const page = (await d.paymentRpc(env, 'getSignaturesForAddress', [reference, opts])) || [];
+/// `whole` is false when there are more than we are willing to list. The oldest
+/// of those are out of sight, so nothing may be marked as read.
+async function paymentsSince(d, env, order, budget) {
+  let all = [], before, whole = false;
+  for (let i = 0; i < SIG_PAGES && budget.calls > 0; i++) {
+    const opts = { limit: SIG_PAGE };
+    if (before) opts.before = before;
+    if (order.read_to) opts.until = order.read_to;
+    budget.calls--;
+    const page = (await d.paymentRpc(env, 'getSignaturesForAddress', [order.reference, opts])) || [];
     all = all.concat(page);
-    if (page.length < SIG_PAGE) break;
+    if (page.length < SIG_PAGE) { whole = true; break; }
     before = page[page.length - 1].signature;
   }
-  return all.filter(function (s) { return s && !s.err && s.signature; })
-    .map(function (s) { return s.signature; }).reverse();
+  return { list: all.filter(function (s) { return s && s.signature; }).reverse(), whole: whole };
 }
 
 /// Looks for payments on an order and does whatever each one calls for. Safe
 /// to run at any time, any number of times, in any state, switch on or off.
-async function settleOrder(d, env, order) {
+///
+/// A reference is public from the buyer's first transaction, including one that
+/// FAILED, so anybody can bury the real payment under junk sent before it. Two
+/// things answer that: `hint`, the signature the buyer's own page was given, is
+/// read before anything else; and `read_to` remembers how far we got, so every
+/// look starts where the last one stopped instead of reading the same junk.
+async function settleOrder(d, env, order, budget, hint) {
   if (!order.total_units) return null;
-  let sigs;
-  try { sigs = await paymentsOldestFirst(d, env, order.reference); } catch (e) { return null; }
-  if (!sigs.length) return null;
-  const known = await env.DB.prepare('SELECT signature FROM payments WHERE purpose = ?')
-    .bind(purposeOf(order.ref) + ':usdc').all();
-  const seen = new Set((known.results || []).map(function (r) { return r.signature; }));
   let note = null;
-  for (const sig of sigs.filter(function (s) { return !seen.has(s); }).slice(0, INSPECT_LIMIT)) {
-    const r = await settleOne(d, env, order, sig);
-    // Order matters here, so an unreadable one is not stepped over.
-    if (r.status === 'retry') break;
-    if (r.status === 'skip') note = r.error;
+  if (hint && budget.calls > 0) {
+    budget.calls--;
+    const r = await settleOne(d, env, order, hint, true);
+    if (r.status === 'paid') return null;
+    note = r.error || null;
+  }
+  let found;
+  try { found = await paymentsSince(d, env, order, budget); } catch (e) { return note; }
+  if (!found.list.length) return note;
+  if (!found.whole) {
+    await d.alertOnce(env, 'planflood:' + order.ref, '⚠️ Plan order ' + order.ref +
+      ' has too many transactions on it to read. If a buyer says they paid, ask them for the signature.');
+  }
+  const known = await env.DB.prepare('SELECT signature FROM payments WHERE purpose IN (?, ?)')
+    .bind(purposeOf(order.ref) + ':usdc', purposeOf(order.ref) + ':sol').all();
+  const seen = new Set((known.results || []).map(function (r) { return r.signature; }));
+  const now = Date.now();
+  let readTo = null, marking = found.whole, looked = 0, unsure = !found.whole;
+  for (const s of found.list) {
+    const age = s.blockTime ? now - s.blockTime * 1000 : 0;
+    if (!s.err && !seen.has(s.signature)) {
+      if (looked >= INSPECT_LIMIT || budget.calls <= 0) break;
+      looked++;
+      budget.calls--;
+      const r = await settleOne(d, env, order, s.signature, unsure);
+      if (r.error && r.status !== 'retry') note = r.error;
+      if (r.status === 'retry') {
+        // Keep going, so one that cannot be read never hides the next, but do
+        // not mark past it until it has had an hour of chances.
+        if (age < UNREADABLE_MS) { marking = false; unsure = true; }
+        else {
+          await d.logError(env, 'planUnreadable', order.ref + ' ' + s.signature);
+          await d.alertOnce(env, 'planunread:' + order.ref, '⚠️ Plan order ' + order.ref +
+            ' has a transaction nobody can read. Check it by hand: ' + s.signature);
+        }
+      }
+    }
+    if (age < READ_LAG_MS) marking = false;
+    if (marking) readTo = s.signature;
+  }
+  if (readTo) {
+    // Only from where this look began: a slower one must not move it back.
+    await env.DB.prepare('UPDATE plan_orders SET read_to = ? WHERE ref = ? AND read_to IS ?')
+      .bind(readTo, order.ref, order.read_to || null).run();
   }
   return note;
 }
@@ -233,9 +321,12 @@ export async function sweepPlanOrders(d, env) {
   const rows = await env.DB.prepare(
     'SELECT * FROM plan_orders WHERE total_units > 0 AND created_at > ? ORDER BY checked_at LIMIT 40'
   ).bind(now - WATCH_MS).all();
+  const budget = { calls: SWEEP_CALLS };
   for (const o of rows.results || []) {
+    // Whoever is left keeps their place in the queue for the next run.
+    if (budget.calls <= 1) break;
     await env.DB.prepare('UPDATE plan_orders SET checked_at = ? WHERE ref = ?').bind(now, o.ref).run();
-    try { await settleOrder(d, env, o); } catch (e) { await d.logError(env, 'planOrder', e && e.message); }
+    try { await settleOrder(d, env, o, budget); } catch (e) { await d.logError(env, 'planOrder', e && e.message); }
   }
 }
 
@@ -246,10 +337,13 @@ async function orderView(d, env, ref) {
     'SELECT o.*, e.id AS ent, e.spent_by_site, e.voided_at FROM plan_orders o ' +
     'LEFT JOIN entitlements e ON e.source_ref = o.ref WHERE o.ref = ?'
   ).bind(ref).first();
+  const payable = o.status === 'held' && Date.now() < o.hold_until;
   return {
     ref: o.ref, plan: o.plan, status: o.status, code: o.code,
     listUsdc: o.list_units, discountUsdc: o.discount_units, usdc: o.total_units,
-    usdcMint: d.usdcMint, payTo: o.pay_to, reference: o.reference,
+    // Only while it can still be paid: after 72 hours nothing goes looking for
+    // a payment, so nobody may be shown how to send one.
+    usdcMint: d.usdcMint, payTo: payable ? o.pay_to : null, reference: payable ? o.reference : null,
     holdUntil: o.hold_until, serverNow: Date.now(), paidAt: o.paid_at,
     entitlement: o.ent && !o.voided_at ? { id: o.ent, usedBy: o.spent_by_site || null } : null,
     refundable: o.status === 'paid' && o.total_units > 0 && !!o.ent && !o.spent_by_site && !o.voided_at
@@ -478,7 +572,9 @@ export async function handleCheckoutRequest(path, request, env, d) {
     return say(await orderView(d, env, ref));
   }
 
-  const note = await settleOrder(d, env, order);
+  const sent = String(new URL(request.url).searchParams.get('signature') || '');
+  const hint = /^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(sent) ? sent : null;
+  const note = await settleOrder(d, env, order, { calls: SIG_PAGES + INSPECT_LIMIT + 1 }, hint);
   const view = await orderView(d, env, ref);
   if (note && (view.status === 'held' || view.status === 'lapsed')) view.note = note;
   return say(view);
