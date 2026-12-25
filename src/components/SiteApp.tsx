@@ -22,6 +22,7 @@ import Account from './Account';
 import Wishlist from './Wishlist';
 import Moon from './Moon';
 import Referrals from './Referrals';
+import CreatorShop from './CreatorShop';
 import Store from './Store';
 import Nav from './Nav';
 import Panel from './Panel';
@@ -190,7 +191,8 @@ export default function SiteApp() {
             ) : t.tab === 'leaderboard' ? (
               <FoxPoints />
             ) : t.tab === 'store' ? (
-              <Store active={active === 'store'} onConnect={connectAndWait} onBuyPoints={buyPoints} />
+              creator ? <CreatorShop creator={creator} />
+                : <Store active={active === 'store'} onConnect={connectAndWait} onBuyPoints={buyPoints} />
             ) : t.tab === 'referrals' ? (
               <Referrals active={active === 'referrals'} />
             ) : t.tab === 'games' ? (

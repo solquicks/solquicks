@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import {
-  DAY_NAMES, editSite, myProducts, myServices, removeProduct, removeService,
-  saveHours, saveProduct, saveService, siteOptions,
-  type Brand, type Feature, type Font, type Hours, type Product, type Service, type Site,
+  DAY_NAMES, editSite, myServices, removeService,
+  saveHours, saveService, siteOptions,
+  type Brand, type Feature, type Font, type Hours, type Service, type Site,
 } from '@/lib/dashboard';
 
 // The forms behind each row of "Edit my site".
@@ -60,9 +60,7 @@ export function IdentityEditor({ token, site, onSaved, onClose }: EditorProps) {
   const [handle, setHandle] = useState(site.handle || '');
   const [tagline, setTagline] = useState(site.tagline || '');
   const [avatar, setAvatar] = useState(site.avatar || '');
-  const [socials, setSocials] = useState<Record<string, string>>(
-    Object.fromEntries((site.socials || []).map((s) => [s.id, s.value]))
-  );
+  const [socials, setSocials] = useState<Record<string, string>>(typedLinks(site));
   const [opts, setOpts] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -74,11 +72,7 @@ export function IdentityEditor({ token, site, onSaved, onClose }: EditorProps) {
     try {
       await editSite(token, {
         slug: site.slug, name, handle, tagline, avatar,
-        // Only the ones actually filled in: an empty box means "not on my
-        // site", not "a link to nowhere".
-        socials: Object.entries(socials)
-          .filter(([, v]) => v.trim())
-          .map(([id, value]) => ({ id, value: value.trim() })),
+        socials: linkList(socials),
       });
       onSaved();
     } catch (e) { setError((e as Error).message); }
@@ -98,7 +92,8 @@ export function IdentityEditor({ token, site, onSaved, onClose }: EditorProps) {
         <input value={avatar} onChange={(e) => setAvatar(e.target.value)} placeholder="https://…" />
       </Field>
       <div className="cd-socials">
-        {opts.map((s) => (
+        {/* The shop has its own row, so it is not asked for twice. */}
+        {opts.filter((s) => s.id !== 'storefun').map((s) => (
           <Field key={s.id} label={s.name}>
             <input
               value={socials[s.id] || ''}
@@ -233,108 +228,52 @@ export function ServicesEditor({ token, site, onSaved, onClose }: EditorProps) {
   );
 }
 
+/** What a creator typed for each link. The server keeps it as the label. */
+function typedLinks(site: Site): Record<string, string> {
+  return Object.fromEntries((site.socials || []).map((s) => [s.id, s.value ?? s.label ?? '']));
+}
+
+/** Only the ones filled in: an empty box means "not on my site". */
+function linkList(links: Record<string, string>): { id: string; value: string }[] {
+  return Object.entries(links).filter(([, v]) => v.trim()).map(([id, value]) => ({ id, value: value.trim() }));
+}
+
+/** Their shop's name, out of whatever they pasted. Null when it is not one. */
+function shopName(text: string): string | null {
+  const name = text.trim().replace(/^(https:\/\/)?(www\.)?store\.fun\//i, '').replace(/^@/, '').replace(/\/+$/, '');
+  return /^[A-Za-z0-9._-]{1,100}$/.test(name) ? name : null;
+}
+
+/** Merch is sold on Store.fun: it takes the payment and ships. This is the link. */
 export function MerchEditor({ token, site, onSaved, onClose }: EditorProps) {
-  const [list, setList] = useState<Product[] | null>(null);
-  const [draft, setDraft] = useState<Partial<Product> | null>(null);
+  const links = typedLinks(site);
+  const [shop, setShop] = useState(links.storefun || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const reload = () => myProducts(token, site.slug).then((r) => setList(r.products)).catch((e) => setError(e.message));
-  useEffect(() => { void reload(); }, [token, site.slug]);
-
   const save = async () => {
-    if (!draft) return;
+    const name = shop.trim() ? shopName(shop) : '';
+    if (name === null) { setError('Paste the link to your shop, like store.fun/yourshop'); return; }
     setBusy(true); setError('');
     try {
-      await saveProduct(token, {
-        site: site.slug, ref: draft.ref, name: draft.name, price: draft.priceUsdc,
-        url: draft.url || '', image: draft.image || '',
-        quantity: draft.quantity === null || draft.quantity === undefined ? '' : draft.quantity,
-        active: draft.active !== false,
-      });
-      setDraft(null); await reload(); onSaved();
+      await editSite(token, { slug: site.slug, socials: linkList({ ...links, storefun: name }) });
+      onSaved();
     } catch (e) { setError((e as Error).message); }
     setBusy(false);
   };
 
-  const hide = async (ref: string) => {
-    setError('');
-    try { await removeProduct(token, site.slug, ref); await reload(); onSaved(); }
-    catch (e) { setError((e as Error).message); }
-  };
-  const show = async (pr: Product) => {
-    setError('');
-    try {
-      await saveProduct(token, {
-        site: site.slug, ref: pr.ref, name: pr.name, price: pr.priceUsdc,
-        url: pr.url || '', image: pr.image || '',
-        quantity: pr.quantity === null ? '' : pr.quantity, active: true,
-      });
-      await reload(); onSaved();
-    } catch (e) { setError((e as Error).message); }
-  };
-
   return (
-    <Shell title="Merch" onClose={onClose} error={error} busy={busy}>
+    <Shell title="Merch" onClose={onClose} error={error} busy={busy} onSave={() => void save()}>
       <p className="cd-quiet">
-        Each one links out to your own shop for now. Taking the payment here is being built.
+        Your merch is sold on Store.fun, which takes the payment and ships each order. Buyers pay
+        there, so those sales are not part of your earnings here.
       </p>
-      {list === null && <p className="cd-quiet">Loading…</p>}
-      {list?.length === 0 && <p className="cd-quiet">Nothing listed yet.</p>}
-      {list?.map((pr) => (
-        <div key={pr.ref} className="cd-item">
-          <div className="cd-t">
-            <b>{pr.name}</b>
-            <span>
-              ${pr.priceUsdc}
-              {pr.quantity === null ? ' · no limit' : ' · ' + pr.quantity + ' left'}
-              {pr.active ? '' : ' · hidden'}
-            </span>
-          </div>
-          <div className="cd-item-acts">
-            <button type="button" className="cd-small" onClick={() => setDraft(pr)}>Edit</button>
-            {pr.active
-              ? <button type="button" className="cd-small cd-danger" onClick={() => void hide(pr.ref)}>Hide</button>
-              : <button type="button" className="cd-small" onClick={() => void show(pr)}>Put back</button>}
-          </div>
-        </div>
-      ))}
-
-      {!draft && (
-        <button type="button" className="cd-go" onClick={() => setDraft({ active: true, quantity: null })}>
-          Add a product
-        </button>
-      )}
-
-      {draft && (
-        <div className="cd-draft">
-          <Field label="Short name" hint="Used in the link to it.">
-            <input value={draft.ref || ''} disabled={!!list?.some((pr) => pr.ref === draft.ref)}
-              onChange={(e) => setDraft({ ...draft, ref: e.target.value })} />
-          </Field>
-          <Field label="What it is called"><input value={draft.name || ''} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
-          <Field label="Price in USDC">
-            <input type="number" value={draft.priceUsdc ?? 0} onChange={(e) => setDraft({ ...draft, priceUsdc: Number(e.target.value) })} />
-          </Field>
-          <Field label="Where it is bought" hint="A link to your shop.">
-            <input value={draft.url || ''} onChange={(e) => setDraft({ ...draft, url: e.target.value })} placeholder="https://…" />
-          </Field>
-          <Field label="Picture"><input value={draft.image || ''} onChange={(e) => setDraft({ ...draft, image: e.target.value })} placeholder="https://…" /></Field>
-          <Field label="How many you have" hint="Leave empty if there is no limit.">
-            <input type="number" value={draft.quantity ?? ''}
-              onChange={(e) => setDraft({ ...draft, quantity: e.target.value === '' ? null : Number(e.target.value) })} />
-          </Field>
-          <label className="cd-check">
-            <input type="checkbox" checked={draft.active !== false} onChange={(e) => setDraft({ ...draft, active: e.target.checked })} />
-            <span>On sale</span>
-          </label>
-          {error && <p className="cd-err">{error}</p>}
-          <div className="cd-item-acts">
-            <button type="button" className="cd-go" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
-            <button type="button" className="cd-small" onClick={() => { setDraft(null); setError(''); }}>Cancel</button>
-          </div>
-        </div>
-      )}
+      <Field label="Your Store.fun shop" hint="Paste the link. Leave it empty to take it off your site.">
+        <input value={shop} maxLength={200} onChange={(e) => setShop(e.target.value)} placeholder="store.fun/yourshop" />
+      </Field>
+      <p className="cd-quiet">
+        No shop yet? <a href="https://store.fun" target="_blank" rel="noopener noreferrer">Open one on Store.fun</a>
+      </p>
     </Shell>
   );
 }

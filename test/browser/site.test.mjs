@@ -251,13 +251,13 @@ function workerAnswer(p, url, body) {
         cta: 'Book an hour' },
       { id: 'mc', name: 'MC or speaking', mode: 'enquiry', minutes: 0, price: 1500,
         allDay: true, days: 2,
-        meta: 'In person · up to 2 days · flights and stay are on me',
+        meta: 'In person · up to 2 days · flights and hotel paid separately',
         blurb: 'I MC your event.',
         includes: ['MCing, speaking slots and fireside chats',
           'Every service I offer, for the whole appearance',
-          'My flights and accommodation \u2014 I arrange and pay for both',
           'Date and venue agreed before anything is paid'],
-        note: 'Covers an appearance of up to 2 days. Anything longer needs its own package \u2014 ' +
+        note: 'Flights and hotel are not included and are paid for separately. ' +
+          'Covers an appearance of up to 2 days. Anything longer needs its own package \u2014 ' +
           'get in touch and we will put one together.' }
     ],
     policy: { cancellation: 'Cancel any time.', refunds: 'Full refund.', currency: 'Paid in USDC.',

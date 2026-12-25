@@ -469,7 +469,7 @@ jobs:
       - name: Next.js site, the rest of the pages
         working-directory: test/browser
         run: |
-          for t in next-wishlist next-profile next-swap-redesign next-graphs next-logout next-wallet; do
+          for t in next-wishlist next-dashboard next-profile next-swap-redesign next-graphs next-logout next-wallet; do
             echo "== $t"
             node "$t.test.mjs" || exit 1
           done

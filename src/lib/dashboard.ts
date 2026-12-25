@@ -10,7 +10,7 @@ import { POINTS_API } from './config';
 export interface Brand {
   bg: string; card: string; ink: string; accent: string; font: string; pixel: boolean;
 }
-export interface Social { id: string; value: string; label?: string }
+export interface Social { id: string; value?: string; label?: string }
 export interface Hours { tz: string; open: number; close: number; days: number[] }
 export interface PayoutChange { to: string | null; effectiveAt: number | null; held: boolean }
 
@@ -41,10 +41,6 @@ export interface Service {
   minutes: number; price: number; blurb: string; includes: string[];
   active: boolean; sort: number;
 }
-export interface Product {
-  ref: string; name: string; priceUsdc: number; url: string | null; image: string | null;
-  quantity: number | null; sold: number; active: boolean; sort: number;
-}
 export interface Feature { id: string; name: string; earns: boolean; live: boolean; blurb: string }
 export interface Font { id: string; name: string }
 
@@ -69,8 +65,6 @@ async function send<T>(path: string, token: string | null, method: string, body?
 export const mySites = (t: string) => send<{ sites: Site[] }>('/api/site/mine', t, 'GET');
 export const myServices = (t: string, site: string) =>
   send<{ services: Service[] }>('/api/site/services?site=' + encodeURIComponent(site), t, 'GET');
-export const myProducts = (t: string, site: string) =>
-  send<{ products: Product[] }>('/api/site/products?site=' + encodeURIComponent(site), t, 'GET');
 export const siteOptions = () =>
   send<{ features: Feature[]; socials: { id: string; name: string }[]; fonts: Font[] }>(
     '/api/launch/features', null, 'GET');
@@ -81,10 +75,6 @@ export const saveService = (t: string, body: Record<string, unknown>) =>
   send<{ ok: true }>('/api/site/services', t, 'POST', body);
 export const removeService = (t: string, site: string, ref: string) =>
   send<{ ok: true }>('/api/site/services/remove', t, 'POST', { site, ref });
-export const saveProduct = (t: string, body: Record<string, unknown>) =>
-  send<{ ok: true }>('/api/site/products', t, 'POST', body);
-export const removeProduct = (t: string, site: string, ref: string) =>
-  send<{ ok: true }>('/api/site/products/remove', t, 'POST', { site, ref });
 export const saveHours = (t: string, body: Record<string, unknown>) =>
   send<{ ok: true }>('/api/site/hours', t, 'POST', body);
 export const pausePayments = (t: string, site: string, paused: boolean) =>
