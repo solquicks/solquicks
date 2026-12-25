@@ -78,6 +78,10 @@ Proposed, for the owner to decide before any mainnet deploy:
   its own. Anybody can call `settle` to record it, but only before the deadline.
 - `total_staked` is one account for each token, so very heavy use of one pool is
   handled one transaction after another.
+- Tokens sent straight to the vault, rather than through `stake`, belong to
+  nobody and cannot be taken out.
+- A Token-2022 account set to require memos cannot receive an unstake. The owner
+  turns that off or uses another of their token accounts.
 
 ## Tests
 
