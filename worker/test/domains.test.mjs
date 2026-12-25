@@ -654,9 +654,32 @@ section('what needs a person');
   ok('nothing personal in any mail', !/Zelda|Quimby|Secret Lane|zelda@/.test(JSON.stringify(mail.sent)));
   eq('a creator cannot see the list', (await call(env, A, 'GET', '/api/domains/admin')).status, 401);
   eq('nor the refunds', (await call(env, A, 'GET', '/api/admin/refunds')).status, 401);
+  eq('signed out is the same', (await call(env, null, 'GET', '/api/admin/refunds')).status + ' ' + (await call(env, null, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'x' })).status, '401 401');
   eq('nor close one', (await call(env, A, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'x' })).status, 401);
   eq('the treasury wallet can see them', (await call(env, TREASURY, 'GET', '/api/admin/refunds')).body.owedUsdc, 111900000);
   eq('but not close one without a real payment', (await call(env, TREASURY, 'POST', '/api/admin/refunds/returned', { ref: two.ref, signature: 'made-up' })).status, 409);
+}
+{
+  // Mail is down the whole time. The purchase must not notice, and the page
+  // must still say everything the mail could not.
+  const env = live({ OWNER_EMAIL: 'owner@example.test', RESEND_API_KEY: 'k' });
+  mail.sent.length = 0; mail.fail = true;
+  const p = await ready(env, A, 'one.com');
+  await paid(env, B, 'two.com');
+  await buy(env, A, p.d);
+  Object.assign(vercel.orders['ord_' + vercel.buys], { status: 'completed', line: 'completed' });
+  await runScheduled(env);
+  mail.fail = false;
+  eq('mail being down does not hold up a purchase', row(env, p.d.id).state, 'bought');
+  eq('and the page still lists what is waiting', (await admin(env)).body.needs.domains.map((x) => x.name).join(), 'two.com');
+  eq('nothing went out', mail.sent.length, 0);
+}
+{
+  // One address asking over and over is stopped, whoever it says it is.
+  const env = live();
+  const codes = [];
+  for (let i = 0; i < 40; i++) codes.push((await rawCall(env, 'GET', '/api/admin/refunds', { ip: '10.77.0.1' })).status);
+  ok('the refund list is rate limited', codes[0] === 401 && codes.at(-1) === 429, codes.join());
 }
 {
   const env = live({ RESEND_API_KEY: 'k' });
@@ -676,6 +699,12 @@ section('what needs a person');
   await env.REGISTRAR.fetch('https://registrar/spent', { method: 'POST', body: JSON.stringify({ giveBack: seen[0].id, list: false }) });
   await approve(env, q.d);
   eq('asking does not make room', (await buy(env, B, q.d)).status, 409);
+  for (const none of ['', undefined, 'nonsense', ',,']) {
+    renv.LEDGER_FORGET = none;
+    const left = (await rawCall(env, 'GET', '/api/domains/admin/ledger', { token: 'admin-test' })).body.spent;
+    eq(JSON.stringify(none) + ' forgets nothing', left.length, 1);
+    ok('and it says what and when, not who', left[0].at > 0 && Object.keys(left[0]).sort().join() === 'at,cents,id,name', JSON.stringify(left));
+  }
   renv.LEDGER_FORGET = 'nonsense, ' + seen[0].id;
   await approve(env, q.d);
   eq('its own setting does', (await buy(env, B, q.d)).status, 200);

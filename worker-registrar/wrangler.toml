@@ -21,6 +21,7 @@ MAX_PER_DAY = "5"
 MAX_CENTS_MONTH = "30000"
 # Purchases counted here that turned out never to happen, by id, with commas.
 # Set by hand and deployed by hand: nothing can take one off the count by asking.
+# Never list one that really was bought: that lets more be spent than the limit.
 LEDGER_FORGET = ""
 
 [[durable_objects.bindings]]
