@@ -5,12 +5,23 @@
   const draft = {
     code: null, name: '', handle: '', tagline: '', avatar: '', socials: {},
     picked: [], wallet: null, slug: '', domain: '', slugOk: false, domainOk: false,
+    // Which kind of address: 'none' is a solquicks.com address only, 'own' is
+    // a domain the creator already has. Buying one through us is not built.
+    domainMode: 'none',
     brand: null
   };
   let FEATURES = [];
   let SOCIALS = [];
   let AVATAR_MAX = 400000;
   let ROOT = 'solquicks.com';
+
+  // The address a creator can actually hand out. <slug>.solquicks.com has no
+  // DNS behind it yet, so printing it would be a promise the address cannot
+  // keep. One function here and one in the Worker; both change together when
+  // wildcard DNS exists.
+  function publicAddress(slug) {
+    return ROOT + '/c/' + slug;
+  }
   let TOKENS_LIVE = false, TOKEN_MAX = 49, PLATFORM = 1;
 
   const $ = (id) => document.getElementById(id);
@@ -714,6 +725,12 @@
     // the step will not let them past until it has asked again.
     draft.slugOk = false;
     draft.domainOk = false;
+    // Both ways of giving a domain are switched off, so a draft saved while
+    // one was on must not carry it back: the review named a domain the step
+    // no longer shows, and the launch request sent it.
+    draft.domain = '';
+    draft.domainMode = 'none';
+    $('f-domain').value = '';
     paintFeats();   // draws the three slots and the picker together
     if (FONTS.length) paintLook(); else draft.brand = null;
     paintPreview();
@@ -1143,13 +1160,18 @@
       note('slug-msg', 'Checking…', '');
       slugTimer = setTimeout(checkSlug, 350);
     });
+    // Shows the chosen state from the first paint rather than after a click.
+    // Paint only: domainMode() saves, and saving here wrote an empty draft
+    // over a real one 400 ms after load, so a reload lost a half-finished
+    // site and "Continue" then did nothing.
+    paintDomainMode(draft.domainMode);
     $('f-domain').addEventListener('input', function () {
       draft.domain = this.value.trim().toLowerCase();
       touchDraft();
       draft.domainOk = false;
       paintPreview();
       clearTimeout(domainTimer);
-      if (!draft.domain) { note('domain-msg', 'Optional — you can add one later.', ''); readyToLaunch(); return; }
+      if (!draft.domain) { note('domain-msg', 'You can add one later from your dashboard.', ''); readyToLaunch(); return; }
       note('domain-msg', 'Asking the registry…', '');
       domainTimer = setTimeout(checkDomain, 500);
     });
@@ -1165,24 +1187,63 @@
     readyToLaunch();
   }
 
+  // A domain the creator already owns IS registered, so "registered" is the
+  // answer we want here. The old check accepted only an unregistered name and
+  // told a creator their own domain belonged to somebody else, which made
+  // bringing one impossible.
   async function checkDomain() {
     const asked = draft.domain;
-    const r = await api('/api/launch/domain?name=' + encodeURIComponent(asked));
+    const r = await api('/api/launch/domain?own=1&name=' + encodeURIComponent(asked));
     if (asked !== draft.domain) return;
     const s = r.body.status;
-    draft.domainOk = s === 'free';
+    draft.domainOk = s === 'registered';
     note('domain-msg',
-      s === 'free' ? asked + ' is free — yours to tokenize with D3'
-        : s === 'taken' ? 'somebody already owns that one'
+      s === 'registered' ? asked + ' — we will give you a DNS record for it after you launch'
+        : s === 'unregistered' ? 'nobody owns that yet, so it cannot be yours to connect'
+        : s === 'taken' ? 'another site here has already proved that domain'
         : s === 'invalid' ? 'that is not a domain name'
         : (r.body.reason || 'could not check that just now'),
-      s === 'free' ? 'ok' : 'bad');
+      s === 'registered' ? 'ok' : 'bad');
     readyToLaunch();
   }
 
-  // A domain is optional; an address is not.
+  /// Which address the creator wants. 'none' is the ordinary case and the one
+  /// the free tier ends on; 'own' reveals the field. Buying through us is on
+  /// the page but switched off, because it needs a registrar account first.
+  // The drawing half, on its own so the first paint can use it. It touches
+  // no draft and saves nothing; everything that changes state lives in
+  // domainMode() below.
+  function paintDomainMode(mode) {
+    const own = mode === 'own';
+    $('dom-own-box').hidden = !own;
+    $('dom-none').classList.toggle('on', !own);
+    $('dom-own').classList.toggle('on', own);
+  }
+
+  function domainMode(mode) {
+    draft.domainMode = mode;
+    const own = mode === 'own';
+    paintDomainMode(mode);
+    if (!own) {
+      draft.domain = '';
+      draft.domainOk = false;
+      $('f-domain').value = '';
+      note('domain-msg', '', '');
+    } else {
+      $('f-domain').focus();
+    }
+    touchDraft();
+    paintPreview();
+    readyToLaunch();
+  }
+
+  // A domain is optional; an address is not. Choosing "I already own one" and
+  // then typing nothing is not ready either -- that is a creator half way
+  // through a thought, not a creator who wants no domain.
   function readyToLaunch() {
-    $('domain-go').disabled = !(draft.slugOk && (!draft.domain || draft.domainOk));
+    const wantsOwn = draft.domainMode === 'own';
+    const domainSettled = wantsOwn ? !!(draft.domain && draft.domainOk) : true;
+    $('domain-go').disabled = !(draft.slugOk && domainSettled);
   }
 
   // ── review and launch ──────────────────────────────────────────────────
@@ -1190,8 +1251,8 @@
     const sh = shares();
     $('review').innerHTML =
       '<div class="split-row"><span>Site</span><b>' + esc(draft.name) + '</b></div>' +
-      '<div class="split-row"><span>Address</span><b>' + esc(draft.slug) + '.' + esc(ROOT) + '</b></div>' +
-      (draft.domain ? '<div class="split-row"><span>Domain to tokenize</span><b>' + esc(draft.domain) + '</b></div>' : '') +
+      '<div class="split-row"><span>Address</span><b>' + esc(publicAddress(draft.slug)) + '</b></div>' +
+      (draft.domain ? '<div class="split-row"><span>Your domain</span><b>' + esc(draft.domain) + '</b></div>' : '') +
       '<div class="split-row"><span>Top bar</span><b>' + esc(draft.picked.slice(0, 3).map(nameOf).join(', ')) + '</b></div>' +
       (draft.picked.length > 3 ? '<div class="split-row"><span>In the menu</span><b>' +
         esc(draft.picked.slice(3).map(nameOf).join(', ')) + '</b></div>' : '') +
@@ -1286,10 +1347,10 @@
     const url = 'https://' + r.body.host;
     $('done-url').textContent = r.body.host;
     $('done-url').href = url;
-    $('done-note').textContent = draft.domain
-      ? 'Bookings and your advertising slot are live now and pay straight to your wallet. ' +
-        draft.domain + ' is noted with your site. It is not bought or connected yet.'
-      : 'Bookings and your advertising slot are live now and pay straight to your wallet.';
+    // No branch on draft.domain any more: both ways of giving one are switched
+    // off at the address step, so there is never a domain here to mention.
+    $('done-note').textContent =
+      'Bookings and your advertising slot are live now and pay straight to your wallet.';
     toStep('done');
   }
 
@@ -1322,7 +1383,7 @@
       .join('') || '<span class="pv-tab" style="opacity:.45">your pages</span>';
 
     const slug = draft.slug || slugify(draft.name) || 'yourname';
-    $('pv-url').textContent = slug + '.' + ROOT;
+    $('pv-url').textContent = publicAddress(slug);
   }
 
   // ── start ──────────────────────────────────────────────────────────────
