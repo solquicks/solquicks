@@ -27,6 +27,14 @@ TREASURY_WALLET = "uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc"
 # real scan, then widen it.
 PLATFORM_CUT_SITES = ""
 
+# Creator plan checkout. Anything but "true" means nobody can open an order or
+# make a code. Orders already open still settle and refund. Migration 028 has to
+# be applied before this Worker is deployed.
+CHECKOUT_LIVE = "false"
+# The version of the creator agreement a buyer accepts. Empty means no agreement
+# is ready, and nothing can be sold even with the switch on.
+CREATOR_AGREEMENT_VERSION = ""
+
 # The soulbound collectible's Core collection, written by collectible/setup.mjs
 # into collectible/cache.mainnet.json. Empty until the mint opens: while it is
 # empty the store card says "opening soon" and no perks are granted.
