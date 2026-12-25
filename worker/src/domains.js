@@ -429,63 +429,6 @@ async function tellOwner(d, env) {
 }
 
 /// From the scheduled job. Never looks at DOMAINS_LIVE.
-/// Everything only a person can move on, oldest first. The page and the email
-/// both read this, so neither can know about something the other does not.
-async function needsYou(env, now) {
-  const [domains, refunds] = await Promise.all([
-    env.DB.prepare(
-      // Who it is for and what they paid, so nobody approves a bare name.
-      'SELECT p.*, o.plan, o.total_units AS paid_units, s.name AS site_name FROM domain_purchases p ' +
-      'LEFT JOIN plan_orders o ON o.ref = p.plan_ref ' +
-      'LEFT JOIN entitlements e ON e.source_ref = p.plan_ref LEFT JOIN sites s ON s.slug = e.spent_by_site ' +
-      "WHERE p.state IN ('waiting', 'unknown', 'refused', 'failed') " +
-      "OR (p.state = 'approved' AND p.approved_until <= ?1) " +
-      "OR (p.state = 'buying' AND p.order_id IS NOT NULL AND p.buying_at < ?2) ORDER BY p.created_at LIMIT 100"
-    ).bind(now, now - HOUR).all(),
-    // Plans and the domains bought with them. Other sales have their own list.
-    env.DB.prepare(
-      // A domain's own debt is its order's ref with -domain on the end.
-      'SELECT r.ref, r.buyer, r.usdc, r.created_at, p.name AS domain FROM refunds_owed r ' +
-      "LEFT JOIN domain_purchases p ON p.plan_ref = replace(r.ref, '-domain', '') AND p.plan_ref <> r.ref " +
-      "WHERE r.kind = 'plan' AND r.returned_at IS NULL AND r.usdc > 0 ORDER BY r.created_at LIMIT 100").all()
-  ]);
-  const why = { waiting: 'approve', approved: 'approve', unknown: 'stuck', buying: 'stuck', refused: 'not_bought', failed: 'not_bought' };
-  return {
-    domains: (domains.results || []).map(function (p) { return Object.assign({ need: why[p.state] }, p); }),
-    refunds: refunds.results || []
-  };
-}
-
-/// One email for whatever is new since the last. Each thing is marked as said
-/// only once the mail has gone, so one that fails is said again next time.
-async function tellOwner(d, env) {
-  if (!env.OWNER_EMAIL) return;
-  const now = Date.now();
-  const n = await needsYou(env, now);
-  const said = { approve: 'to approve', stuck: 'stuck, look for it in Vercel', not_bought: 'not bought, needs a new name or the money sent back' };
-  const lines = n.domains.map(function (p) {
-    return { key: 'owner:' + p.id + ':' + p.need + ':' + (p.error_code || '') + ':' + (p.approved_until || 0),
-      text: p.name + ', ' + usd(p.price_cents) + ': ' + said[p.need] };
-  }).concat(n.refunds.map(function (r) {
-    return { key: 'owner:refund:' + r.ref, text: usd(Math.round(r.usdc / 10000)) + ' to send back, order ' + r.ref };
-  }));
-  const fresh = [];
-  for (const l of lines) {
-    if (fresh.length === 20) break;
-    if (!await env.DB.prepare('SELECT 1 FROM kv_cache WHERE k = ?').bind(l.key).first()) fresh.push(l);
-  }
-  if (!fresh.length) return;
-  const r = await d.sendEmail(env, {
-    to: env.OWNER_EMAIL,
-    subject: fresh.length === 1 ? 'One thing needs you' : fresh.length + ' things need you',
-    text: fresh.map(function (l) { return l.text; }).join('\n') + '\n\nOpen the approvals page on solquicks.com to deal with ' + (fresh.length === 1 ? 'it.' : 'them.')
-  });
-  if (!r.sent) return;
-  await env.DB.batch(fresh.map(function (l) {
-    return env.DB.prepare('INSERT INTO kv_cache (k, n, ts) VALUES (?, 1, ?) ON CONFLICT(k) DO NOTHING').bind(l.key, now);
-  }));
-}
-
 export async function sweepDomains(d, env) {
   const now = Date.now();
   const stuck = await env.DB.prepare(
