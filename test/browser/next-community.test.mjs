@@ -189,6 +189,10 @@ try {
     await b.close();
   }
   {
+    const early = await at(world({ held: 990_000n * M, answer: { startFrom: NOW + 5 * 60e3 } })); await connect(early.page);
+    await early.page.getByText('990,000 $NOVA').nth(1).waitFor();
+    ok('and the button waits too', await btn(early, 'Burn and start a 7-day vote').isDisabled());
+    await early.close();
     const w = world({ held: null, staked: 5n * M, answer: { startFrom: NOW + 5 * 60e3 } });
     const b = await at(w); await connect(b.page);
     ok('too soon after the rules, no vote can be burned for', /Votes open in \d minutes/.test(await b.page.locator('.co').innerText()));
