@@ -66,7 +66,7 @@ const buy = (env, who, d, contact = CONTACT) => call(env, who, 'POST', '/api/dom
 async function ready(env, who, n) { const p = await paid(env, who, n); await approve(env, p.d); return p; }
 
 for (const n of ['one.com', 'two.com', 'three.com', 'four.com', 'five.com', 'six.com', 'seven.com']) name(n);
-name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.ai', 160, 160, { years: 2 });
+name('dear.io', 14.99, 66.7); name('mid.co', 29.99, 24.8); name('fancy.com', 40, 12, { premium: true }); name('pair.ai', 20, 20, { years: 2 });
 
 section('switched off');
 {
@@ -230,13 +230,14 @@ for (const [what, how] of [
   vercel.onBuy = null;
   await buy(env, A, d); await approve(env, d); await buy(env, A, d); advance(HOUR); await runScheduled(env);
   eq('and never tried again', vercel.buys - n, 0);
-  eq('nor given back as if it failed', (await admin(env, 'return', { id: d.id })).status, 409);
+  eq('nor given back as if it failed', (await admin(env, 'return', { id: d.id })).status + ' ' + rows(env, 'refunds_owed').length, '409 0');
 }
 {
   // The Worker stopped between the call and the reply.
   const env = live();
   const { d } = await ready(env, A, 'one.com');
   env._db.prepare("UPDATE domain_purchases SET state = 'buying', buying_at = ? WHERE id = ?").run(clock, d.id);
+  advance(MIN);
   await runScheduled(env);
   eq('a minute is not lost', row(env, d.id).state, 'buying');
   advance(6 * MIN);
