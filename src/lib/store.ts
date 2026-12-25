@@ -52,6 +52,8 @@ export interface CreatorSite {
   socials?: { id?: string; name: string; label: string; href: string }[];
   topTabs: string[];
   moreTabs: string[];
+  /** True once the owner has added a token: the site has a Community page. */
+  community?: boolean;
   /** Null: the house look. */
   brand?: CreatorBrand | null;
 }

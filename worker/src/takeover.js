@@ -145,7 +145,10 @@ export async function applyPassed(d, env, token) {
   // so. Anybody can record it on the site's page, but only until it ends.
   for (const p of pool.proposals) {
     if (p.passedAt === null && counts(token, p) && p.endsAt * 1000 > Date.now() && won(p, pool)) {
-      await d.alertOnce(env, 'takeover:' + p.address, '🗳️ A takeover of ' + token.site_slug +
+      // Every six hours, then every hour of its last six: said once, it is
+      // easy to miss, and once the time is up nobody can record it.
+      const left = p.endsAt * 1000 - Date.now(), every = left > 6 * HOUR ? 6 * HOUR : HOUR;
+      await d.alertOnce(env, 'takeover:' + p.address + ':' + every / HOUR + ':' + Math.floor(Date.now() / every), '🗳️ A takeover of ' + token.site_slug +
         ' has reached 69% and nobody has recorded it. Open its community page and press Finish before ' +
         new Date(p.endsAt * 1000).toUTCString());
     }

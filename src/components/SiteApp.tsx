@@ -9,6 +9,7 @@ import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
 import { onrampReturn } from '@/lib/onramp';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot, TabHead } from './Chrome';
+import Community from './Community';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
 import Book from './Book';
@@ -82,15 +83,15 @@ export default function SiteApp() {
         // The front page is this site's own `links` tab, so the menu lists it as Home.
         menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'links'))
           .map((t) => (t.tab === 'links' ? { ...t, name: 'Home', note: 'Back to the front page' } : t)),
-        available: new Set<string>(TABS.map((t) => t.tab)),
+        available: new Set<string>(TABS.filter((t) => t.tab !== 'community').map((t) => t.tab)),
       };
     }
-    const keep = [...creator.topTabs, ...creator.moreTabs];
+    const keep = [...creator.topTabs, ...creator.moreTabs, ...(creator.community ? ['community'] : [])];
     return {
       quickTabs: creator.topTabs,
       // Cleanup is listed under Wallet Manager here, but a creator can only
       // pick cleanup, so on their site it has to list itself.
-      menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'cleanup' || t.tab === 'links') && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
+      menuTabs: TABS.filter((t) => !t.quick && (!t.hidden || t.tab === 'cleanup' || t.tab === 'links' || t.tab === 'community') && (t.tab === 'links' || keep.includes(t.tab))) as TabDef[],
       available: new Set<string>(['links', ...keep]),
     };
   }, [creator]);
@@ -130,7 +131,9 @@ export default function SiteApp() {
 
   // A page nobody put on this creator's site is not reachable by its address either.
   useEffect(() => {
-    if (!available.has(active)) setActive('links');
+    // Not judged until we know whose site this is, or a link straight to a
+    // page only creators have would lose its place while that loads.
+    if (!available.has(active) && creator !== undefined) setActive('links');
   }, [available, active]);
 
   useEffect(() => {
@@ -227,6 +230,8 @@ export default function SiteApp() {
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
             ) : t.tab === 'approvals' ? (
               <Approvals active={active === 'approvals'} onConnect={connectAndWait} />
+            ) : t.tab === 'community' ? (
+              <Community active={active === 'community'} onConnect={connectAndWait} />
             ) : t.tab === 'dashboard' ? (
               <Dashboard active={active === 'dashboard'} onConnect={connectAndWait} />
             ) : t.tab === 'account' ? (
@@ -248,8 +253,9 @@ export default function SiteApp() {
         {/* Off the dashboard, like the ad banner above it. The badge is how
             the next creator finds us, and the only person who can open this
             page is a creator who has already found us -- meanwhile it floats
-            over the Change button beside "Gets paid" on a phone. */}
-        {active !== 'dashboard' && !home && <PoweredBadge />}
+            over the Change button beside "Gets paid" on a phone. On the
+            community page it would float over the button that burns tokens. */}
+        {active !== 'dashboard' && active !== 'community' && !home && <PoweredBadge />}
       </div>
 
       {noSite && (

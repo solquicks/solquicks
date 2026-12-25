@@ -205,14 +205,36 @@ section('a vote nobody has recorded');
 {
   const env = await ready();
   await pool({ staked: 100, count: 3 });
-  await vote(0, { yes: 69, ends: sec() + 60 }); await vote(1, { yes: 68 }); await vote(2, { yes: 90, ends: sec() - 1 });
+  await vote(0, { yes: 69, ends: sec() + 8 * 3600 }); await vote(1, { yes: 68 }); await vote(2, { yes: 90, ends: sec() - 1 });
   const b = (await read(env)).body;
   eq('the page can offer to finish it, and hides the ended one', b.votes.map((v) => v.index + ':' + v.won).join(), '0:true,1:false');
   eq('a new vote waits until ten minutes after the rules were accepted', b.startFrom - env._db.prepare('SELECT accepted_at FROM site_tokens').get().accepted_at, 10 * MIN);
   eq('amounts are whole numbers in text', b.votes[0].yes + '/' + b.pool.staked, '69/100');
   chain.alerts.length = 0;
   await sweep(env); await sweep(env);
-  eq('I am told once', chain.alerts.filter((a) => a.includes('reached 69%')).length, 1);
+  const told = () => chain.alerts.filter((a) => a.includes('reached 69%')).length;
+  eq('I am told once at first', told(), 1);
+  ok('and when the time runs out', chain.alerts.find((a) => a.includes('reached 69%')).includes(new Date(clock + 8 * HOUR).toUTCString().slice(0, 16)));
+  advance(3 * HOUR); await sweep(env); const third = told();
+  ok('again while it is still not recorded', third > 1, String(third));
+  advance(HOUR); await sweep(env); advance(HOUR); await sweep(env);
+  eq('and every hour near the end', told(), third + 2);
+  await vote(0, { yes: 69, ends: sec() + 3600, passed: sec(), number: 1 }); await pool({ staked: 100, count: 3, passed: 1 });
+  advance(30 * MIN); await sweep(env); const after = told();
+  advance(HOUR); await sweep(env);
+  eq('and no more once it is', told(), after);
+}
+
+section('what the site itself is told');
+{
+  const env = await ready();
+  const one = async (e) => { const r = await call(e, 'GET', '/api/site?slug=nova'); return r.body.site ? r.body.site.community : JSON.stringify(r) + env._db.prepare('SELECT message FROM error_log ORDER BY id DESC').all().map((x) => x.message).join('|'); };
+  env._db.prepare("UPDATE sites SET status = 'live'").run();
+  eq('a site with a token has a Community page', await one(env), true);
+  env.TAKEOVER_LIVE = 'false';
+  eq('not while takeovers are off', await one(env), false);
+  env.TAKEOVER_LIVE = 'true'; env._db.prepare('DELETE FROM site_tokens').run();
+  eq('nor without a token', await one(env), false);
 }
 
 section('the edges of the routes');

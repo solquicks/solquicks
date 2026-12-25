@@ -6,7 +6,7 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 import { handleCheckoutRequest, siteRates, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
 import { handleDomainRequest, sweepDomains } from './domains.js';
-import { handleTakeoverRequest, sweepTakeovers } from './takeover.js';
+import { handleTakeoverRequest, sweepTakeovers, takeoverLive } from './takeover.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 1000;
@@ -10326,9 +10326,10 @@ export default {
               "WHERE domain = ? AND domain_verified_at IS NOT NULL AND status = 'live'"
             ).bind(host).first();
         if (!row) return json(request, env, { site: null });
+        const community = takeoverLive(env) && !!(await env.DB.prepare('SELECT 1 AS y FROM site_tokens WHERE site_slug = ?').bind(row.slug).first());
         return json(request, env, {
           site: {
-            slug: row.slug, name: row.name, handle: row.handle, tagline: row.tagline,
+            slug: row.slug, name: row.name, handle: row.handle, tagline: row.tagline, community: community,
             avatar: row.avatar,
             // Only a proved domain is this site's address. An unproved claim is
             // a name somebody typed: it serves nothing, and showing it as the
