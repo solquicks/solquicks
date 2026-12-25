@@ -33,7 +33,7 @@ await new Promise((r) => server.once('listening', r));
 const base = 'http://localhost:' + server.address().port;
 const browser = await chromium.launch();
 
-async function open(path, { live = null, override = null } = {}) {
+async function open(path, { live = null, override = null, siteFail = 0 } = {}) {
   const page = await browser.newPage();
   const errors = [];
   const events = [];
@@ -49,6 +49,12 @@ async function open(path, { live = null, override = null } = {}) {
     if (url.pathname === '/api/wishlist') body = { community: [], owner: [], buying: false };
     if (url.pathname === '/api/banner/event') events.push(JSON.parse(route.request().postData() || '{}'));
     if (url.pathname === '/api/site') {
+      // With a JSON body, deliberately: an error that parses cleanly, carries
+      // no `site`, and so read as "nobody has claimed this name" was the bug.
+      if (siteFail) {
+        return route.fulfill({ status: siteFail, contentType: 'application/json',
+          body: JSON.stringify({ error: 'nope' }) });
+      }
       const slug = url.searchParams.get('slug');
       body = { site: slug === 'ripple' ? RIPPLE : slug === 'quiet' ? EMPTY : null };
     }
@@ -301,6 +307,29 @@ try {
     const { page } = await open('/', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
     await page.waitForSelector('#banner.visible');
     ok('an expired override is not shown', /open for an ad/.test(await page.textContent('#banner-art')));
+    await page.close();
+  }
+  console.log('a shop that cannot be reached is not a name nobody took');
+  for (const status of [500, 429]) {
+    const { page } = await open('/c/ripple', { siteFail: status });
+    await page.waitForSelector('#no-site .soon-lead');
+    const text = await page.evaluate(() => document.querySelector('#no-site').textContent);
+    ok(status + ' says the site cannot load', /can't load right now/.test(text), text.slice(0, 160));
+    ok(status + ' never says the name is unclaimed', !/not been claimed/.test(text), text.slice(0, 160));
+    ok(status + ' does not claim there is no site at the address',
+      !/No site at this address/.test(text), text.slice(0, 160));
+    // The dangerous one: our own shop at their address, our prices and our
+    // wallet, with nothing on screen looking wrong.
+    eq(status + ' does not render my site instead', await page.locator('#site-handle').count(), 0);
+    await page.close();
+  }
+
+  console.log('and a real empty answer still reads as unclaimed');
+  {
+    const { page } = await open('/c/nobody');
+    await page.waitForSelector('#no-site .soon-lead');
+    const text = await page.evaluate(() => document.querySelector('#no-site').textContent);
+    ok('a 200 with no site still says the name is unclaimed', /not been claimed/.test(text), text.slice(0, 160));
     await page.close();
   }
 } finally {

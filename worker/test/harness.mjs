@@ -92,6 +92,10 @@ export const TREASURY = 'uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc';
 export const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const chain = {
   rdap: null, rdapCalls: [],
+  // The DNS resolver a creator's TXT proof is read from. A test sets
+  // chain.dns to (name) => array of TXT strings, null for a lookup that
+  // failed, or a Response. Left alone, no record exists.
+  dns: null, dnsCalls: [],
   txs: new Map(), byRef: new Map(), n: 0, unexpected: [], lookups: 0, lookupsFor: {}, alerts: [], inScheduled: false,
   rpc: {},        // extra RPC methods a test answers: { method: (params) => result }
   jup: null,      // a test's Jupiter stand-in: (url, init) => body object, or a Response
@@ -200,6 +204,22 @@ globalThis.fetch = async (url, init) => {
     if (out instanceof Response) return out;
     if (out === null || out === undefined) return new Response('', { status: 503 });
     return new Response(JSON.stringify(out), { status: 200 });
+  }
+  // DNS-over-HTTPS, where a creator's proof of their own domain is read from.
+  // Status 0 with answers means the record is there, 3 (NXDOMAIN) means it is
+  // genuinely absent, and a non-200 is a lookup that failed -- which the
+  // Worker must never report as "not yours".
+  if (u.startsWith('https://cloudflare-dns.com/dns-query')) {
+    const name = new URL(u).searchParams.get('name') || '';
+    chain.dnsCalls.push(name);
+    const out = chain.dns ? chain.dns(name) : [];
+    if (out instanceof Response) return out;
+    if (out === null) return new Response('', { status: 502 });
+    if (!out.length) return new Response(JSON.stringify({ Status: 3 }), { status: 200 });
+    return new Response(JSON.stringify({
+      Status: 0,
+      Answer: out.map(function (t) { return { data: '"' + t + '"' }; })
+    }), { status: 200 });
   }
   // The domain registries, asked over RDAP. 200 means somebody owns it, 404
   // means nobody does — so which one a test returns is the whole answer.
