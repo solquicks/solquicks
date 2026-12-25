@@ -22,7 +22,8 @@ whatever order they are numbered in below.
 Then, in this order, after all four are done:
 
 5. ~~**Creator merch checkout**~~ — §5c.4 — **cancelled 2026-12-24**: merch is
-   store.fun only, so there is no checkout of ours to build
+   store.fun only, so there is no checkout of ours to build. A creator's merch
+   links out to **Store.fun** (PR 154); we take nothing on it
 6. **Brand kit tool** — §4.1b
 7. **Swap and savings graphs, trending filters** — §2b and §5d —
    **shipped and live 2026-12-24** (PR 144): charts, What's moving, less text
@@ -52,9 +53,9 @@ are the only items Claude cannot do.
 | **0.9** | **Domain verification in Resend — DEFERRED, not refused (2026-12-23)** | Asked and answered "Not now". Until the GoDaddy DNS records are added, `EMAIL_FROM_VERIFIED` stays `"false"` and mail goes from `onboarding@resend.dev`, which only delivers to the Resend account owner. So the owner's own mail works — enough for a booking's calendar invite — and **no customer can be emailed at all**. Nothing may be built that depends on reaching a customer by mail; a paid booking has to confirm on its own page, with a reference. Do not report customer notifications as done while this is open. | The user's call, whenever they want it. Nothing is blocked on it except customer mail. |
 | **0.2** | **Titan API keys** | User said they were getting these. | Set each with `cd worker && npx wrangler secret put <NAME>` — **never paste a key into chat**. |
 | **0.10** | **`CALENDLY_TOKEN`** | The booking work needs it. Scopes, all three ticked at creation: `event_types:read` (open times, and looking the event up so the name and slug are never hard-coded), `scheduled_events:write` (the booking itself), `users:read` (our own account URI). Calendly shows the token once only. | `cd worker && npx wrangler secret put CALENDLY_TOKEN` — **never paste it into chat**. Safe to set at any time: nothing reads it yet, so it cannot affect CI or anything live. |
-| **0.11** | **Does the MC price include travel?** | The card promises flights and stay are on us. Customers will now pay up front, before a venue is agreed, so this has to be settled before the price goes live. | A yes or no. |
+| ~~**0.11**~~ | ~~**Does the MC price include travel?**~~ | **Answered 2026-12-24 (PR 154): it does not.** Flights and the hotel are paid separately, so the price on the card is the fee alone. The card's wording has to say so before the price goes live. | Done — nothing needed. |
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
-| **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
+| **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB, and **KYB needs the LLC**, so the card button stays on test keys until the company exists. Nothing else waits on it: the button works, it just cannot take real money. | Form the LLC, then finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
@@ -301,7 +302,9 @@ off, no monthly. The name of each is the user's own choice.
 | Fox | $200 | $400 | $500 |
 | Founder | $500 | $1,000 | $1,200 |
 
-- **Scout** — free. A `<slug>.solquicks.com` subdomain, **every feature**, and
+- **Scout** — free. A free `solquicks.com/c/<name>` address (a
+  `<name>.solquicks.com` one needs wildcard DNS that does not exist yet —
+  §4.4a), **every feature**, and
   **we take 50% of everything the site earns**. The user confirmed
   "everything": swaps, bookings, merch and ads alike.
 - **Pro** — own domain, **Swap free of charge** plus **any three** of the rest.
@@ -488,12 +491,32 @@ The setup flow **offered this and could not do it**. `checkDomain` accepted a
 domain only when the registry said it was free — the one thing a creator's own
 domain never is — so their own name read as "somebody already owns that one"
 and Next stayed disabled. Separately, `sites.domain` was read by nothing: a
-site resolves only by `<slug>.solquicks.com` or `/c/<slug>`, so a domain typed
-at setup was stored and ignored.
+site resolves only by `/c/<slug>`, so a domain typed at setup was stored and
+ignored.
 
-Now: the address step offers **the solquicks.com address alone** (where Scout
-ends), **a domain they already own**, or **buy one through us**, which is on
-the page and switched off.
+Now: the address step offers **the free solquicks.com address** (where Scout
+ends), **a domain they already own**, or **buy one through us**. The last two
+are on the page and **switched off**, because neither would answer yet.
+
+**The address every creator actually gets is `solquicks.com/c/<name>`** —
+corrected 2026-12-25, after the page had promised `<name>.solquicks.com`.
+Nothing resolves there. The wildcard `*.solquicks.com` is registered on the
+hosting project, but **no DNS record exists for it** (`dig` against the
+authoritative nameserver returns nothing), and `originAllowed` is an exact
+allowlist, so the Worker would refuse the origin even if DNS existed.
+Vercel reporting the wildcard as `verified: true` means only that Vercel
+accepts the domain is ours — not that anything points at it.
+
+So every address printed or linked is now the path form: the address step, the
+preview, the Scout plan, the final page, the Worker's `host` field, and the
+**wishlist email**, which had been sending buyers to a dead link. One function
+in the Worker (`siteAddress`) and one on the launch page (`publicAddress`), so
+when wildcard DNS and its certificate exist this changes in two places.
+
+A creator's host whose site **fails to load** no longer falls back to the main
+site. That rendered our own shop, our prices and our wallet at their address,
+with nothing on screen looking wrong. It now says the site cannot load, in
+different words from "no site at this address".
 
 - A domain is **proved by a TXT record** at `_solquicks.<domain>`, with a fresh
   token per claim so a record left by a previous owner cannot prove it for the
@@ -582,7 +605,7 @@ as agreed but not as the user's own words:
 - **Never pay a renewal before the money is in hand.** We are not fronting it.
 - The creator **agrees to the diversion at signup**, not when it happens.
 - If it is still unpaid **at expiry** the domain lapses and the site falls back
-  to `<slug>.solquicks.com` — so the site survives losing the domain.
+  to `solquicks.com/c/<name>` — so the site survives losing the domain.
 
 - [ ] Research what Doma's registrar programme actually requires (see 0.6)
 - [ ] Markup model and pricing
@@ -1055,6 +1078,9 @@ proposer and the payout wallet is cleared, so the new owner is paid.
 
 | PR | State |
 |---|---|
+| [#153](https://github.com/solquicks/solquicks/pull/153) | Checkout, part one — the entitlements table, and `plan` / `swap_pct` / `renewals_included_until` on `sites`. Another session's. Migration **028**. |
+| [#155](https://github.com/solquicks/solquicks/pull/155) | Checkout, part two — each site charged its own plan's rate, **switched off**. Stacked on #153. |
+| [#154](https://github.com/solquicks/solquicks/pull/154) | Travel paid separately, and creator merch linking to Store.fun. Reviewed and passed, not live. |
 | [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's. Now **conflicting** as well as its Secret-scan failure. |
 | [#118](https://github.com/solquicks/solquicks/pull/118) | Dependabot: axios |
 | [#119](https://github.com/solquicks/solquicks/pull/119) | Dependabot: axios |
