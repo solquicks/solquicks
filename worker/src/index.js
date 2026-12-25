@@ -4,7 +4,7 @@
 
 import { handleGameRequest, adminListPending, adminDecidePending } from './game/routes.js';
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
-import { handleCheckoutRequest, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
+import { handleCheckoutRequest, siteRates, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
 import { handleDomainRequest, sweepDomains } from './domains.js';
 
 const DAY_MS = 86400000;
@@ -1549,7 +1549,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'domain-buying-2026-12-25b';
+const BUILD = 'domain-buying-2026-12-25c';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3260,7 +3260,7 @@ const LAUNCH_SOCIALS = [
 ];
 
 const LAUNCH_FEATURES = [
-  { id: 'swap',      name: 'Token Swap', earns: true, live: true,  blurb: 'Every Solana token, routed by Jupiter. You keep three quarters of the fee on every swap, paid to your wallet as the swap lands.' },
+  { id: 'swap',      name: 'Token Swap', earns: true, live: true,  blurb: 'Every Solana token, routed by Jupiter. You keep your plan\'s share of the fee on every swap, paid to your wallet as the swap lands.' },
   { id: 'store',     name: 'Merch',     earns: true,  live: true,  blurb: 'Links to your Store.fun shop, which takes the payment and ships the order.' },
   { id: 'book',      name: 'Bookings',  earns: true,  live: true,  blurb: 'Sell your time — spaces, streams, consulting. Paid in USDC.' },
   { id: 'cleanup',   name: 'Wallet Manager', earns: false, live: true,  blurb: 'Your audience reclaims rent from dead token accounts.' },
@@ -4343,7 +4343,7 @@ async function scanWallet(env, wallet, siteSlug) {
     // relying on a percentage of nothing coming out as nothing.
     ourFee: cleanupPayee.paused ? null : await (async function () {
       const ours = await platformCutFor(env, siteSlug, 100, wallet);
-      return ours ? { to: ours.to, pct: PLATFORM_CUT_PCT } : null;
+      return ours ? { to: ours.to, pct: ours.pct } : null;
     })(),
     pointsPerBurn: BURN_POINTS_PER_ACCOUNT,
     // so the page can show what the reclaimed rent is actually worth
@@ -4476,16 +4476,17 @@ async function payeeState(env, siteSlug) {
 /// So on a creator's storefront the fee does not go through Jupiter at all.
 /// It is charged in SOL instead — the same path this worker already takes for
 /// any pair Jupiter has no fee account for — and appended to the swapper's own
-/// transaction as two plain transfers: three quarters to the wallet the
-/// storefront is already paid at, one quarter to us. One signature, both paid
+/// transaction as two plain transfers: the creator's part to the wallet the
+/// storefront is already paid at, ours to us (a quarter, unless their plan
+/// says otherwise). One signature, both paid
 /// the moment the swap lands, and nothing of the creator's is ever held here.
 ///
 /// The swapper pays the same rate as on solquicks.com itself. A Moon Ranger
 /// still pays half.
-/// Our 1% of a creator's sale.
+/// Our share of a creator's sale: 1% on a paid plan, half on Scout.
 ///
-/// Decided 2026-12-23: one per cent of whatever is on its way to the creator,
-/// on every income type EXCEPT swaps -- those have their own 75/25 split
+/// Decided 2026-12-23: a cut of whatever is on its way to the creator,
+/// on every income type EXCEPT swaps -- those have their own split
 /// above, and charging both would take twice. It is a cut of the creator's
 /// money, not a surcharge: the customer pays the same price either way, and
 /// the order's total never changes shape because of it.
@@ -4494,17 +4495,30 @@ async function payeeState(env, siteSlug) {
 /// recomputed at settlement. The rate could change, our wallet could change,
 /// and the customer must be checked against the terms they were actually
 /// shown.
-const PLATFORM_CUT_PCT = 1;
+///
+/// The rate is the site's own, fixed by the plan it was opened on (siteRates in
+/// checkout.js). It is read when an order is quoted and written onto that order;
+/// settling and refunding read the order, so a plan bought later never reprices
+/// what was already quoted.
+async function siteRatesFor(env, siteSlug) {
+  const row = await env.DB.prepare('SELECT plan, platform_pct, swap_pct FROM sites WHERE slug = ?').bind(siteSlug).first();
+  const rates = siteRates(row);
+  if (row && (rates.cut === null || rates.swap === null)) {
+    await alertOnce(env, 'siterate:' + siteSlug, '⚠️ ' + siteSlug + ' has a rate no plan gives it — plan ' + row.plan +
+      ', ours ' + row.platform_pct + '%, swaps ' + row.swap_pct + '%. We are taking nothing where it is wrong.');
+  }
+  return rates;
+}
 
 /// Integer micro-USDC throughout, and our side floors, so the two parts
 /// always add back to exactly the total and the rounding falls to the
 /// creator rather than to us. On $0.50 our penny rounds to 0.005, which
 /// floors to 5000 micro-USDC; on a total small enough that it floors to
 /// nothing we take nothing rather than a dust transfer.
-function platformCutUnits(totalUnits) {
+function platformCutUnits(totalUnits, pct) {
   const total = Math.floor(Number(totalUnits) || 0);
   if (total <= 0) return 0;
-  return Math.floor((total * PLATFORM_CUT_PCT) / 100);
+  return Math.floor((total * pct) / 100);
 }
 
 /// The terms to write onto an order, or null for no split at all.
@@ -4519,7 +4533,8 @@ function platformCutUnits(totalUnits) {
 ///                      elsewhere, and must never fall back to our wallet
 ///   payee is us        one owner would receive both halves, and the two
 ///                      exact checks could not tell them apart
-///   nothing to take    a total so small our one per cent floors to zero
+///   nothing to take    a total so small our share floors to zero
+///   unknown rate       the site's stored rate is not its plan's
 ///
 /// Paused is deliberately NOT a reason: a paused site takes no orders at all,
 /// so there is no order here to split. The pause check belongs where money
@@ -4549,19 +4564,19 @@ async function platformCutFor(env, siteSlug, totalUnits, buyer) {
   // our own cut, so "our share arrived" could never be told apart from the
   // money going out. We pay the creator in full, like anyone else.
   if (buyer && buyer === ours) return null;
-  const units = platformCutUnits(totalUnits);
+  const pct = (await siteRatesFor(env, siteSlug)).cut;
+  if (!pct) return null;
+  const units = platformCutUnits(totalUnits, pct);
   if (units <= 0) return null;
-  return { units: units, to: ours };
+  return { units: units, to: ours, pct: pct };
 }
-
-const CREATOR_SWAP_SHARE_PCT = 75;
 
 /// Floor our side, so the rounding of an odd total falls to the creator rather
 /// than to us.
-function splitLamports(lamports) {
+function splitLamports(lamports, ourPct) {
   const total = Number(lamports) || 0;
   if (total <= 0) return { ours: 0, creator: 0 };
-  const ours = Math.floor((total * (100 - CREATOR_SWAP_SHARE_PCT)) / 100);
+  const ours = Math.floor((total * ourPct) / 100);
   return { ours: ours, creator: total - ours };
 }
 
@@ -4580,7 +4595,16 @@ async function swapCreatorWallet(env, siteSlug) {
   if (!wallet || wallet === env.TREASURY_WALLET || !isWallet(wallet)) return null;
   // Still a creator storefront while paused, so the fee stays in SOL and the
   // swapper's price does not change shape. Only the creator's share stops.
-  return { wallet: wallet, paused: !!st.paused };
+  // Our part of the fee. If it cannot be read or is not the plan's, we take
+  // nothing and the creator is paid the whole of it. Said out loud, because a
+  // lasting fault would cost us our part of every swap with nobody the wiser.
+  const rates = await siteRatesFor(env, siteSlug).catch(async function (e) {
+    await logError(env, 'siteRates', siteSlug + ': ' + (e && e.message));
+    await alertOnce(env, 'siterateread:' + siteSlug, '⚠️ Could not read the swap rate for ' + siteSlug +
+      '. Its swaps still work, and we are taking nothing from them until it can be read.');
+    return { swap: null };
+  });
+  return { wallet: wallet, paused: !!st.paused, ourPct: rates.swap || 0 };
 }
 
 /// The text of every memo in a parsed transaction.
@@ -10916,7 +10940,6 @@ export default {
           // not from the rate: an order whose split did not arrive records
           // nothing, and a refunded one is not counted at all.
           ourCut: Math.round(tookUnits / 10000) / 100,
-          ourCutPct: PLATFORM_CUT_PCT,
           // Each one says why, because "not shown" and "nothing earned" look
           // identical on a page and mean opposite things.
           notCounted: [
@@ -11721,6 +11744,7 @@ export default {
           .catch(function () { return null; });
         const creatorPayTo = creator ? creator.wallet : null;
         const creatorPaused = !!(creator && creator.paused);
+        const creatorOurPct = creator ? creator.ourPct : 0;
         const fee = holderOrUnknown === UNKNOWN || creatorPayTo ? null : feeAccount;
         const feeBps = fee ? swapFeeBpsFor(holder) : 0;
         const q = new URLSearchParams({
@@ -11761,9 +11785,9 @@ export default {
         // say so rather than leaving it as an unexplained SOL charge.
         //
         // While the storefront is paused their share is not charged at all,
-        // rather than charged and kept by us: the swapper pays our quarter and
+        // rather than charged and kept by us: the swapper pays our part and
         // no more. Pausing is a creator saying stop paying me, not a windfall.
-        const cut = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        const cut = creatorPayTo ? splitLamports(fullFee, creatorOurPct) : { ours: fullFee, creator: 0 };
         const creatorCut = creatorPaused ? 0 : cut.creator;
         const feeLamports = cut.ours + creatorCut;
         const charged = fee || feeLamports > 0;
@@ -11778,7 +11802,7 @@ export default {
           tier: holder,
           feeMint: fee ? fee.mint : feeLamports ? SOL_MINT : null,
           creatorLamports: creatorCut,
-          creatorSharePct: creatorCut ? CREATOR_SWAP_SHARE_PCT : 0,
+          creatorSharePct: creatorCut ? 100 - creatorOurPct : 0,
           slippageBps: slippageBps,
           autoSlippage: auto,
           routeOptions: route.options,
@@ -11808,6 +11832,7 @@ export default {
         ]);
         const creatorPayTo = creator ? creator.wallet : null;
         const creatorPaused = !!(creator && creator.paused);
+        const creatorOurPct = creator ? creator.ourPct : 0;
         const tierUnknown = tierOrUnknown === UNKNOWN_TIER;
 
         // The quote arrives from the browser, so its fee rate is checked against
@@ -11836,10 +11861,10 @@ export default {
           }
         }
         const fullFee = tierUnknown || fee ? 0 : await solFeeLamports(env, quote, entitled);
-        // Three quarters to the storefront, our quarter to the treasury. With
+        // Their part to the storefront, ours to the treasury. With
         // no creator the whole thing stays ours, exactly as before. Paused, the
-        // creator's three quarters are not charged -- see the quote.
-        const split = creatorPayTo ? splitLamports(fullFee) : { ours: fullFee, creator: 0 };
+        // creator's part is not charged -- see the quote.
+        const split = creatorPayTo ? splitLamports(fullFee, creatorOurPct) : { ours: fullFee, creator: 0 };
         const cut = { ours: split.ours, creator: creatorPaused ? 0 : split.creator };
         const ourLamports = cut.ours;
 

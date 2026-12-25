@@ -23,7 +23,7 @@ const codeIn = (msg) => (msg.subject.match(/\b(\d{6})\b/) || [])[1];
 
 const makeSite = (env, slug, w, status = 'live') => env._db.prepare(
   'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
-  "usdc_pct, token_pct, platform_pct, status, created_at) VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, ?, ?)"
+  "usdc_pct, token_pct, platform_pct, status, created_at) VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, ?, ?)"
 ).run(slug, w, slug, 'inv-' + slug, status, Date.now());
 
 // Signs an email address up from scratch and returns its session token.
@@ -598,7 +598,7 @@ section('mail goes out over an ordinary API, with no nameserver move');
     env._db.prepare(
       'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
       "usdc_pct, token_pct, platform_pct, status, created_at) " +
-      "VALUES ('nova', ?, 'Nova', '[]', '[]', 'inv-nova', 100, 0, 10, 'live', ?)"
+      "VALUES ('nova', ?, 'Nova', '[]', '[]', 'inv-nova', 99, 0, 1, 'live', ?)"
     ).run(CREATOR, Date.now());
     const { buyerToken, item } = await listed(env, { site: 'nova' });
     await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item, site: 'nova' } });

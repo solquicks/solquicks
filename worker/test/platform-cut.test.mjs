@@ -3,6 +3,7 @@
 // Both functions are read out of the worker's own source, so the rule tested
 // here is the rule that runs: a copy would drift the moment either changed.
 import fs from 'node:fs';
+import { siteRates } from '../src/checkout.js';
 import { eq, ok, section, finish } from './harness.mjs';
 
 const src = fs.readFileSync('src/index.js', 'utf8');
@@ -15,11 +16,12 @@ const fn = (name) => {
   }
   return src.slice(start, end);
 };
-const PCT = Number(/const PLATFORM_CUT_PCT = (\d+);/.exec(src)[1]);
-const made = new Function('PLATFORM_CUT_PCT', 'isWallet', 'payeeFor',
+const PCT = siteRates({ plan: null, platform_pct: 1, swap_pct: 25 }).cut;
+const made = new Function('isWallet', 'payeeFor', 'siteRatesFor',
   fn('platformCutUnits') + '\n' + fn('platformCutOn') + '\n' + fn('platformCutFor') +
   '\nreturn { platformCutUnits, platformCutOn, platformCutFor };'
-)(PCT, (w) => typeof w === 'string' && w.length > 30, async (env, slug) => env._payees[slug] || null);
+)((w) => typeof w === 'string' && w.length > 30, async (env, slug) => env._payees[slug] || null,
+  async (env) => ({ cut: env._cut === undefined ? PCT : env._cut }));
 const { platformCutUnits, platformCutOn, platformCutFor } = made;
 
 const USDC = (n) => Math.round(n * 1e6);
@@ -28,26 +30,30 @@ const THEIRS = 'Cr8torWa11etAddressThatIsLongEnoughToPass11';
 
 section('the rate');
 eq('one per cent, and nobody has changed it', PCT, 1);
-eq('$200 → $2.00', platformCutUnits(USDC(200)), USDC(2));
-eq('$9.99 → 9.99 cents', platformCutUnits(USDC(9.99)), 99900);
+eq('$200 → $2.00', platformCutUnits(USDC(200), PCT), USDC(2));
+eq('$9.99 → 9.99 cents', platformCutUnits(USDC(9.99), PCT), 99900);
 
 section('rounding falls to the creator, never to us');
 // Our side floors. A cut that rounded up would take a hundredth of a cent
 // more than a creator agreed to on every order that does not divide evenly.
-eq('99 micro-USDC is not enough to take anything', platformCutUnits(99), 0);
-eq('100 micro-USDC is exactly one', platformCutUnits(100), 1);
-eq('199 micro-USDC is still one', platformCutUnits(199), 1);
-eq('nothing is taken from nothing', platformCutUnits(0), 0);
-eq('nor from a negative', platformCutUnits(-500), 0);
+eq('99 micro-USDC is not enough to take anything', platformCutUnits(99, PCT), 0);
+eq('100 micro-USDC is exactly one', platformCutUnits(100, PCT), 1);
+eq('199 micro-USDC is still one', platformCutUnits(199, PCT), 1);
+eq('nothing is taken from nothing', platformCutUnits(0, PCT), 0);
+eq('nor from a negative', platformCutUnits(-500, PCT), 0);
 
 let adds = true, favours = true;
 for (let total = 1; total <= 20000; total += 7) {
-  const ours = platformCutUnits(total);
+  const ours = platformCutUnits(total, PCT);
   if (ours + (total - ours) !== total) adds = false;
   if (ours * 100 > total) favours = false;
 }
 ok('the two parts always add back to the total', adds);
 ok('our side is never more than one per cent', favours);
+
+section('half, for a site on Scout');
+eq('$200 → $100', platformCutUnits(USDC(200), 50), USDC(100));
+eq('an odd total still rounds to the creator', platformCutUnits(3, 50), 1);
 
 section('which storefronts it is switched on for');
 // It ships OFF. Merging the split would otherwise start charging every
@@ -86,5 +92,11 @@ eq('a treasury that is not a wallet',
   await platformCutFor({ TREASURY_WALLET: 'nope', _payees: { 'creator.com': THEIRS } }, 'creator.com', USDC(200)), null);
 eq('another buyer is still split',
   (await platformCutFor(env, 'creator.com', USDC(200), THEIRS)).units, USDC(2));
+
+eq('a site on another rate is quoted that rate',
+  (await platformCutFor({ ...env, _cut: 50 }, 'creator.com', USDC(200))).units, USDC(100));
+eq('and says which', (await platformCutFor({ ...env, _cut: 50 }, 'creator.com', USDC(200))).pct, 50);
+eq('a rate we cannot vouch for takes nothing',
+  await platformCutFor({ ...env, _cut: null }, 'creator.com', USDC(200)), null);
 
 finish();

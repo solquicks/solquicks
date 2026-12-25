@@ -23,7 +23,7 @@ function site(env, slug, w) {
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     "usdc_pct, token_pct, platform_pct, status, created_at) " +
-    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, 'live', ?)"
+    "VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, 'live', ?)"
   ).run(slug, w, slug, 'inv-' + slug, Date.now());
 }
 

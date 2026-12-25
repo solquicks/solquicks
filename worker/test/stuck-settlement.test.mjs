@@ -27,7 +27,7 @@ async function splitShop(slug = 'nova') {
   env._db.prepare(
     'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, ' +
     'usdc_pct, token_pct, platform_pct, status, created_at) ' +
-    "VALUES (?, ?, ?, '[]', '[]', ?, 100, 0, 10, 'live', ?)"
+    "VALUES (?, ?, ?, '[]', '[]', ?, 99, 0, 1, 'live', ?)"
   ).run(slug, CREATOR, slug, 'inv-' + slug, Date.now());
   const token = signIn(env, CREATOR);
   await call(env, 'POST', '/api/site/hours', { token, body: {
