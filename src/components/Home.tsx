@@ -15,7 +15,7 @@ const PLUSHIE_USDC = 40;
 const PARTNERS = ['meteora', 'kast', 'sanctum', 'lulo', 'junglefun', 'superteam'];
 
 const GAMES = [
-  { href: '/games/moon-rangers/', name: 'Moon Rangers FPS', note: '5v5 hero shooter. Earns Fox Points.', img: '/img/home/moon-rangers-eclipse.webp' },
+  { href: '/games/moon-rangers/', name: 'Moon Rangers FPS', note: '5v5 hero shooter. Earns Fox Points.', img: '/img/home/moon-rangers-foxes.webp' },
   { href: '/games/going-postal/', name: 'Going Postal', note: 'Action prototype. Desktop only, mature.', img: '/games/going-postal/preview.webp' },
 ];
 

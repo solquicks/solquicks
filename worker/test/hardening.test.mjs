@@ -62,4 +62,26 @@ section('paths that do not exist (I11)');
     !/path\.startsWith\(|path\.match\(/.test(below.slice(0, below.indexOf('} catch (err)'))));
 }
 
+section('a shop feed that refuses us is reported, and is not an outage');
+{
+  const env = freshEnv({ ADMIN_TOKEN: 'admin-test' });
+  const health = async () => (await call(env, 'GET', '/api/health', { token: 'admin-test' }));
+  const lines = () => env._db.prepare("SELECT COUNT(*) AS n FROM error_log WHERE route = 'store.feed'").get().n;
+  eq('nothing refused, nothing to say', (await health()).body.detail.shopFeed, 'ok');
+  chain.store = () => new Response('{}', { status: 403 });
+  await call(env, 'GET', '/api/store');
+  await call(env, 'GET', '/api/store');
+  chain.store = null;
+  eq('two looks in an hour are one line in the log', lines(), 1);
+  const put = env._db.prepare('INSERT INTO error_log (ts, route, message) VALUES (?, ?, ?)');
+  for (let i = 0; i < 40; i++) put.run(Date.now(), 'store.feed', 'store 403');
+  const shop = await health();
+  eq('the detail still says the feed is refusing', shop.body.detail.shopFeed, 'refused, using kept numbers');
+  eq('it is not counted as errors', shop.body.detail.errorsLastHour, 0);
+  for (let i = 0; i < 26; i++) put.run(Date.now(), 'pay', 'boom');
+  const real = await health();
+  eq('real errors still are', real.body.detail.errorsLastHour, 26);
+  eq('and still fail the check', real.status, 503);
+}
+
 finish();

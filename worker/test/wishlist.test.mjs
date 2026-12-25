@@ -669,8 +669,11 @@ section('mail goes out over an ordinary API, with no nameserver move');
     const { buyerToken, item } = await listed(env, { site: 'nova' });
     await call(env, 'POST', '/api/wishlist/claim', { token: buyerToken, body: { id: item, site: 'nova' } });
     const [claimId, askToken] = linkIn(env._sent[env._sent.length - 1]);
+    // Was https://nova.solquicks.com, which resolves to nothing: the wildcard
+    // is on the hosting project but no DNS record exists for it. An email is
+    // the worst place to put a dead link, so this is the served path form.
     ok('the email points at the creator\'s own storefront',
-      env._sent[env._sent.length - 1].text.includes('https://nova.solquicks.com'),
+      env._sent[env._sent.length - 1].text.includes('https://solquicks.com/c/nova'),
       env._sent[env._sent.length - 1].text.slice(0, 200));
     await call(env, 'POST', '/api/wishlist/address', {
       body: { claim: claimId, token: askToken, name: 'Ada', address1: '1 Main St', city: 'NY', country: 'United States', postalCode: '10007' }

@@ -1,6 +1,6 @@
 // Writes the exact bytes the Metaplex SDK produces for one mint, with fixed
-// stand-in addresses. The browser test replays the same inputs through the
-// hand-written encoder in index.html and demands an identical instruction.
+// stand-in addresses. test/mint-ix.test.mjs replays the same inputs through the
+// hand-written encoder in src/lib/mint.ts and demands an identical instruction.
 // That is what keeps a hand-rolled encoder honest without shipping the SDK.
 import fs from 'node:fs';
 import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';

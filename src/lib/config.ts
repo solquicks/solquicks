@@ -1,4 +1,4 @@
-// Site-wide constants, unchanged from the old index.html.
+// Site-wide constants.
 
 /** The Worker behind every /api call. */
 /** NEXT_PUBLIC_POINTS_API points a local `next dev` at a local `wrangler dev`; unset in every build. */

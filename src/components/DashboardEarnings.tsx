@@ -10,9 +10,9 @@ import {
 //
 // Every number here is money a payment proved arrived. The card's harder job
 // is the other half: saying plainly which of their income it cannot see, so
-// an honest total is not read as the whole story. Merch and the swap share
-// are both real money the creator has; neither is countable from here, and
-// printing them as zero would be worse than leaving them out silently.
+// an honest total is not read as the whole story. The swap share is real money
+// the creator has and cannot be counted from here, and printing it as zero
+// would be worse than leaving it out silently.
 
 const COLOURS: Record<string, string> = {
   bookings: 'var(--orange)',
@@ -22,7 +22,6 @@ const COLOURS: Record<string, string> = {
 };
 
 const NOT_COUNTED: Record<string, string> = {
-  merch: 'merch',
   swaps: 'your swap share',
   cleanup: 'cleanup fees',
 };
@@ -138,9 +137,6 @@ export default function DashboardEarnings({ token, site }: { token: string; site
         </b>
       </div>
 
-      {/* Grouped by why, not strung together: merch is money paid somewhere
-          else, while the swap and cleanup shares are already in the wallet.
-          One sentence covering both would be wrong about one of them. */}
       <p className="cd-quiet cd-not-counted">Not included: {missing(data)}</p>
 
       <div className="cd-months">
@@ -164,9 +160,7 @@ function nowUtc(): string {
 /**
  * The uncounted streams, grouped by why.
  *
- * Grouped rather than strung together: merch is money paid somewhere else,
- * while the swap and cleanup shares are already in the wallet. One sentence
- * covering both would be wrong about one of them.
+ * Grouped so that a stream missing for a different reason gets its own words.
  */
 function missing(data: Earnings): string {
   const whys: string[] = [];

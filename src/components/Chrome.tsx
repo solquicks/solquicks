@@ -17,12 +17,23 @@ export function Footer() {
   );
 }
 
-/** The top of every tab but the front page: the tab's name, and the fox. */
-export function TabHead({ name }: { name: string }) {
+/** The top of every tab but the front page: the tab's name, the fox, and who the page runs on. */
+export function TabHead({ name, partners = [] }: { name: string; partners?: Partner[] }) {
   return (
-    <header className="tab-head">
+    <header className={'tab-head' + (partners.length ? ' credited' : '')}>
       <div className="tab-fox"><img src="/img/home/fox.webp" alt="" width={1394} height={1418} /></div>
       <h1>{name}</h1>
+      {partners.length > 0 && (
+        <p className="tab-by">
+          <span>Powered By:</span>
+          {partners.map((p) => (
+            <a key={p.name} href={p.url} target="_blank" rel="noopener noreferrer">
+              <img src={p.logo} alt="" width={400} height={400} />
+              <b>{p.name}</b>
+            </a>
+          ))}
+        </p>
+      )}
     </header>
   );
 }
@@ -180,7 +191,7 @@ export function Soon({ lead, what, partners, tag = 'Coming soon' }: { lead: stri
             {withList.map((p) => (
               <div className="soon-partner" key={p.name}>
                 <div className="soon-partner-top">
-                  {p.logo && <img className="soon-logo" src={p.logo} alt="" loading="lazy" />}
+                  <img className="soon-logo" src={p.logo} alt="" loading="lazy" />
                   <b>{p.name}</b>
                 </div>
                 {p.what && <span>{p.what}</span>}

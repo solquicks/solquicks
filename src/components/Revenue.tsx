@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { getJson, usd, type RevenueAnswer } from '@/lib/finance';
+import { publicAddress } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { signIn } from '@/lib/wallet/signin';
 
@@ -158,7 +159,7 @@ export default function Revenue({ active, onConnect }: { active: boolean; onConn
               {data.bySite.length > 1 &&
                 data.bySite.map((s) => (
                   <span key={s.site} style={{ display: 'contents' }}>
-                    <dt>{s.site === 'solquicks' ? 'solquicks.com' : s.site + '.solquicks.com'}</dt>
+                    <dt>{s.site === 'solquicks' ? 'solquicks.com' : publicAddress(s.site)}</dt>
                     <dd>{usd(s.usd)}</dd>
                   </span>
                 ))}

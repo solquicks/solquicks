@@ -49,7 +49,7 @@ export interface CreatorSite {
   handle?: string;
   tagline?: string;
   avatar?: string;
-  socials?: { name: string; label: string; href: string }[];
+  socials?: { id?: string; name: string; label: string; href: string }[];
   topTabs: string[];
   moreTabs: string[];
   /** Null: the house look. */
@@ -63,6 +63,8 @@ export interface SiteState {
   creator: CreatorSite | null | undefined;
   /** No site has been claimed at this creator address. */
   noSite: boolean;
+  /** The lookup failed, rather than finding nothing. Different words. */
+  siteFailed: boolean;
 }
 
 let state: SiteState = {
@@ -70,6 +72,7 @@ let state: SiteState = {
   session: { token: null, player: null },
   creator: undefined,
   noSite: false,
+  siteFailed: false,
 };
 
 const listeners = new Set<() => void>();

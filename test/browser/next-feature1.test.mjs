@@ -33,7 +33,7 @@ await new Promise((r) => server.once('listening', r));
 const base = 'http://localhost:' + server.address().port;
 const browser = await chromium.launch();
 
-async function open(path, { live = null, override = null } = {}) {
+async function open(path, { live = null, override = null, siteFail = 0 } = {}) {
   const page = await browser.newPage();
   const errors = [];
   const events = [];
@@ -49,6 +49,12 @@ async function open(path, { live = null, override = null } = {}) {
     if (url.pathname === '/api/wishlist') body = { community: [], owner: [], buying: false };
     if (url.pathname === '/api/banner/event') events.push(JSON.parse(route.request().postData() || '{}'));
     if (url.pathname === '/api/site') {
+      // With a JSON body, deliberately: an error that parses cleanly, carries
+      // no `site`, and so read as "nobody has claimed this name" was the bug.
+      if (siteFail) {
+        return route.fulfill({ status: siteFail, contentType: 'application/json',
+          body: JSON.stringify({ error: 'nope' }) });
+      }
       const slug = url.searchParams.get('slug');
       body = { site: slug === 'ripple' ? RIPPLE : slug === 'quiet' ? EMPTY : null };
     }
@@ -225,9 +231,48 @@ try {
     // starting up can be undone by the router, on a machine slow enough.
     const { page, errors } = await open('/#' + hash);
     await page.waitForSelector('#panel-' + hash + '.active');
-    eq(hash, (await page.textContent('.tab-head')).trim(), name);
+    eq(hash, (await page.textContent('.tab-head h1')).trim(), name);
     eq(hash + ': no page errors', errors.join(' | '), '');
     await page.close();
+  }
+
+  console.log('the header credits who a page runs on, and links to them');
+  const CREDITS = {
+    swap: ['Jupiter https://jup.ag/'], store: ['Store.fun https://store.fun/'], defi: ['Reflect https://reflect.money/'],
+    wishlist: ['Sp3nd https://www.sp3nd.shop/'], mine: ['Sat Rush https://satrush.io/'], travel: ['Nomadz https://nomadz.xyz/'],
+    gacha: ['Slabz https://slabz.com/', 'Collector Crypt https://collectorcrypt.com/'], book: [], games: [],
+  };
+  for (const width of [390, 800, 1440]) {
+    for (const [hash, want] of Object.entries(CREDITS)) {
+      const { page } = await open('/#' + hash);
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForSelector('#panel-' + hash + '.active');
+      await page.waitForFunction(() => [...document.querySelectorAll('.tab-by img')].every((i) => i.complete));
+      const got = await page.evaluate(() => {
+        const head = document.querySelector('.tab-head').getBoundingClientRect();
+        const h1 = document.querySelector('.tab-head h1');
+        const range = document.createRange(); range.selectNodeContents(h1);
+        const name = range.getBoundingClientRect();
+        const by = document.querySelector('.tab-by');
+        const links = [...document.querySelectorAll('.tab-by a')];
+        const box = by && by.getBoundingClientRect();
+        return {
+          links: links.map((a) => a.textContent.trim() + ' ' + a.href),
+          says: by ? by.firstElementChild.textContent : '',
+          safe: links.every((a) => a.target === '_blank' && /noopener/.test(a.rel)),
+          logos: links.every((a) => a.querySelector('img').naturalWidth > 0),
+          clear: !box || (box.right <= head.right && box.bottom <= head.bottom + 1 && (box.left >= name.right || box.top >= h1.getBoundingClientRect().bottom)),
+          middle: box ? Math.abs((box.left + box.right) / 2 - (head.left + head.right) / 2) : 0,
+          fits: document.documentElement.scrollWidth <= innerWidth,
+        };
+      });
+      const at = hash + ' at ' + width + ': ';
+      eq(at + 'the right names and links', got.links.join(), want.join());
+      if (want.length) eq(at + 'says so', got.says, 'Powered By:');
+      eq(at + 'opens safely, logos load, clear of the name, page fits', [got.safe, got.logos, got.clear, got.fits].join(), 'true,true,true,true');
+      if (width === 1440) eq(at + 'in the middle', got.middle < 2, true);
+      await page.close();
+    }
   }
 
   console.log('the turned-over card names every platform');
@@ -262,6 +307,29 @@ try {
     const { page } = await open('/', { override: { sponsor: 'Old', headline: 'Over', url: 'https://old.test', until: '2020-01-01' } });
     await page.waitForSelector('#banner.visible');
     ok('an expired override is not shown', /open for an ad/.test(await page.textContent('#banner-art')));
+    await page.close();
+  }
+  console.log('a shop that cannot be reached is not a name nobody took');
+  for (const status of [500, 429]) {
+    const { page } = await open('/c/ripple', { siteFail: status });
+    await page.waitForSelector('#no-site .soon-lead');
+    const text = await page.evaluate(() => document.querySelector('#no-site').textContent);
+    ok(status + ' says the site cannot load', /can't load right now/.test(text), text.slice(0, 160));
+    ok(status + ' never says the name is unclaimed', !/not been claimed/.test(text), text.slice(0, 160));
+    ok(status + ' does not claim there is no site at the address',
+      !/No site at this address/.test(text), text.slice(0, 160));
+    // The dangerous one: our own shop at their address, our prices and our
+    // wallet, with nothing on screen looking wrong.
+    eq(status + ' does not render my site instead', await page.locator('#site-handle').count(), 0);
+    await page.close();
+  }
+
+  console.log('and a real empty answer still reads as unclaimed');
+  {
+    const { page } = await open('/c/nobody');
+    await page.waitForSelector('#no-site .soon-lead');
+    const text = await page.evaluate(() => document.querySelector('#no-site').textContent);
+    ok('a 200 with no site still says the name is unclaimed', /not been claimed/.test(text), text.slice(0, 160));
     await page.close();
   }
 } finally {

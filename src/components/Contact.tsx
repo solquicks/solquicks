@@ -40,7 +40,7 @@ const Arrow = () => (
 );
 
 /** The Worker only ever stores https, mailto and fixed-platform links; anything else is not rendered. */
-function safeHref(href: string): string | null {
+export function safeHref(href: string): string | null {
   return /^https:\/\//i.test(href) || /^mailto:[^\s@]+@[^\s@]+$/i.test(href) ? href : null;
 }
 
