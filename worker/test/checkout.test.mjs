@@ -276,6 +276,70 @@ section('the scheduled look stays inside the free plan');
   eq('and nobody is left out', all(env, 'plan_orders').filter((o) => o.status === 'paid').length, 25);
 }
 
+section('one order full of junk does not hold up the rest');
+{
+  const env = live({ TELEGRAM_ALERT_TOKEN: 't', TELEGRAM_ALERT_CHAT: 'c' });
+  const bad = [];
+  for (let i = 0; i < 3; i++) {
+    const h = (await hold(env, wallet(600 + i), 'pro')).body;
+    for (let k = 0; k < 120; k++) pay({ from: C, usdc: 1, reference: h.reference });
+    bad.push(h.ref);
+  }
+  const good = (await hold(env, A, 'pro')).body;
+  pay({ from: A, usdc: 100e6, reference: good.reference });
+  advance(3 * MIN);
+  chain.alerts.length = 0;
+  await runScheduled(env); advance(30 * MIN); await runScheduled(env);
+  eq('somebody behind three of them is settled within two runs', order(env, good.ref).status, 'paid');
+  eq('nobody is told yet', chain.alerts.filter((a) => a.includes('than we have read')).length, 0);
+  advance(4 * HOUR);
+  await runScheduled(env); await runScheduled(env);
+  eq('after hours still behind, each is reported once',
+    bad.filter((r) => chain.alerts.filter((a) => a.includes(r) && a.includes('than we have read')).length === 1).length, 3);
+}
+
+section('a buried order is read faster, and never given up on while unread');
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  for (let k = 0; k < 40; k++) pay({ from: C, usdc: 1, reference: h.reference });
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  advance(3 * MIN);
+  let runs = 0;
+  while (runs < 20 && order(env, h.ref).status !== 'paid') { runs++; await runScheduled(env); advance(MIN); }
+  // Forty-one to read. Five calls a run would be eleven runs.
+  ok('calls nobody else needs go to the order still behind', runs <= 4, runs);
+  await runScheduled(env);
+  eq('read to the end, it is no longer marked', order(env, h.ref).behind, 0);
+}
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  for (let k = 0; k < 60; k++) pay({ from: C, usdc: 1, reference: h.reference });
+  pay({ from: A, usdc: 100e6, reference: h.reference });
+  const quiet = (await hold(env, B, 'pro')).body;
+  advance(3 * MIN);
+  await runScheduled(env);
+  eq('it is marked as not read to the end', order(env, h.ref).behind, 1);
+  eq('one with nothing on it is not', order(env, quiet.ref).behind, 0);
+  advance(80 * HOUR);
+  const looked = order(env, quiet.ref).checked_at;
+  for (let i = 0; i < 6; i++) { await runScheduled(env); advance(MIN); }
+  eq('past 72 hours the payment is still found', order(env, h.ref).status, 'paid');
+  eq('and an order that was read to the end is let go', order(env, quiet.ref).checked_at, looked);
+}
+{
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  for (let k = 0; k < 60; k++) pay({ from: C, usdc: 1, reference: h.reference });
+  advance(3 * MIN);
+  await runScheduled(env);
+  advance(31 * 24 * HOUR);
+  const looked = order(env, h.ref).checked_at;
+  await runScheduled(env);
+  eq('after 30 days even that stops', order(env, h.ref).checked_at, looked);
+}
+
 section('late, twice, and switched off in between');
 {
   const env = live();

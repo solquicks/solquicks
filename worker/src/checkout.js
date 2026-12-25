@@ -21,6 +21,14 @@ const INSPECT_LIMIT = 20;
 // A Worker on Cloudflare's free plan may make 50 outside calls per run, and the
 // scheduled run is shared with every other job.
 const SWEEP_CALLS = 16;
+// One order's part of that, so an order somebody has filled with junk cannot
+// make everybody behind it wait.
+const ORDER_CALLS = 5;
+// Still not read to the end after this long: somebody should look.
+const BEHIND_MS = 3 * 60 * MINUTE;
+// An order not read to the end is watched past the 72 hours, or whoever buried
+// it would only have to outlast them. This is where even that stops.
+const BEHIND_WATCH_MS = 30 * 24 * 60 * MINUTE;
 // Nodes can disagree about the last few moments, so nothing newer than this is
 // ever marked as read.
 const READ_LAG_MS = 2 * MINUTE;
@@ -284,7 +292,7 @@ async function settleOrder(d, env, order, budget, hint) {
   for (const s of found.list) {
     const age = s.blockTime ? now - s.blockTime * 1000 : 0;
     if (!s.err && !seen.has(s.signature)) {
-      if (looked >= INSPECT_LIMIT || budget.calls <= 0) break;
+      if (looked >= INSPECT_LIMIT || budget.calls <= 0) { budget.behind = true; break; }
       looked++;
       budget.calls--;
       const r = await settleOne(d, env, order, s.signature, unsure);
@@ -319,15 +327,42 @@ export async function sweepPlanOrders(d, env) {
   // Least recently checked first, so a pile of abandoned orders cannot keep a
   // paid one from ever being looked at. Paid ones stay in for second payments.
   const rows = await env.DB.prepare(
-    'SELECT * FROM plan_orders WHERE total_units > 0 AND created_at > ? ORDER BY checked_at LIMIT 40'
-  ).bind(now - WATCH_MS).all();
+    'SELECT * FROM plan_orders WHERE total_units > 0 AND (created_at > ? OR (behind = 1 AND created_at > ?)) ' +
+    'ORDER BY checked_at LIMIT 40'
+  ).bind(now - WATCH_MS, now - BEHIND_WATCH_MS).all();
   const budget = { calls: SWEEP_CALLS };
+  const again = [];
   for (const o of rows.results || []) {
     // Whoever is left keeps their place in the queue for the next run.
     if (budget.calls <= 1) break;
-    await env.DB.prepare('UPDATE plan_orders SET checked_at = ? WHERE ref = ?').bind(now, o.ref).run();
-    try { await settleOrder(d, env, o, budget); } catch (e) { await d.logError(env, 'planOrder', e && e.message); }
+    if (await sweepOne(d, env, o, budget, ORDER_CALLS, now)) again.push(o.ref);
   }
+  // Everybody has had a turn. What is left goes to the ones still not read to
+  // the end, or a buried order would crawl along while calls went unused.
+  while (again.length && budget.calls > 1) {
+    const o = await env.DB.prepare('SELECT * FROM plan_orders WHERE ref = ?').bind(again.shift()).first();
+    await sweepOne(d, env, o, budget, budget.calls, now);
+  }
+}
+
+/// One order's turn. True if there is more on it than this turn could read.
+async function sweepOne(d, env, o, budget, most, now) {
+  const mine = { calls: Math.min(most, budget.calls) };
+  const had = mine.calls;
+  await env.DB.prepare('UPDATE plan_orders SET checked_at = ? WHERE ref = ?').bind(now, o.ref).run();
+  let failed = false;
+  try { await settleOrder(d, env, o, mine); } catch (e) { failed = true; await d.logError(env, 'planOrder', e && e.message); }
+  budget.calls -= had - mine.calls;
+  const behind = mine.behind ? 1 : 0;
+  // A turn that broke off says nothing about what is left to read.
+  if (!failed && behind !== o.behind) {
+    await env.DB.prepare('UPDATE plan_orders SET behind = ? WHERE ref = ?').bind(behind, o.ref).run();
+  }
+  if (behind && now - o.created_at > BEHIND_MS) {
+    await d.alertOnce(env, 'planbehind:' + o.ref, '⚠️ Plan order ' + o.ref +
+      ' has more transactions on it than we have read yet. If a buyer says they paid, ask them for the signature.');
+  }
+  return !failed && !!behind;
 }
 
 // ── what the page sees ──────────────────────────────────────────────────────

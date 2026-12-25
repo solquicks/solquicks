@@ -776,7 +776,9 @@ CREATE TABLE IF NOT EXISTS plan_orders (
   paid_at INTEGER,
   checked_at INTEGER,
   -- the last payment carrying this reference that was read and dealt with
-  read_to TEXT
+  read_to TEXT,
+  -- 1 while there is more on it than we have read, which keeps it watched
+  behind INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS plan_orders_wallet ON plan_orders (account_wallet, created_at);
 CREATE INDEX IF NOT EXISTS plan_orders_status ON plan_orders (status, hold_until);
