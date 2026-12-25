@@ -225,9 +225,48 @@ try {
     // starting up can be undone by the router, on a machine slow enough.
     const { page, errors } = await open('/#' + hash);
     await page.waitForSelector('#panel-' + hash + '.active');
-    eq(hash, (await page.textContent('.tab-head')).trim(), name);
+    eq(hash, (await page.textContent('.tab-head h1')).trim(), name);
     eq(hash + ': no page errors', errors.join(' | '), '');
     await page.close();
+  }
+
+  console.log('the header credits who a page runs on, and links to them');
+  const CREDITS = {
+    swap: ['Jupiter https://jup.ag/'], store: ['Store.fun https://store.fun/'], defi: ['Reflect https://reflect.money/'],
+    wishlist: ['Sp3nd https://www.sp3nd.shop/'], mine: ['Sat Rush https://satrush.io/'], travel: ['Nomadz https://nomadz.xyz/'],
+    gacha: ['Slabz https://slabz.com/', 'Collector Crypt https://collectorcrypt.com/'], book: [], games: [],
+  };
+  for (const width of [390, 800, 1440]) {
+    for (const [hash, want] of Object.entries(CREDITS)) {
+      const { page } = await open('/#' + hash);
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForSelector('#panel-' + hash + '.active');
+      await page.waitForFunction(() => [...document.querySelectorAll('.tab-by img')].every((i) => i.complete));
+      const got = await page.evaluate(() => {
+        const head = document.querySelector('.tab-head').getBoundingClientRect();
+        const h1 = document.querySelector('.tab-head h1');
+        const range = document.createRange(); range.selectNodeContents(h1);
+        const name = range.getBoundingClientRect();
+        const by = document.querySelector('.tab-by');
+        const links = [...document.querySelectorAll('.tab-by a')];
+        const box = by && by.getBoundingClientRect();
+        return {
+          links: links.map((a) => a.textContent.trim() + ' ' + a.href),
+          says: by ? by.firstElementChild.textContent : '',
+          safe: links.every((a) => a.target === '_blank' && /noopener/.test(a.rel)),
+          logos: links.every((a) => a.querySelector('img').naturalWidth > 0),
+          clear: !box || (box.right <= head.right && box.bottom <= head.bottom + 1 && (box.left >= name.right || box.top >= h1.getBoundingClientRect().bottom)),
+          middle: box ? Math.abs((box.left + box.right) / 2 - (head.left + head.right) / 2) : 0,
+          fits: document.documentElement.scrollWidth <= innerWidth,
+        };
+      });
+      const at = hash + ' at ' + width + ': ';
+      eq(at + 'the right names and links', got.links.join(), want.join());
+      if (want.length) eq(at + 'says so', got.says, 'Powered By:');
+      eq(at + 'opens safely, logos load, clear of the name, page fits', [got.safe, got.logos, got.clear, got.fits].join(), 'true,true,true,true');
+      if (width === 1440) eq(at + 'in the middle', got.middle < 2, true);
+      await page.close();
+    }
   }
 
   console.log('the turned-over card names every platform');
