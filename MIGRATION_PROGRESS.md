@@ -1,5 +1,9 @@
 # solquicks.com → Next.js — MIGRATION_PROGRESS.md
 
+> **Finished 2026-12-22.** The old page (`index.html`, `js/`, `css/`) is gone. What it showed and sent is kept in
+> `test/browser/reference/*.json`, which the browser tests compare the site with (see `test/browser/reference.mjs`).
+> The rest of this file is the record of the move.
+
 Task: `prompts/6-nextjs-website-migration.md` (in the moon-rangers-fps repo).
 Branch: `nextjs-migration`, checked out as a **separate folder**: `~/Developer/solquicks.com-nextjs`
 (a git worktree, so the other session working in `~/Developer/solquicks.com` on `main` is never disturbed).

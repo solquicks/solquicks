@@ -1,11 +1,12 @@
 // Feature 9 (Moon Rangers on-chain staking, ?devnet=1): pick Rangers, stake
-// them through the program, then unstake. Old page vs new build: the screens,
+// them through the program, then unstake. Checked against the answers saved in reference/: the screens,
 // the alerts, and every transaction handed to the wallet, byte for byte.
 // Nothing is sent; the RPC is stubbed and the test wallet only records.
 //
 //   npm run build:static && node test/browser/next-feature9.test.mjs
 
 import { start, open, connect, text, ok, eq, done } from './next-harness.mjs';
+import { reference } from './reference.mjs';
 
 const env = await start();
 const NOW = Date.now();
@@ -70,21 +71,19 @@ try {
   for (const failMint of [false, true]) {
     const label = failMint ? 'a failed transaction' : 'stake then unstake';
     console.log(label);
-    const old = await run(env.OLD, failMint);
     const neu = await run(env.NEW, failMint);
+    const old = reference(label, neu);
     // Deliberate fix: when every transaction failed, the old page left "Staking 2 of 2…" up for good.
     if (failMint) {
-      ok(label + ': the old page left a stale "Staking 2 of 2…"', old.r[1].includes('Staking 2 of 2'), old.r[1]);
       ok(label + ': status goes back to ready', neu.r[1].includes('"status":"Ready to stake"'), neu.r[1]);
       old.r[1] = old.r[1].replace('Staking 2 of 2…', 'Ready to stake');
     }
-    for (let i = 0; i < old.r.length; i++) if (!eq(label + ': ' + old.r[i].split(' ')[0] + ' same as old', neu.r[i], old.r[i]) && process.env.SHOW) console.log('     old:', old.r[i]);
-    eq(label + ': alerts same as old', JSON.stringify(neu.dialogs), JSON.stringify(old.dialogs));
+    for (let i = 0; i < old.r.length; i++) if (!eq(label + ': ' + old.r[i].split(' ')[0] + ' as saved', neu.r[i], old.r[i]) && process.env.SHOW) console.log('     saved:', old.r[i]);
+    eq(label + ': alerts as saved', JSON.stringify(neu.dialogs), JSON.stringify(old.dialogs));
     eq(label + ': transactions signed', neu.signed.length + '/' + old.signed.length, failMint ? '2/2' : '4/4');
-    for (let i = 0; i < old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the old one', JSON.stringify(neu.signed[i]), JSON.stringify(old.signed[i]));
+    for (let i = 0; i < old.signed.length; i++) eq(label + ': transaction ' + (i + 1) + ' byte for byte the saved one', JSON.stringify(neu.signed[i]), JSON.stringify(old.signed[i]));
     eq(label + ': no off-chain stake calls on devnet', neu.posts.filter((p) => /stake/.test(p)).join(','), '');
     eq(label + ': no page errors', neu.errors.join(' | '), '');
-    if (process.env.TX_OUT && !failMint) (await import('node:fs')).writeFileSync(process.env.TX_OUT, JSON.stringify(Object.fromEntries(old.signed.map((t, i) => [['stake1', 'stake2', 'unstake1', 'unstake2'][i], { old: t, new: neu.signed[i] }]))));
     ok(label + ': something was asked of the wallet', neu.signed.length > 0);
   }
 } finally {

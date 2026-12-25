@@ -15,12 +15,7 @@ import { vercelHeaders } from './vercel-headers.mjs';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname);
 
-// Static site files moved into public/ for the Next.js build (the old
-// index.html stays at the root as the reference). Look in both places.
-const siteFile = (rel) => {
-  const atRoot = path.join(ROOT, rel);
-  return fs.existsSync(atRoot) ? atRoot : path.join(ROOT, 'public', rel);
-};
+const siteFile = (rel) => path.join(ROOT, 'public', rel);
 const WORKER = 'https://solquicks-points.solquicks-45c.workers.dev';
 const WALLET = '6N1NhZc8CAk3eZYyRWMkKXAqZrV8LSycURz2aMhmUhAd';
 
@@ -37,7 +32,7 @@ const CLEAN = Object.fromEntries((VERCEL.rewrites || [])
 
 const server = http.createServer((req, res) => {
   const rel = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const file = siteFile(rel === '/' ? 'index.html' : (CLEAN[rel] || rel));
+  const file = siteFile(CLEAN[rel] || rel);
   if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, { ...vercelHeaders(VERCEL, rel), 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);

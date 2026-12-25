@@ -7,8 +7,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const root = new URL('..', import.meta.url);
-// Static files live in public/ on the Next.js branch; the old index.html and
-// js/ stay at the root. Look in both places.
+// The site itself imports the npm package, which tsc checks; launch.js is the
+// page that loads this bundle.
 const read = (p) => {
   try { return readFileSync(new URL(p, root), 'utf8'); }
   catch (e) { return readFileSync(new URL('public/' + p, root), 'utf8'); }
@@ -27,7 +27,7 @@ if (!sdk) {
   process.exit(1);
 }
 
-for (const page of ['js/app.js', 'launch.js']) {
+for (const page of ['launch.js']) {
   const used = new Set([...read(page).matchAll(/\bSDK\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
   if (!used.size) {
     console.error(page + ': found no SDK.x calls; has the loader been renamed?');

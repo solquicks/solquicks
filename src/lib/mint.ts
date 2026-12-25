@@ -6,11 +6,9 @@ import { rpc } from './solana';
 import { anchorDiscriminator } from './stake';
 import { getState } from './store';
 
-// The soulbound collectible mint, ported unchanged from the old page. One
-// Candy Guard mint_v1, encoded by hand: thirteen fixed accounts and two derived
-// ones. test/browser/site.test.mjs checks the old page's encoder against bytes
-// from Metaplex's own SDK (mint-ix.fixture.json); the new page is checked
-// byte for byte against the old one.
+// The soulbound collectible mint. One Candy Guard mint_v1, encoded by hand:
+// thirteen fixed accounts and two derived ones. test/mint-ix.test.mjs checks
+// it against bytes from Metaplex's own SDK (mint-ix.fixture.json).
 
 export interface MintInput {
   candyMachine: string;

@@ -1038,17 +1038,17 @@ export default function Moon({ active, onConnect, onSwitch }: { active: boolean;
 
   let cost: React.ReactNode = '';
   if (picked.size === 0) {
-    cost = data.staked.length ? data.staked.length + ' staked · earning ' + data.staked.length * 100 + ' / day' : '';
+    cost = data.staked.length ? data.staked.length + ' staked · earning ' + (data.staked.length * STAKE_RATE_PER_DAY).toLocaleString() + ' / day' : '';
   } else if (data.feeLamports > 0) {
     cost = (
       <>
-        Stake {picked.size} · <strong>{((data.feeLamports * picked.size) / 1e9).toFixed(3)} SOL</strong> · +{picked.size * 100} pts/day
+        Stake {picked.size} · <strong>{((data.feeLamports * picked.size) / 1e9).toFixed(3)} SOL</strong> · +{(picked.size * STAKE_RATE_PER_DAY).toLocaleString()} pts/day
       </>
     );
   } else {
     cost = (
       <>
-        Stake {picked.size} · <strong>+{picked.size * 100} pts/day</strong>
+        Stake {picked.size} · <strong>+{(picked.size * STAKE_RATE_PER_DAY).toLocaleString()} pts/day</strong>
       </>
     );
   }
