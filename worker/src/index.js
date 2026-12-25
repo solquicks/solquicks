@@ -148,7 +148,35 @@ const CREATOR_ORIGIN_ROUTES = new Set([
   '/api/store',
   '/api/swap/tokens',
   '/api/swap/prices',
+  // Asked for tab by tab in review, rather than guessed from route names.
+  // The page frame itself calls these two on every creator page, so without
+  // them a shop that otherwise loads has a dead banner and reports nothing.
+  '/api/banner/live',
+  '/api/banner/event',
+  // What the Book tab reads before anyone has committed to anything.
+  '/api/booking/brief',
+  '/api/banner/rates',
 ]);
+
+/*
+ * What is deliberately NOT here, from the same tab-by-tab read:
+ *
+ * - Fox Points, Moon Rangers, Games, Savings and the Wishlist. Each is a
+ *   solquicks.com feature a creator may switch on, and each reads or moves
+ *   something belonging to the person rather than to the shop -- points,
+ *   staked Rangers, a delivery address. They stay on solquicks.com, which is
+ *   the sign-in design's call, not a gap here.
+ * - The swap beyond its two public price reads. Building a swap from a
+ *   creator's page is the same risk as section 8's payment, and it deserves
+ *   its own decision rather than arriving as a side effect of this list.
+ * - Everything a purchase needs after checkout: the watch routes and
+ *   /api/pay/. Those come with the sign-in change, where the buying routes
+ *   themselves are -- allowing half a checkout would take an order and then
+ *   hang.
+ *
+ * None of these is refused by accident. A creator who turns one of those
+ * tabs on today gets it on their .solquicks.com address, which still works.
+ */
 
 /// A host that could plausibly be ours to look up. Checked before any read.
 ///
@@ -241,6 +269,14 @@ async function creatorOriginAllowed(env, origin) {
  * places write this table their own way. Hosts are normalised and checked
  * here, never taken as given: these strings become an allowlist.
  */
+/*
+ * Callers pass the bare domain alone today, and that is deliberate rather
+ * than an oversight: it is the host we tell a creator to point at us, and for
+ * a bought domain it is the only one the site is served from, since www is
+ * attached as a redirect to it. The tick-boxes that would let a creator ask
+ * for www as well are not built. Writing www speculatively would list an
+ * origin we may not serve, and an allowlist should name what is true now.
+ */
 async function setSiteHosts(env, slug, domain, hosts) {
   const clean = [];
   for (const raw of Array.isArray(hosts) ? hosts : []) {
@@ -254,9 +290,22 @@ async function setSiteHosts(env, slug, domain, hosts) {
   const now = Date.now();
   const writes = [env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(slug)];
   for (const host of clean) {
+    // The proof is checked by the INSERT itself, not by the caller.
+    //
+    // Found in review, and it was a real hole: the insert is keyed on host
+    // and was unconditional, so a second site claiming the same name -- which
+    // it may do, since an unproved claim reserves nothing -- could take the
+    // row from the site that had actually proved it and knock a working shop
+    // offline. Worse, it would then own that origin.
+    //
+    // SELECT ... WHERE verified makes the row appear only while this slug
+    // really has that domain proved. A caller that gets it wrong writes
+    // nothing instead of writing somebody else's host.
     writes.push(env.DB.prepare(
-      'INSERT OR REPLACE INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)'
-    ).bind(slug, domain, host, now));
+      'INSERT OR REPLACE INTO site_hosts (slug, domain, host, created_at)' +
+      ' SELECT ?, ?, ?, ? FROM sites' +
+      ' WHERE slug = ? AND domain = ? AND domain_verified_at IS NOT NULL'
+    ).bind(slug, domain, host, now, slug, domain));
   }
   await env.DB.batch(writes);
   // After the write lands, not inside it: a batch cannot clear an in-memory
@@ -4029,7 +4078,7 @@ function checkoutDeps(ctx) {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
     verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT,
-    siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved,
+    siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved, setSiteHosts,
     waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
   };
@@ -7782,7 +7831,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { setSiteHosts, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -10802,7 +10851,14 @@ export default {
           'SELECT domain, domain_proof, domain_verified_at FROM sites WHERE slug = ?'
         ).bind(site).first();
         if (!row || !row.domain) return json(request, env, { error: 'no domain to check' }, 400);
-        if (row.domain_verified_at) return json(request, env, { ok: true, domain: row.domain, verified: true });
+        if (row.domain_verified_at) {
+          // Already proved, so nothing to check -- but this is also the only
+          // way back for a domain proved before the allowlist existed, or one
+          // whose host write failed. Pressing Check again repairs it rather
+          // than leaving a proved domain that silently will not load.
+          await setSiteHosts(env, site, row.domain, [row.domain]);
+          return json(request, env, { ok: true, domain: row.domain, verified: true });
+        }
 
         // A domain stored before proofs existed has none, and this route would
         // otherwise tell its creator to publish the word "null". Issue one now
@@ -10863,6 +10919,11 @@ export default {
           return json(request, env, { ok: false, verified: false, status: 'changed',
             reason: 'that domain changed while we were checking it — try again' });
         }
+        // Proving the domain is what makes the origin real, so the allowlist
+        // row is written here. Without this the creator proves their domain,
+        // points it at us, and the browser still refuses every call the page
+        // makes -- which is the exact fault this was all meant to fix.
+        await setSiteHosts(env, site, row.domain, [row.domain]);
         return json(request, env, { ok: true, domain: row.domain, verified: true });
       }
 

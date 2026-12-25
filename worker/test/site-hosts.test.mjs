@@ -14,7 +14,8 @@
 //
 //   node worker/test/site-hosts.test.mjs
 
-import { freshEnv, call, ok, eq, finish, wallet, advance } from './harness.mjs';
+import { chain, freshEnv, call, signIn, ok, eq, finish, wallet, advance } from './harness.mjs';
+import { _internals } from '../src/index.js';
 
 const env = freshEnv();
 const now = Date.now();
@@ -134,6 +135,96 @@ for (const [path, why] of [
   // Without the join this would be a stale row nobody remembered to delete,
   // which is a stranger's domain left as an allowed origin.
   ok('a host whose site moved on is refused', allow(res) === null, String(allow(res)));
+}
+
+// --- from proof to a working shop, with nothing written by hand ---
+//
+// Every test above seeds site_hosts directly, which proves the allowlist
+// reads correctly and proves nothing at all about whether a row ever gets
+// written. Review caught exactly that: a site with a proved domain and no
+// row had its own origin refused, so the feature did not work end to end
+// while the suite was green. This one goes the whole way.
+{
+  const owner = wallet(7);
+  const token = await signIn(env, owner);
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct) ' +
+    " VALUES ('fresh', ?, 'fresh', '[]', '[]', 'c-fresh', 'live', ?, 99, 0, 1)"
+  ).run(owner, now);
+
+  const claim = await call(env, 'POST', '/api/site/domain', {
+    token, body: { site: 'fresh', domain: 'fresh.example' },
+  });
+  eq('the creator claims a domain', claim.status, 200);
+
+  const beforeProof = await call(env, 'GET', '/api/site?slug=fresh', { origin: 'https://fresh.example' });
+  eq('an unproved domain is not an allowed origin', allow(beforeProof), null);
+
+  chain.dns = () => [claim.body.record.value];
+  const proved = await call(env, 'POST', '/api/site/domain/check', { token, body: { site: 'fresh' } });
+  eq('the record proves it', proved.body.verified, true);
+
+  const after = await call(env, 'GET', '/api/site?slug=fresh', { origin: 'https://fresh.example' });
+  eq('and the shop now loads on its own domain', allow(after), 'https://fresh.example');
+
+  // Pressing Check again on an already-proved domain repairs a missing row,
+  // which is the only way back for a domain proved before any of this.
+  env._db.prepare("DELETE FROM site_hosts WHERE slug = 'fresh'").run();
+  advance(61 * 1000);
+  eq('a lost row means a refused origin',
+    allow(await call(env, 'GET', '/api/site?slug=fresh', { origin: 'https://fresh.example' })), null);
+  await call(env, 'POST', '/api/site/domain/check', { token, body: { site: 'fresh' } });
+  advance(61 * 1000);
+  eq('and checking again puts it back',
+    allow(await call(env, 'GET', '/api/site?slug=fresh', { origin: 'https://fresh.example' })),
+    'https://fresh.example');
+}
+
+// --- a rival claimant cannot take a proved host ---
+//
+// The insert is keyed on host, and was unconditional. A second site may
+// claim a name that somebody else has already proved -- an unproved claim
+// reserves nothing -- so an unconditional INSERT OR REPLACE let the rival
+// take the row and knock the real shop offline. Found in review; nothing
+// could reach it, because there was no caller at the time.
+{
+  const rival = wallet(8);
+  const rivalToken = await signIn(env, rival);
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct) ' +
+    " VALUES ('rival', ?, 'rival', '[]', '[]', 'c-rival', 'live', ?, 99, 0, 1)"
+  ).run(rival, now);
+  await call(env, 'POST', '/api/site/domain', {
+    token: rivalToken, body: { site: 'rival', domain: 'fresh.example' },
+  });
+
+  // Through the API the rival gets nowhere: it cannot prove a name somebody
+  // else holds, so it never reaches the write at all.
+  chain.dns = () => [];
+  await call(env, 'POST', '/api/site/domain/check', { token: rivalToken, body: { site: 'rival' } });
+  eq('the rival cannot prove a name another site holds',
+    env._db.prepare("SELECT slug FROM site_hosts WHERE host = 'fresh.example'").get().slug, 'fresh');
+
+  // And straight at the helper, which is the only way to reach the guard.
+  //
+  // Worth being exact about why: with the callers as they stand the rival
+  // cannot get here, because proving is refused for a name another site has
+  // proved. So the SQL guard is defence in depth, not a live patch -- and a
+  // test driven through the API would pass with the guard removed, which is
+  // the sort of test that reassures without checking anything. I know,
+  // because the first version of this was one: taking the guard out left it
+  // green. This calls setSiteHosts directly, the way the next caller added
+  // to this codebase might, and fails without the guard.
+  await _internals.setSiteHosts(env, 'rival', 'fresh.example', ['fresh.example']);
+  const holder = env._db.prepare("SELECT slug FROM site_hosts WHERE host = 'fresh.example'").get();
+  eq('an unproved site cannot take the row even calling directly', holder && holder.slug, 'fresh');
+
+  advance(61 * 1000);
+  eq('and the real shop still loads',
+    allow(await call(env, 'GET', '/api/site?slug=fresh', { origin: 'https://fresh.example' })),
+    'https://fresh.example');
 }
 
 finish();
