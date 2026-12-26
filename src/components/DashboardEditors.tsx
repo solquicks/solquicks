@@ -6,6 +6,7 @@ import {
   saveHours, saveService, siteOptions,
   type Brand, type Feature, type Font, type Hours, type Service, type Site,
 } from '@/lib/dashboard';
+import { BrandKitBuilder } from './BrandKit';
 
 // The forms behind each row of "Edit my site".
 //
@@ -361,9 +362,11 @@ export function BrandEditor({ token, site, onSaved, onClose }: EditorProps) {
   return (
     <Shell title="Colours and typeface" onClose={onClose} error={error} busy={busy}
       onSave={() => void save(b)} saveLabel="Use these colours">
+      <BrandKitBuilder onUse={(kit) => setB({ ...b, ...kit })} />
       <p className="cd-quiet">
-        Four colours and a typeface. The rest of the site is worked out from them, so it stays
-        readable whatever you pick — and we refuse a pair nobody could read.
+        Or set the four colours and the typeface yourself. The rest of the site is worked out
+        from them, so it stays readable whatever you pick — and we refuse a pair nobody could
+        read.
       </p>
       {ROLES.map((r) => (
         <Field key={r.k} label={r.label} hint={r.hint}>

@@ -103,6 +103,14 @@ function originAllowed(origin, env) {
   return exact.indexOf(origin) >= 0;
 }
 
+/// A creator's own domain, resolved for THIS request and remembered here.
+///
+/// Keyed on the request object rather than passed down, because corsHeaders()
+/// is called from roughly a hundred places and threading an extra argument
+/// through all of them is a hundred chances to miss one -- and the one that
+/// is missed is a creator's shop that silently will not load.
+const CREATOR_ORIGIN = new WeakMap();
+
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin');
   const h = {
@@ -113,8 +121,200 @@ function corsHeaders(request, env) {
     // answer to another.
     'Vary': 'Origin'
   };
-  if (originAllowed(origin, env)) h['Access-Control-Allow-Origin'] = origin;
+  // Our own hosts, or a creator's domain that this request already proved.
+  // Never a lookup from in here: this is synchronous and must stay so.
+  if (originAllowed(origin, env) || CREATOR_ORIGIN.get(request) === origin) {
+    h['Access-Control-Allow-Origin'] = origin;
+  }
   return h;
+}
+
+/// The only routes a creator's own domain may call.
+///
+/// A literal list, not a prefix. Every entry is a public read a shopfront
+/// needs with no session: who the site is, what it sells, what it charges.
+/// Nothing here carries a session, moves money, or changes a site.
+///
+/// A prefix rule would have been shorter and wrong. `/api/site` is a public
+/// read; `/api/site/edit` and `/api/site/payout` are not, and they live under
+/// the same prefix. Spelling them out means a route added later is refused
+/// until somebody deliberately adds it, which is the safe direction to fail.
+const CREATOR_ORIGIN_ROUTES = new Set([
+  '/api/site',
+  '/api/launch/features',
+  '/api/booking/types',
+  '/api/booking/slots',
+  '/api/bundle/types',
+  '/api/store',
+  '/api/swap/tokens',
+  '/api/swap/prices',
+  // Asked for tab by tab in review, rather than guessed from route names.
+  // The page frame itself calls these two on every creator page, so without
+  // them a shop that otherwise loads has a dead banner and reports nothing.
+  '/api/banner/live',
+  '/api/banner/event',
+  // What the Book tab reads before anyone has committed to anything.
+  '/api/booking/brief',
+  '/api/banner/rates',
+]);
+
+/*
+ * What is deliberately NOT here, from the same tab-by-tab read:
+ *
+ * - Fox Points, Moon Rangers, Games, Savings and the Wishlist. Each is a
+ *   solquicks.com feature a creator may switch on, and each reads or moves
+ *   something belonging to the person rather than to the shop -- points,
+ *   staked Rangers, a delivery address. They stay on solquicks.com, which is
+ *   the sign-in design's call, not a gap here.
+ * - The swap beyond its two public price reads. Building a swap from a
+ *   creator's page is the same risk as section 8's payment, and it deserves
+ *   its own decision rather than arriving as a side effect of this list.
+ * - Everything a purchase needs after checkout: the watch routes and
+ *   /api/pay/. Those come with the sign-in change, where the buying routes
+ *   themselves are -- allowing half a checkout would take an order and then
+ *   hang.
+ *
+ * None of these is refused by accident. A creator who turns one of those
+ * tabs on today gets it on their .solquicks.com address, which still works.
+ */
+
+/// A host that could plausibly be ours to look up. Checked before any read.
+///
+/// Anyone can put anything in an Origin header, and a database read per
+/// made-up host is a way in: caching the misses does not bound it, because
+/// every new invention is a fresh read and a fresh cache entry. This site has
+/// already lost an afternoon to too many D1 reads, so the cheap string tests
+/// come first and the database only sees what survives them.
+const ORIGIN_HOST_RE = /^(?=.{4,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,24}$/;
+
+function creatorOriginHost(origin) {
+  if (!origin || origin.length > 300) return null;
+  let url;
+  try { url = new URL(origin); } catch (e) { return null; }
+  // https only, and no port: a page served over http, or on a port, is not a
+  // creator's shop as we attach it.
+  if (url.protocol !== 'https:' || url.port) return null;
+  // An Origin is scheme://host[:port] and nothing else. Anything with a path
+  // was not sent by a browser.
+  if (url.pathname !== '/' || url.search || url.hash) return null;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (!ORIGIN_HOST_RE.test(host)) return null;
+  if (ourOwnHost(host)) return null;   // handled by ALLOWED_ORIGINS, not here
+  return host;
+}
+
+/// Per-isolate memory of which hosts are allowed. Capped, because the keys
+/// come from strangers.
+const ORIGIN_CACHE = new Map();
+const ORIGIN_CACHE_MS = 60 * 1000;
+const ORIGIN_CACHE_MAX = 500;
+
+/// Forget a host, so un-proving a domain takes effect in this isolate at
+/// once rather than up to a minute later.
+function forgetOrigin(host) {
+  if (host) ORIGIN_CACHE.delete(String(host).toLowerCase());
+}
+
+/**
+ * Is this origin a creator's proved, live domain?
+ *
+ * The join does the work: a host is only allowed while the site still claims
+ * the domain it was ticked under, that domain is still proved, and the site
+ * is still live. Clearing the proof, changing the domain or failing the
+ * weekly re-check stops every host of that domain with no second cleanup to
+ * forget -- and forgetting that cleanup would leave a stranger's domain as an
+ * allowed origin, which is the whole risk.
+ *
+ * `status = 'live'` and nothing about pausing: a paused site has stopped
+ * taking money, it has not been unpublished. Refusing it here would tell the
+ * visitor the shop cannot load, which is false and the worst reading of a
+ * billing state.
+ */
+async function creatorOriginAllowed(env, origin) {
+  const host = creatorOriginHost(origin);
+  if (!host) return null;
+
+  const now = Date.now();
+  const hit = ORIGIN_CACHE.get(host);
+  if (hit && hit.until > now) return hit.slug;
+
+  let row;
+  try {
+    row = await env.DB.prepare(
+      'SELECT h.slug AS slug FROM site_hosts h' +
+      ' JOIN sites s ON s.slug = h.slug AND s.domain = h.domain' +
+      " WHERE h.host = ? AND s.domain_verified_at IS NOT NULL AND s.status = 'live'"
+    ).bind(host).first();
+  } catch (e) {
+    // A failed read is not a "no". Storing it as one would take a creator's
+    // site off the air for a minute over a blip in the database.
+    return null;
+  }
+
+  const slug = row && row.slug ? row.slug : null;
+  // Misses are cached too, under the same cap, or a flood of invented hosts
+  // reaches the database once per request each.
+  if (ORIGIN_CACHE.size >= ORIGIN_CACHE_MAX) {
+    const oldest = ORIGIN_CACHE.keys().next();
+    if (!oldest.done) ORIGIN_CACHE.delete(oldest.value);
+  }
+  ORIGIN_CACHE.set(host, { slug, until: now + ORIGIN_CACHE_MS });
+  return slug;
+}
+
+/**
+ * Replace the hosts a site is served from.
+ *
+ * Exported for whoever owns the tick-boxes and for the buying flow, so no two
+ * places write this table their own way. Hosts are normalised and checked
+ * here, never taken as given: these strings become an allowlist.
+ */
+/*
+ * Callers pass the bare domain alone today, and that is deliberate rather
+ * than an oversight: it is the host we tell a creator to point at us, and for
+ * a bought domain it is the only one the site is served from, since www is
+ * attached as a redirect to it. The tick-boxes that would let a creator ask
+ * for www as well are not built. Writing www speculatively would list an
+ * origin we may not serve, and an allowlist should name what is true now.
+ */
+async function setSiteHosts(env, slug, domain, hosts) {
+  const clean = [];
+  for (const raw of Array.isArray(hosts) ? hosts : []) {
+    const host = String(raw || '').trim().toLowerCase().replace(/\.$/, '');
+    if (!ORIGIN_HOST_RE.test(host) || ourOwnHost(host)) continue;
+    // A host has to belong to the domain it is proved under, or proving one
+    // name would let a creator claim any other.
+    if (host !== domain && host !== 'www.' + domain) continue;
+    if (clean.indexOf(host) < 0) clean.push(host);
+  }
+  const now = Date.now();
+  const writes = [env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(slug)];
+  for (const host of clean) {
+    // The proof is checked by the INSERT itself, not by the caller.
+    //
+    // Found in review, and it was a real hole: the insert is keyed on host
+    // and was unconditional, so a second site claiming the same name -- which
+    // it may do, since an unproved claim reserves nothing -- could take the
+    // row from the site that had actually proved it and knock a working shop
+    // offline. Worse, it would then own that origin.
+    //
+    // SELECT ... WHERE verified makes the row appear only while this slug
+    // really has that domain proved. A caller that gets it wrong writes
+    // nothing instead of writing somebody else's host.
+    writes.push(env.DB.prepare(
+      'INSERT OR REPLACE INTO site_hosts (slug, domain, host, created_at)' +
+      ' SELECT ?, ?, ?, ? FROM sites' +
+      ' WHERE slug = ? AND domain = ? AND domain_verified_at IS NOT NULL'
+    ).bind(slug, domain, host, now, slug, domain));
+  }
+  await env.DB.batch(writes);
+  // After the write lands, not inside it: a batch cannot clear an in-memory
+  // cache, and dropping it first would let a racing read put the old answer
+  // straight back.
+  for (const host of clean) forgetOrigin(host);
+  forgetOrigin(domain);
+  forgetOrigin('www.' + domain);
+  return clean;
 }
 
 function json(request, env, body, status = 200) {
@@ -3653,6 +3853,10 @@ async function recheckDomains(env) {
       if (forHowLong >= DOMAIN_UNKNOWN_MAX_MS) {
         if (await touch(', domain_verified_at = NULL, domain_unknown_since = NULL', [])) {
           dropped += 1;
+          // The join already refuses these hosts; this only shortens the
+          // window in this isolate from a minute to nothing.
+          forgetOrigin(row.domain);
+          forgetOrigin('www.' + row.domain);
           await alert(env, '🔌 ' + row.domain + ' has not answered a lookup in ' +
             Math.round(forHowLong / 86400000) + ' days, so it has stopped serving ' + row.slug +
             '. Its nameservers look dead. Tell the creator before they notice themselves.');
@@ -3682,6 +3886,8 @@ async function recheckDomains(env) {
       continue;
     }
     if (await touch(', domain_verified_at = NULL, domain_misses = ?, domain_unknown_since = NULL', [misses])) {
+      forgetOrigin(row.domain);
+      forgetOrigin('www.' + row.domain);
       dropped += 1;
       await alert(env, '🔌 A domain stopped proving itself — ' + row.domain +
         ' no longer carries the record for ' + row.slug + ', on two looks in a row, so it has ' +
@@ -3872,7 +4078,7 @@ function checkoutDeps(ctx) {
   return {
     json, getSession, signInFirst, rateLimited, tooMany, tokenMatches, alert, logError,
     verifyInvoice, retryableLookup, paymentRpc, alertOnce, newReference, newId, refCode, usdcMint: USDC_MINT,
-    siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved,
+    siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved, setSiteHosts,
     waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
   };
@@ -7625,7 +7831,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { setSiteHosts, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -7704,14 +7910,26 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '');
 
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
-    }
-
     try {
       // The front door: refuse a flood before it touches the database.
       const ip = ipKey(request.headers.get('CF-Connecting-IP'));
       if (await edgeRefused(env.RL_GATE, 'gate:' + ip)) return tooMany(request, env);
+
+      // A creator's own domain, on the handful of public reads a shopfront
+      // needs. After the flood gate and only for listed routes, so an
+      // invented Origin cannot buy a database read; before the preflight is
+      // answered, because an OPTIONS that says yes while the GET says no is
+      // still a broken shop, and that is the half that gets forgotten.
+      if (CREATOR_ORIGIN_ROUTES.has(path)) {
+        const origin = request.headers.get('Origin');
+        if (origin && !originAllowed(origin, env)) {
+          if (await creatorOriginAllowed(env, origin)) CREATOR_ORIGIN.set(request, origin);
+        }
+      }
+
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+      }
 
       // public routes are limited by IP before any work is done
       if (path === '/api/img' || path === '/api/leaderboard' ||
@@ -10574,10 +10792,19 @@ export default {
         // Disconnecting is always allowed: a creator who has lost a domain
         // must not be stuck pointing at it.
         if (!name) {
-          await env.DB.prepare(
-            'UPDATE sites SET domain = NULL, domain_proof = NULL, domain_verified_at = NULL, ' +
-            'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
-          ).bind(site).run();
+          const had = await env.DB.prepare('SELECT host FROM site_hosts WHERE slug = ?').bind(site).all();
+          await env.DB.batch([
+            env.DB.prepare(
+              'UPDATE sites SET domain = NULL, domain_proof = NULL, domain_verified_at = NULL, ' +
+              'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
+            ).bind(site),
+            env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(site),
+          ]);
+          // After the write, never inside it: a database batch cannot clear
+          // an in-memory cache. Elsewhere the 60-second life of an entry is
+          // the bound; here, where somebody has just disconnected a domain,
+          // it stops now.
+          for (const r of (had && had.results) || []) forgetOrigin(r.host);
           return json(request, env, { ok: true, domain: null });
         }
         if (!SITE_HOST_RE.test(name)) return json(request, env, { error: 'that is not a domain name' }, 400);
@@ -10592,10 +10819,19 @@ export default {
         // A new token every time it is claimed, so an old record left in DNS
         // from a previous owner of the name cannot prove it for the new one.
         const proof = newDomainProof();
-        await env.DB.prepare(
-          'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL, ' +
-          'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
-        ).bind(name, proof, site).run();
+        const previous = await env.DB.prepare('SELECT host FROM site_hosts WHERE slug = ?').bind(site).all();
+        await env.DB.batch([
+          env.DB.prepare(
+            'UPDATE sites SET domain = ?, domain_proof = ?, domain_verified_at = NULL, ' +
+            'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
+          ).bind(name, proof, site),
+          // The old hosts were ticked against the old name. The allowlist
+          // join already ignores them, so this is tidying rather than the
+          // safeguard -- but a row that outlives its meaning is the kind of
+          // thing somebody later reads as permission.
+          env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(site),
+        ]);
+        for (const r of (previous && previous.results) || []) forgetOrigin(r.host);
         return json(request, env, {
           ok: true, domain: name, verified: false,
           record: { type: 'TXT', host: DOMAIN_PROOF_HOST + '.' + name, value: DOMAIN_PROOF_PREFIX + proof },
@@ -10615,7 +10851,14 @@ export default {
           'SELECT domain, domain_proof, domain_verified_at FROM sites WHERE slug = ?'
         ).bind(site).first();
         if (!row || !row.domain) return json(request, env, { error: 'no domain to check' }, 400);
-        if (row.domain_verified_at) return json(request, env, { ok: true, domain: row.domain, verified: true });
+        if (row.domain_verified_at) {
+          // Already proved, so nothing to check -- but this is also the only
+          // way back for a domain proved before the allowlist existed, or one
+          // whose host write failed. Pressing Check again repairs it rather
+          // than leaving a proved domain that silently will not load.
+          await setSiteHosts(env, site, row.domain, [row.domain]);
+          return json(request, env, { ok: true, domain: row.domain, verified: true });
+        }
 
         // A domain stored before proofs existed has none, and this route would
         // otherwise tell its creator to publish the word "null". Issue one now
@@ -10676,6 +10919,11 @@ export default {
           return json(request, env, { ok: false, verified: false, status: 'changed',
             reason: 'that domain changed while we were checking it — try again' });
         }
+        // Proving the domain is what makes the origin real, so the allowlist
+        // row is written here. Without this the creator proves their domain,
+        // points it at us, and the browser still refuses every call the page
+        // makes -- which is the exact fault this was all meant to fix.
+        await setSiteHosts(env, site, row.domain, [row.domain]);
         return json(request, env, { ok: true, domain: row.domain, verified: true });
       }
 
