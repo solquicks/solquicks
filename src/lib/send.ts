@@ -195,6 +195,13 @@ async function ensureUsdcAccount(to: string): Promise<TransactionInstruction | n
   });
 }
 
+/** Sends a customer their money back, to a wallet that may have closed its USDC account since. */
+export async function refundUsdc(to: string, units: number): Promise<string> {
+  const make = await ensureUsdcAccount(to);
+  const send = await usdcTransferIx(to, units);
+  return sendInstructions(make ? [make, send] : [send]);
+}
+
 /**
  * Pays an order in ONE transaction, split if the quote says so.
  *

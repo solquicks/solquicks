@@ -15,6 +15,7 @@ import {
 import DashboardAttention from './DashboardAttention';
 import DashboardDomain from './DashboardDomain';
 import DashboardTakeover from './DashboardTakeover';
+import DashboardRefunds from './DashboardRefunds';
 import DashboardEarnings from './DashboardEarnings';
 import DashboardWallets from './DashboardWallets';
 
@@ -131,6 +132,8 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
       )}
 
       {error && <div className="sw-card cd-card"><div className="cd-note">{error}</div></div>}
+
+      {token && active && <DashboardRefunds token={token} onConnect={onConnect} />}
 
       {token && sites && <DashboardDomain token={token} sites={sites} onChanged={load} />}
 

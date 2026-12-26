@@ -5,6 +5,8 @@
 // TAKEOVER_LIVE stops tokens being added and votes being acted on. The program
 // address is a setting because the program is not on mainnet yet.
 
+import { handleTakeoverRefunds, sweepTakeoverRefunds } from './takeover-refunds.js';
+
 const HOUR = 3600000;
 const CLASSIC = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
@@ -141,6 +143,11 @@ export async function applyPassed(d, env, token) {
     moved++;
     await d.alert(env, '🗳️ Community takeover — ' + token.site_slug + ' now belongs to ' + p.proposer);
   }
+  // The site has moved whatever happens here, and the sweep tries again.
+  if (moved) {
+    try { await sweepTakeoverRefunds(d, env, token.site_slug); }
+    catch (e) { await d.logError(env, 'takeover refunds', token.site_slug + ': ' + (e && e.message)); }
+  }
   // Others leaving can carry a vote over the line with nothing on chain to say
   // so. Anybody can record it on the site's page, but only until it ends.
   for (const p of pool.proposals) {
@@ -159,6 +166,8 @@ export async function applyPassed(d, env, token) {
 function won(p, pool) { return p.yes > 0n && p.yes * 100n >= pool.staked * PASS_PERCENT; }
 
 export async function sweepTakeovers(d, env) {
+  try { await sweepTakeoverRefunds(d, env); }
+  catch (e) { await d.logError(env, 'takeover refunds', e && e.message); }
   if (!takeoverLive(env)) return;
   // Ten a run, a different ten each time, so no site waits behind the rest.
   const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM site_tokens').first();
@@ -190,6 +199,7 @@ async function tokenProblem(d, env, mint) {
 export async function handleTakeoverRequest(path, request, env, d, slug, body) {
   const say = function (b, status) { return d.json(request, env, b, status); };
   const route = request.method + ' ' + path;
+  if (route === 'GET /api/takeover/refunds' || route === 'POST /api/takeover/refunds/returned') return handleTakeoverRefunds(route, request, env, d, body);
   if (['GET /api/takeover', 'POST /api/takeover/token', 'POST /api/takeover/check'].indexOf(route) < 0) return null;
   if (!takeoverLive(env)) return route === 'GET /api/takeover' ? say({ live: false }) : say({ error: 'takeovers are not open yet' }, 503);
   if (!slug) return say({ error: 'which site?' }, 400);
