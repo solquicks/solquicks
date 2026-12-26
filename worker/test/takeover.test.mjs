@@ -154,6 +154,9 @@ section('a vote that passed');
   await check(env); await sweep(env);
   eq('a vote is applied once, ever', row(env).wallet, EVE);
   eq('and seeing it again is not an error', env._db.prepare("SELECT COUNT(*) AS n FROM error_log WHERE route = 'takeover'").get().n, 0);
+  await pool({ count: 3, passed: 2 }); await vote(2, { by: FAN, yes: 99, opened: sec(), passed: sec(), number: 2 });
+  await check(env);
+  eq('taken again, it is kept when the last owner bought it', row(env).wallet + kept().owned_since, FAN + soldAt);
 }
 
 section('a founder who sees it coming');
@@ -223,7 +226,6 @@ section('votes from before the owner agreed');
   await pool({ count: 3, passed: 3 }); await vote(2, { yes: 99, opened: sec() - 60, passed: sec(), number: 3 });
   await check(env);
   eq('a later one does', row(env).wallet, FAN);
-  eq('and keeps when the last owner bought it', kept().owned_since, soldAt);
 }
 
 section('several passes');
