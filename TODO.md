@@ -806,6 +806,50 @@ proposer and the payout wallet is cleared, so the new owner is paid.
 
 ---
 
+## 5e — Moon Rangers FPS
+
+From the FPS session, the user's choices of 2026-12-25. The game lives under
+`public/games/moon-rangers/` and ships on its own, separate from the site work
+above.
+
+**Live 2026-12-25** ([#167](https://github.com/solquicks/solquicks/pull/167)):
+bot difficulty, the final kill replay, licensed music. Neon Japan maps with day
+and night, and the repolished guns, followed in
+[#169](https://github.com/solquicks/solquicks/pull/169).
+
+**Built and waiting on the user** — private games, tournaments, voice chat. All
+three are finished and reviewed. They need the paid Cloudflare plan, then the
+user's yes to the relay key and to starting the game server.
+
+**Next, and required before anything after it:** the phone and controller test.
+
+**Later:** legendary fox costumes (drawings approved first); fixes that come out
+of the phone and controller test; practice range; survival mode with bosses; a
+third map (moon base or alien jungle); medals and gun camos; seasons; Gun Game,
+Capture the Flag, Search and Destroy; a short tutorial; fox emotes and victory
+poses; moon events; tournament trophies and holder extras (looks only). Public
+online play is last.
+
+**On hold:** betting Fox Points, which needs legal advice; the Steam version.
+
+---
+
+## 5f — Decided 2026-12-25
+
+Settled by the user today. Recorded here so nobody re-opens them.
+
+- **Scout swaps are 50%.**
+- **The 1% share is approved to switch on.** A small payment test from a phone
+  stays on the user's own list.
+- **Moving a domain to another company is free.**
+- **From 30 days before a domain expires**, unpaid renewals come out of that
+  site's sales, and only up to what is owed.
+- **Unfinished orders are cancelled and refunded after a takeover.**
+- **Sign-ups for Resend, Cloudflare and Vercel Pro are next week**, Resend
+  first.
+
+---
+
 ## 6 — Shipped since this list was written
 
 | What | PR |

@@ -243,6 +243,85 @@ function creatorRouteAllowed(path) {
   return CREATOR_ORIGIN_ROUTES.has(path) || PAY_REF_RE.test(path);
 }
 
+/**
+ * Routes where a creator-domain request must name its own site, and routes
+ * where it must name a row belonging to it.
+ *
+ * Found in review, and it was the serious one: a session signed in on
+ * ripple.example could POST /api/banner/hold with site "other" and get a 200,
+ * and leaving the site out entirely meant solquicks.com. The session was
+ * scoped to an origin and to a set of routes, and then the handler took the
+ * site from the body, so the scope decided WHICH CALLS were allowed and
+ * nothing decided WHOSE SHOP they acted on. A stolen domain could have taken
+ * orders against any other creator, or against us.
+ *
+ * Checked centrally rather than in each handler. There are forty-six callers
+ * of siteOf() and four order tables, and a rule that has to be remembered in
+ * every one of them is a rule that will be missed -- which is the same
+ * reasoning as putting the session check inside getSession.
+ */
+const CREATOR_SITE_REQUIRED = new Set([
+  '/api/banner/rates', '/api/banner/hold', '/api/banner/watch',
+  '/api/booking/hold', '/api/bundle/hold',
+]);
+
+/** Tables a payment reference can belong to, each carrying its site. */
+const REF_TABLES = ['bookings', 'cart_groups', 'banner_bookings', 'bundles'];
+
+/**
+ * Hold a creator-domain request to its own shop.
+ *
+ * Returns a Response to refuse with, or null to carry on. Only ever called
+ * for a request already established as coming from a creator's proved domain
+ * with a session, so solquicks.com is untouched by it.
+ */
+async function creatorShopGate(request, env, path, slug) {
+  const url = new URL(request.url);
+
+  // Whatever site the request names, in the query or the body, must be this
+  // one. Read from a clone so the handler still gets its body.
+  let named = url.searchParams.get('site');
+  if (!named && request.method === 'POST') {
+    try {
+      const copy = await request.clone().json();
+      if (copy && typeof copy === 'object' && copy.site) named = String(copy.site);
+    } catch (e) { named = named || null; }
+  }
+  if (named && String(named).trim().toLowerCase() !== slug) {
+    return json(request, env, { error: 'that is not this shop' }, 403);
+  }
+  // Missing is refused too, where the route acts on a shop: with no site the
+  // handlers fall back to solquicks.com, so silence was a way of naming us.
+  if (!named && CREATOR_SITE_REQUIRED.has(path)) {
+    return json(request, env, { error: 'that is not this shop' }, 403);
+  }
+
+  // A reference identifies a row, and the row has a site of its own. Without
+  // this, banner/creative and the confirm routes take a ref alone and would
+  // act on another shop's order.
+  const ref = url.searchParams.get('ref')
+    || (PAY_REF_RE.test(path) ? null : path.split('/').slice(3).find((x) => /^[A-Z]{2,3}-/.test(x)))
+    || await (async () => {
+      if (request.method !== 'POST') return null;
+      try {
+        const copy = await request.clone().json();
+        return copy && copy.ref ? String(copy.ref) : null;
+      } catch (e) { return null; }
+    })();
+  if (ref) {
+    for (const table of REF_TABLES) {
+      const row = await env.DB.prepare(
+        'SELECT site_slug FROM ' + table + ' WHERE ref = ?'
+      ).bind(ref).first().catch(function () { return null; });
+      // A row with no site is one of ours, which is not this shop either.
+      if (row && (row.site_slug || null) !== slug) {
+        return json(request, env, { error: 'that is not this shop' }, 403);
+      }
+    }
+  }
+  return null;
+}
+
 /// A host that could plausibly be ours to look up. Checked before any read.
 ///
 /// Anyone can put anything in an Origin header, and a database read per
@@ -396,12 +475,48 @@ function randomToken() {
 // signature shown to a user is plainly dated and only good for the five
 // minutes its nonce lives. Derived from the nonce's own expiry, so nothing
 // new is stored.
-function signInMessage(wallet, nonce, expires) {
-  return 'solquicks.com wants you to sign in.\n\n' +
-    'This proves you own this wallet. It is free and does not move any funds.\n\n' +
+/**
+ * What the wallet shows the person before they sign.
+ *
+ * `site` is the creator's host when the sign-in was started on their own
+ * domain, and null on solquicks.com. Getting this wrong is not cosmetic:
+ * review found that a creator's domain was shown, word for word, the message
+ * that mints a full seven-day solquicks.com session -- so a stolen domain's
+ * server could ask for a nonce, show that exact message to a real visitor,
+ * and be handed the whole account. Naming the domain does not stop a forged
+ * Origin, and section 4b is honest that nothing here does. What it stops is
+ * us teaching customers that a solquicks.com message is a normal thing to
+ * see on somebody else's site, which is the habit the attack relies on.
+ */
+function signInMessage(wallet, nonce, expires, site) {
+  const head = site
+    ? site + ' wants you to sign in.\n\n' +
+      'This is for buying on ' + site + ' only. It does not sign you in to ' +
+      'solquicks.com or open your account there.\n\n'
+    : 'solquicks.com wants you to sign in.\n\n' +
+      'This proves you own this wallet. It is free and does not move any funds.\n\n';
+  return head +
     'Wallet: ' + wallet + '\n' +
     'Nonce: ' + nonce + '\n' +
     'Issued at: ' + new Date(expires - NONCE_TTL_MS).toISOString();
+}
+
+/**
+ * Sign-in from a creator's own domain, off until somebody turns it on.
+ *
+ * Asked for in review, and it is the right shape: the design says the table
+ * of which wallets warn on a domain mismatch gets filled in before this
+ * ships, and that table is still empty. The whole guarantee of Sign In With
+ * Solana is worth exactly what the wallets implement, and nobody has tested
+ * which do. With the switch off no creator-domain nonce is issued and no such
+ * session opens anything, so the code can land and be reviewed while the
+ * answer to that question is still being found out.
+ *
+ * Checked when the nonce is issued AND in getSession, so turning it off also
+ * stops sessions that were minted while it was on.
+ */
+function creatorSignInLive(env) {
+  return String(env.CREATOR_SIGNIN_LIVE || '').toLowerCase() === 'true';
 }
 
 /// Ten minutes. Short on purpose: both wallets are expected to be in front of
@@ -617,6 +732,14 @@ const CREATOR_SESSION_OK = new Set([
   // An advertiser buying that site's banner slot. rates reads the session
   // too, to price what this buyer would pay.
   '/api/banner/rates', '/api/banner/hold', '/api/banner/creative', '/api/banner/confirm',
+  // Collecting what has already been paid for. Found in review and the
+  // reasoning behind it is the one I keep having to relearn: both routes were
+  // allowed through to the Worker but not allowed to read a session, so a
+  // customer who had paid got "sign in with the wallet that booked this" and
+  // had no way to give the brief or redeem the bundle they owned. Taking
+  // somebody's money and then refusing them the thing is worse than refusing
+  // the sale, and it would have been found by a buyer, not by us.
+  '/api/booking/brief', '/api/bundle/redeem',
   // Ending a session is always safe, and a session nobody can end is worse.
   // This one reaches the session through the gate rather than in its own
   // handler, which is exactly the shape that was missed before.
@@ -667,6 +790,10 @@ async function getSession(request, env) {
   // live, or the site claims a different name, its sessions stop opening
   // anything. Section 6 deletes them too -- this is what makes forgetting to
   // survivable rather than fatal.
+  // Checked here as well as at the nonce, so turning the switch off stops
+  // sessions that were minted while it was on rather than leaving them to
+  // run out. A switch that only stops new sign-ins is not an off switch.
+  if (!creatorSignInLive(env)) return null;
   const slug = await creatorOriginAllowed(env, made);
   if (!slug || slug !== row.site_slug) return null;
   return row.wallet;
@@ -3988,9 +4115,17 @@ async function recheckDomains(env) {
     const touch = async (sets, args) => {
       // When the write un-proves the domain, the sessions it minted go in the
       // same batch (section 6). Batched rather than run after, so there is no
-      // moment where the proof is gone and the tokens still work -- and
-      // conditioned on the same WHERE, so a claim that moved underneath us
-      // takes neither half.
+      // moment where the proof is gone and the tokens still work.
+      //
+      // The delete is NOT conditioned on the update's WHERE, and the comment
+      // here used to claim it was -- caught in review. It deletes this site's
+      // sessions by slug even when the claim moved underneath us and the
+      // update therefore changed nothing. That is deliberate now I have
+      // looked at it properly: if the claim moved, those sessions were minted
+      // against a domain this site no longer holds, so they should go either
+      // way. The failure it could cause is somebody being signed out of a
+      // shop they can sign back into; the failure the other way round is a
+      // token outliving the proof it was granted under.
       const ends = / domain_verified_at = NULL/.test(sets);
       const update = env.DB.prepare(
         'UPDATE sites SET domain_checked_at = ?' + sets +
@@ -8001,7 +8136,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { setSiteHosts, getSession, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { setSiteHosts, getSession, ownsSite, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -8096,7 +8231,20 @@ export default {
       if (creatorRouteAllowed(path)) {
         const origin = request.headers.get('Origin');
         if (origin && !originAllowed(origin, env)) {
-          if (await creatorOriginAllowed(env, origin)) CREATOR_ORIGIN.set(request, origin);
+          const onSite = await creatorOriginAllowed(env, origin);
+          if (onSite) {
+            CREATOR_ORIGIN.set(request, origin);
+            // Hold the request to that shop before any handler runs. Done
+            // here, not in the handlers, because the site arrives in three
+            // different ways -- the query, the body, and a reference naming a
+            // row -- and a rule spread across forty-six call sites is a rule
+            // that gets missed.
+            const auth = request.headers.get('Authorization') || '';
+            if (auth.startsWith('Bearer ')) {
+              const refused = await creatorShopGate(request, env, path, onSite);
+              if (refused) return refused;
+            }
+          }
         }
       }
 
@@ -13530,15 +13678,21 @@ export default {
         // it at redemption instead and the choice of what the signature is
         // worth is made after they have already signed it.
         const asked = request.headers.get('Origin');
-        const fromSite = asked && !originAllowed(asked, env)
-          ? await creatorOriginAllowed(env, asked) : null;
-        if (asked && !originAllowed(asked, env) && !fromSite) {
-          return json(request, env, { error: 'not found' }, 404);
+        const elsewhere = asked && !originAllowed(asked, env);
+        const fromSite = elsewhere ? await creatorOriginAllowed(env, asked) : null;
+        if (elsewhere && !fromSite) return json(request, env, { error: 'not found' }, 404);
+        // Off by default: no creator-domain sign-in is minted until somebody
+        // turns the switch on, which waits on knowing which wallets warn.
+        if (fromSite && !creatorSignInLive(env)) {
+          return json(request, env, { error: 'signing in here is not switched on yet' }, 403);
         }
         await env.DB.prepare(
           'INSERT INTO nonces (nonce, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
         ).bind(nonce, wallet, nonceExpires, fromSite ? asked : null, fromSite).run();
-        return json(request, env, { nonce, message: signInMessage(wallet, nonce, nonceExpires) });
+        // The host, not the origin: what a person recognises is the name they
+        // typed, and the scheme is noise in a wallet dialog.
+        const forHost = fromSite ? new URL(asked).hostname : null;
+        return json(request, env, { nonce, message: signInMessage(wallet, nonce, nonceExpires, forHost) });
       }
 
       // ── step 2: exchange a signature for a session ──
@@ -13570,7 +13724,14 @@ export default {
         await env.DB.prepare('DELETE FROM nonces WHERE nonce = ?').bind(nonce).run();
 
         let ok = false;
-        try { ok = await verifySignature(wallet, signInMessage(wallet, nonce, row.expires), signature); } catch (e) { ok = false; }
+        // Verified against the message for the origin the nonce was ISSUED
+        // for, not for the one redeeming it. They are already required to
+        // match above, and taking it from the row means the signature is
+        // checked against exactly what the person was shown.
+        const signedFor = row.origin ? new URL(row.origin).hostname : null;
+        try {
+          ok = await verifySignature(wallet, signInMessage(wallet, nonce, row.expires, signedFor), signature);
+        } catch (e) { ok = false; }
         if (!ok) return json(request, env, { error: 'signature did not verify' }, 401);
 
         const token = randomToken();
@@ -13582,6 +13743,13 @@ export default {
         await env.DB.prepare(
           'INSERT INTO sessions (token, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
         ).bind(token, wallet, expires, onSite ? row.origin : null, onSite).run();
+        // A creator's domain is told who signed in and nothing else. The full
+        // answer carries Fox Points, the last fifty events, stake and staked
+        // mints -- an account summary that a shop has no business reading and
+        // a stolen domain even less. Found in review; I had returned the same
+        // body to both, which is the kind of thing that is invisible until
+        // somebody reads the response rather than the route list.
+        if (onSite) return json(request, env, { token, expires, wallet });
         return json(request, env, { token, expires, player: await playerState(env, wallet) });
       }
 

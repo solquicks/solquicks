@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // A session knows where it was made, and a creator's domain gets a narrow one.
 //
 // `sessions` used to be (token, wallet, expires): any token opened any route.
@@ -18,7 +19,9 @@ import { freshEnv, call, ok, eq, finish, wallet, advance } from './harness.mjs';
 import fs from 'node:fs';
 import { _internals } from '../src/index.js';
 
-const env = freshEnv();
+// The switch is on for this suite. There is a test below for what
+// happens with it off, which is the state it ships in.
+const env = freshEnv({ CREATOR_SIGNIN_LIVE: 'true' });
 const now = Date.now();
 const OURS = 'https://solquicks.com';
 const THEIRS = 'https://ripple.example';
@@ -226,6 +229,216 @@ for (const [path, method, why] of [
   ]) {
     eq('refused: ' + why, allow(await call(env, 'GET', path, { origin: PAYS })), null);
   }
+}
+
+// --- every origin route that reads a session may read one ---
+//
+// Asked for in review, and it is the test that would have caught my mistake
+// without anybody reading the router. Twice now a route list here has been
+// wrong because I built it by searching for a path and reading what followed,
+// and the first place a path appears is the public rate-limit block near the
+// top, not the handler. So this does not read my lists at all: it reads the
+// source, finds every route a creator's domain may call, bounds each handler
+// at the next route test, and asks whether the handler reads a session. If it
+// does, it must also be allowed to -- otherwise the Worker takes the call and
+// then tells the caller to sign in, which is what happened to booking/brief
+// and bundle/redeem.
+{
+  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  // Strip comments first: an apostrophe in prose reads as a quote and pulled
+  // "a creator's time" in as a route the first time I did this.
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+  const listOf = (name) => {
+    const at = code.indexOf('const ' + name + ' = new Set([');
+    const end = code.indexOf('])', at);
+    return new Set((code.slice(at, end).match(/'(\/api\/[^']+)'/g) || [])
+      .map((q) => q.slice(1, -1)));
+  };
+  const mayCall = listOf('CREATOR_ORIGIN_ROUTES');
+  const mayRead = listOf('CREATOR_SESSION_OK');
+  ok('the route lists were found in the source', mayCall.size > 10 && mayRead.size > 5,
+    mayCall.size + ' callable, ' + mayRead.size + ' may read a session');
+
+  // Every place the router tests a path, in order, so each handler can be
+  // bounded at the start of the next one instead of a guessed length.
+  const bounds = [];
+  const test = /if \(path === '(\/api\/[^']+)'/g;
+  let m;
+  while ((m = test.exec(code))) bounds.push([m.index, m[1]]);
+
+  const bodyOf = (route) => {
+    // The LAST test for a path is its handler; an earlier one is a gate, and
+    // reading the first is how I got this wrong twice.
+    const mine = bounds.filter(([, name]) => name === route);
+    if (!mine.length) return null;
+    const [from] = mine[mine.length - 1];
+    const next = bounds.find(([at]) => at > from);
+    return code.slice(from, next ? next[0] : from + 6000);
+  };
+
+  const refused = [];
+  const optional = [];
+  for (const route of mayCall) {
+    if (mayRead.has(route)) continue;
+    const body = bodyOf(route);
+    if (!body || !/getSession|ownsRow|ownsSite/.test(body)) continue;
+    // The distinction that matters is not "does it read a session" but "does
+    // it REFUSE without one". A route that reads one and carries on (the
+    // types routes take it to show the Moon Rangers discount, which only
+    // applies on our own site anyway) is fine getting null. A route that
+    // answers signInFirst takes the call and then tells a paying customer to
+    // sign in, which is what happened to booking/brief and bundle/redeem.
+    if (/signInFirst|signIn: true/.test(body)) refused.push(route);
+    else optional.push(route);
+  }
+  eq('no callable route refuses a session it is not allowed to read',
+    refused.join(', ') || 'none', 'none');
+  // Not a failure, but said out loud rather than silently skipped, so the
+  // next person knows these were looked at and judged safe.
+  ok('and the routes that read one optionally are only the price ones',
+    optional.every((r) => /\/types$/.test(r)), optional.join(', ') || 'none');
+}
+
+// --- a shop session is held to its own shop ---
+//
+// The hole review actually walked through, and the worst of the four: signed
+// in on ripple.example, POST /api/banner/hold with site "other" returned 200,
+// and leaving the site out meant solquicks.com. The session was scoped to an
+// origin and to a set of routes, and then the handler read the site from the
+// body -- so the scope decided which calls were allowed and nothing decided
+// whose shop they acted on. A stolen domain could have taken orders against
+// any other creator, or against us.
+{
+  // Its own proved domain: the section 6 test above disconnected
+  // ripple.example, so without this the gate never runs and every assertion
+  // below passes for the wrong reason. It did, on the first run.
+  const MINE = 'https://held.example';
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+    " VALUES ('held', ?, 'held', '[]', '[]', 'c-held', 'live', ?, 99, 0, 1, 'held.example', 'p3', ?)"
+  ).run(wallet(4), now, now);
+  env._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+    .run('held', 'held.example', 'held.example', now);
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct) ' +
+    " VALUES ('other', ?, 'other', '[]', '[]', 'c-other', 'live', ?, 99, 0, 1)"
+  ).run(wallet(5), now);
+  session('t-held', HOUSE, MINE, 'held');
+
+  const ad = { weeks: 1, name: 'n', contact: 'c' };
+  for (const [body, why] of [
+    [{ ...ad, site: 'other' }, 'another creator\u2019s shop'],
+    [{ ...ad }, 'no site at all, which used to mean solquicks.com'],
+  ]) {
+    const r = await call(env, 'POST', '/api/banner/hold', { token: 't-held', origin: MINE, body });
+    eq('a shop session cannot act on ' + why, r.status, 403);
+  }
+
+  // Its own shop is not refused, or the gate would just be a wall. Any status
+  // but 403 is the point: what the booking then does is not this test's.
+  for (const [body, why] of [
+    [{ ...ad, site: 'held' }, 'its own shop'],
+    [{ ...ad, site: ' HELD ' }, 'its own shop spelled untidily'],
+  ]) {
+    const r = await call(env, 'POST', '/api/banner/hold', { token: 't-held', origin: MINE, body });
+    ok('and it can still act on ' + why, r.status !== 403, String(r.status));
+  }
+
+  // A reference naming another shop's order is refused: banner/creative and
+  // the confirm routes take a ref alone, so without this a stolen domain
+  // would act on somebody else's row.
+  env._db.prepare(
+    'INSERT INTO banner_bookings (ref, wallet, weeks, starts_at, ends_at, total_usd,' +
+    ' status, hold_until, name, contact, created_at, reference, site_slug)' +
+    " VALUES ('AD-OTHER', ?, 1, ?, ?, 10, 'held', ?, 'n', 'c', ?, 'r1', 'other')"
+  ).run(wallet(5), now, now + 604800000, now + 600000, now);
+  const stolen = await call(env, 'POST', '/api/banner/creative', {
+    token: 't-held', origin: MINE, body: { ref: 'AD-OTHER', site: 'held' },
+  });
+  // Asserted on the MESSAGE, not just the 403. The handler refuses this one
+  // anyway with "sign in with the wallet that booked this", so a status check
+  // passed with the ref check removed -- the mutation run said 0 failures and
+  // that is the only reason I know. The gate's own words are what prove the
+  // gate ran, and a stolen ref from the SAME wallet would get past a check
+  // that only looked at the wallet.
+  eq('a reference belonging to another shop is refused', stolen.status, 403);
+  eq('and it is the shop gate that refuses it, not the handler',
+    (stolen.body && stolen.body.error) || '', 'that is not this shop');
+}
+
+// --- after a takeover, the old owner's session gives them nothing ---
+//
+// Raised by the session doing the community-takeover tool: a takeover changes
+// sites.wallet and KEEPS the domain, so a session the old owner opened on
+// that domain outlives their ownership. Two things already stop it, and I
+// checked both rather than taking the reassurance: ownsSite reads sites.wallet
+// on every call instead of trusting the session, and the owner routes are not
+// callable from a creator's domain at all. Tested because it is a real
+// interaction between two people's work, and because "it may already be fine"
+// is how a hole stays open.
+{
+  const HANDOVER = 'https://sold.example';
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+    " VALUES ('sold', ?, 'sold', '[]', '[]', 'c-sold', 'live', ?, 99, 0, 1, 'sold.example', 'p4', ?)"
+  ).run(wallet(6), now, now);
+  env._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+    .run('sold', 'sold.example', 'sold.example', now);
+  session('t-old', wallet(6), HANDOVER, 'sold');
+
+  // The takeover: the site changes hands, the domain does not move.
+  env._db.prepare('UPDATE sites SET wallet = ? WHERE slug = ?').run(wallet(7), 'sold');
+
+  for (const path of ['/api/site/edit', '/api/site/payout', '/api/site/earnings']) {
+    const req = new Request('https://api.test' + path, {
+      method: 'POST', headers: { Authorization: 'Bearer t-old', Origin: HANDOVER },
+    });
+    eq('the old owner opens nothing at ' + path,
+      await _internals.getSession(req, env), null);
+  }
+  // And the ownership check itself has moved on, which is the part that would
+  // matter if an owner route ever became callable from a creator's domain.
+  eq('and they no longer own the site', await _internals.ownsSite(env, 'sold', wallet(6)), false);
+  eq('while the new owner does', await _internals.ownsSite(env, 'sold', wallet(7)), true);
+}
+
+// --- with the switch off, which is how it ships, none of this exists ---
+//
+// Asked for in review, and the reasoning is the design's own: Sign In With
+// Solana is worth what the wallets implement, the table of which wallets warn
+// on a domain mismatch is still empty, and nobody has tested it. Off by
+// default means this code can land and be read while that is found out.
+{
+  const off = freshEnv();
+  const now2 = Date.now();
+  off._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+    " VALUES ('ripple', ?, 'ripple', '[]', '[]', 'c1', 'live', ?, 99, 0, 1, 'ripple.example', 'p1', ?)"
+  ).run(wallet(1), now2, now2);
+  off._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+    .run('ripple', 'ripple.example', 'ripple.example', now2);
+  off._db.prepare(
+    'INSERT INTO sessions (token, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
+  ).run('t-off', HOUSE, now2 + 3600000, THEIRS, 'ripple');
+
+  const asked = await call(off, 'POST', '/api/nonce', { origin: THEIRS, body: { wallet: HOUSE } });
+  eq('no creator-domain sign-in can be started', asked.status, 403);
+
+  // And a session minted while it was on stops working, rather than running
+  // out in its own time. A switch that only stops new sign-ins is not off.
+  const req = new Request('https://api.test/api/cart/checkout', {
+    method: 'POST', headers: { Authorization: 'Bearer t-off', Origin: THEIRS },
+  });
+  eq('and one made earlier opens nothing', await _internals.getSession(req, off), null);
+
+  // Our own sign-in is untouched by the switch.
+  const ours2 = await call(off, 'POST', '/api/nonce', { body: { wallet: HOUSE } });
+  eq('solquicks.com still signs people in', ours2.status, 200);
 }
 
 finish();

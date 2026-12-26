@@ -17,6 +17,14 @@ MOON_RANGERS_COLLECTION = "5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz"
 # be transferred or repointed, and money must go somewhere fixed.
 TREASURY_WALLET = "uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc"
 
+# Whether somebody can sign in on a creator's own domain. OFF, and it stays off
+# until we know which wallets warn when the site asking for a signature is not
+# the site the message names. Sign In With Solana is worth what the wallets
+# implement, and nobody has tested that yet. Checked when the nonce is issued
+# and again on every request, so turning it back to false also stops sessions
+# that were minted while it was true.
+CREATOR_SIGNIN_LIVE = "false"
+
 # Which storefronts we take our share from. EMPTY MEANS NOBODY; a
 # comma-separated list of slugs means only those sites; "all" means everyone.
 #
