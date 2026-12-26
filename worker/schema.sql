@@ -892,7 +892,7 @@ CREATE TABLE IF NOT EXISTS site_takeovers (
 );
 
 -- What the last owner of a site owes customers whose orders a takeover
--- cancelled (migration 033).
+-- cancelled (migration 034).
 CREATE TABLE IF NOT EXISTS takeover_refunds (
   ref          TEXT PRIMARY KEY,
   kind         TEXT NOT NULL,
