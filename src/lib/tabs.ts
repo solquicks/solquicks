@@ -6,7 +6,7 @@
 export type TabId =
   | 'links' | 'leaderboard' | 'store' | 'book' | 'referrals' | 'games' | 'defi'
   | 'cleanup' | 'swap' | 'moon' | 'mine' | 'gacha' | 'travel' | 'wishlist'
-  | 'portfolio' | 'check' | 'revenue' | 'approvals' | 'account' | 'dashboard' | 'community';
+  | 'portfolio' | 'check' | 'revenue' | 'approvals' | 'account' | 'dashboard' | 'community' | 'checkout';
 
 /** Somebody else's service that a page runs on, or is being built on. `url` is their own site. */
 export interface Partner { name: string; url: string; logo: string; what?: string }
@@ -70,6 +70,9 @@ export const TABS: TabDef[] = [
   { tab: 'revenue', name: 'Revenue', hidden: true },
   // Domain purchases and refunds waiting on the owner. Reached at #approvals.
   { tab: 'approvals', name: 'Approvals', hidden: true },
+  // Buying a plan, and a domain with it. Reached at #checkout, on solquicks.com
+  // only, and says it is closed until the Worker lists plans.
+  { tab: 'checkout', name: 'Get your site', hidden: true },
   // Stake a creator's token and vote on who runs their site. Never on
   // solquicks.com, and only on a site whose owner added a token (see SiteApp).
   { tab: 'community', name: 'Community', note: 'Stake, and vote on who runs this site', icon: '◎', hidden: true },

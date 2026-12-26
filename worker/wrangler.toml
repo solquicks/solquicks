@@ -40,6 +40,8 @@ CHECKOUT_LIVE = "false"
 # The version of the creator agreement a buyer accepts. Empty means no agreement
 # is ready, and nothing can be sold even with the switch on.
 CREATOR_AGREEMENT_VERSION = ""
+# Where a buyer reads it. The checkout page stays closed without one.
+CREATOR_AGREEMENT_URL = ""
 
 # Buying domains for creators. Anything but "true" means no name can be searched
 # or bought. Migration 029 has to be applied before this Worker is deployed. The

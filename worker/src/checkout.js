@@ -7,7 +7,7 @@
 // already exists from being settled, refunded or looked at: turning a switch
 // off while somebody is paying must not cost them their money.
 
-import { quoteFor, openPurchaseStmt } from './domains.js';
+import { quoteFor, openPurchaseStmt, domainsLive, RENEWAL_FEE_CENTS } from './domains.js';
 
 const MINUTE = 60000;
 export const PLAN_HOLD_MS = 30 * MINUTE;
@@ -34,8 +34,10 @@ const BEHIND_WATCH_MS = 30 * 24 * 60 * MINUTE;
 // Nodes can disagree about the last few moments, so nothing newer than this is
 // ever marked as read.
 const READ_LAG_MS = 2 * MINUTE;
-// One that still cannot be read after this long is reported and passed, or a
-// single bad one would stop everything behind it for ever.
+// One that still cannot be read this long after we FIRST tried is reported and
+// passed, or a single bad one would stop everything behind it for ever. Counted
+// from our first try and not from the payment, which may already be old the
+// first time anybody looks.
 const UNREADABLE_MS = 60 * MINUTE;
 // Less than this is junk, not a buyer who got the amount wrong.
 const WRONG_MIN_UNITS = 1000000;
@@ -284,6 +286,15 @@ async function paymentsSince(d, env, order, budget) {
   return { list: all.filter(function (s) { return s && s.signature; }).reverse(), whole: whole };
 }
 
+/// When this transaction first could not be read. Kept, so every look counts
+/// from the same moment.
+async function firstUnread(env, signature, now) {
+  const r = await env.DB.prepare(
+    'INSERT INTO kv_cache (k, n, ts) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET ts = kv_cache.ts RETURNING ts'
+  ).bind('planunseen:' + signature, now).first();
+  return r ? r.ts : now;
+}
+
 /// Looks for payments on an order and does whatever each one calls for. Safe
 /// to run at any time, any number of times, in any state, switch on or off.
 ///
@@ -330,7 +341,7 @@ async function settleOrder(d, env, order, budget, hint) {
       if (r.status === 'retry') {
         // Keep going, so one that cannot be read never hides the next, but do
         // not mark past it until it has had an hour of chances.
-        if (age < UNREADABLE_MS) { marking = false; unsure = true; }
+        if (now - await firstUnread(env, s.signature, now) < UNREADABLE_MS) { marking = false; unsure = true; }
         else {
           await d.logError(env, 'planUnreadable', order.ref + ' ' + s.signature);
           await d.alertOnce(env, 'planunread:' + order.ref, '⚠️ Plan order ' + order.ref +
@@ -416,7 +427,9 @@ async function orderView(d, env, ref) {
     usdcMint: d.usdcMint, payTo: payable ? o.pay_to : null, reference: payable ? o.reference : null,
     holdUntil: o.hold_until, serverNow: Date.now(), paidAt: o.paid_at,
     entitlement: o.ent && !o.voided_at ? { id: o.ent, usedBy: o.spent_by_site || null } : null,
-    domain: o.domain_name ? { name: o.domain_name, usdc: o.domain_units } : null,
+    domain: o.domain_name ? {
+      name: o.domain_name, usdc: o.domain_units, renewCents: (o.domain_renewal_cents || 0) + RENEWAL_FEE_CENTS
+    } : null,
     refundable: refundable, refundUsdc: refundable ? o.total_units - o.kept : 0
   };
 }
@@ -597,7 +610,10 @@ export async function handleCheckoutRequest(path, request, env, d) {
         platformPct: p.platformPct, swapPct: p.swapPct, ownDomain: p.ownDomain, renewalYears: p.renewalYears
       });
     }
-    return say({ agreement: env.CREATOR_AGREEMENT_VERSION || null, plans: plans });
+    return say({
+      agreement: env.CREATOR_AGREEMENT_VERSION || null, agreementUrl: env.CREATOR_AGREEMENT_URL || null,
+      domains: domainsLive(env), plans: plans
+    });
   }
 
   if (path === '/api/checkout/codes' || path === '/api/checkout/codes/disable') {

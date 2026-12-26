@@ -9,6 +9,7 @@ import { TABS, hashFor, tabDef, tabForHash, type TabDef } from '@/lib/tabs';
 import { onrampReturn } from '@/lib/onramp';
 import { disconnect, restoreWallet, short } from '@/lib/wallet/wallet';
 import { Footer, PoweredBadge, Soon, SponsorSlot, TabHead } from './Chrome';
+import Checkout from './Checkout';
 import Community from './Community';
 import Contact from './Contact';
 import FoxPoints from './FoxPoints';
@@ -230,6 +231,8 @@ export default function SiteApp() {
               <Revenue active={active === 'revenue'} onConnect={connectAndWait} />
             ) : t.tab === 'approvals' ? (
               <Approvals active={active === 'approvals'} onConnect={connectAndWait} />
+            ) : t.tab === 'checkout' ? (
+              <Checkout active={active === 'checkout'} onConnect={connectAndWait} />
             ) : t.tab === 'community' ? (
               <Community active={active === 'community'} onConnect={connectAndWait} />
             ) : t.tab === 'dashboard' ? (
@@ -254,8 +257,9 @@ export default function SiteApp() {
             the next creator finds us, and the only person who can open this
             page is a creator who has already found us -- meanwhile it floats
             over the Change button beside "Gets paid" on a phone. On the
-            community page it would float over the button that burns tokens. */}
-        {active !== 'dashboard' && active !== 'community' && !home && <PoweredBadge />}
+            community page it would float over the button that burns tokens,
+            and at the checkout over the one that pays. */}
+        {active !== 'dashboard' && active !== 'community' && active !== 'checkout' && !home && <PoweredBadge />}
       </div>
 
       {noSite && (
