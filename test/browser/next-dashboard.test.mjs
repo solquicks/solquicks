@@ -113,7 +113,7 @@ try {
       return b;
     };
     const card = (b) => b.page.locator('.cd-domains');
-    const says = async (what, re) => { const b = await show(); await card(b).waitFor(); const t = await card(b).innerText(); ok(what, re.test(t), t); await b.close(); };
+    const says = async (what, re) => { const b = await show(); await card(b).waitFor(); let t = ''; for (let n = 0; n < 50 && !re.test(t); n++) { if (n) await b.page.waitForTimeout(100); t = await card(b).innerText(); } ok(what, re.test(t), t); await b.close(); };
     await says('paid: we check it first', /check every name by hand/);
     list = [dom({ state: 'buying' })]; await says('being bought', /being registered/);
     list = [dom({ state: 'failed' })]; await says('failed is ours to fix', /will put it right/);
