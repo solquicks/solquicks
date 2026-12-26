@@ -93,9 +93,9 @@ async function lookInto(d, env, move) {
   // them. Those from before an earlier takeover were settled then.
   const sold = move.owned_since > (move.earlier || 0)
     ? await unfinished(env, move.site_slug, move.earlier || 0, move.owned_since, move.applied_at) : [];
-  const ticked = await env.DB.prepare('SELECT ref FROM bookings WHERE site_slug = ? AND created_at >= ? AND created_at < ? ' +
+  const ticked = await env.DB.prepare('SELECT ref FROM bookings WHERE site_slug = ? AND created_at < ? ' +
     "AND status IN ('paid', 'confirmed') AND starts_at IS NULL AND handled_at >= ? AND handled_at < ? LIMIT 20")
-    .bind(move.site_slug, move.owned_since || 0, move.applied_at, move.opened_at, move.applied_at).all();
+    .bind(move.site_slug, move.applied_at, move.opened_at, move.applied_at).all();
   const refs = function (list) { return list.map(function (o) { return o.ref; }).join(', '); };
   const said = [];
   if (sold.length) {
