@@ -14,6 +14,7 @@ import {
 } from './DashboardEditors';
 import DashboardAttention from './DashboardAttention';
 import DashboardDomain from './DashboardDomain';
+import DashboardTakeover from './DashboardTakeover';
 import DashboardEarnings from './DashboardEarnings';
 import DashboardWallets from './DashboardWallets';
 
@@ -211,6 +212,8 @@ export default function Dashboard({ active, onConnect }: { active: boolean; onCo
             </div>
 
             <DashboardWallets token={token} site={site} onSaved={load} onConnect={onConnect} />
+
+            <DashboardTakeover token={token} site={site} />
           </section>
         );
       })}

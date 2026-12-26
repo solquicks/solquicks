@@ -278,7 +278,7 @@ jobs:
       - name: The creator split
         working-directory: worker
         run: |
-          for suite in checkout domains site-hosts site-rates platform-cut platform-cut-settle pay-request; do
+          for suite in checkout domains site-hosts takeover site-rates platform-cut platform-cut-settle pay-request; do
             node "test/$suite.test.mjs"
           done
 
@@ -469,7 +469,7 @@ jobs:
       - name: Next.js site, the rest of the pages
         working-directory: test/browser
         run: |
-          for t in next-wishlist next-dashboard next-approvals next-brandkit next-profile next-swap-redesign next-graphs next-logout next-wallet; do
+          for t in next-wishlist next-dashboard next-approvals next-brandkit next-community next-profile next-swap-redesign next-graphs next-logout next-wallet; do
             echo "== $t"
             node "$t.test.mjs" || exit 1
           done

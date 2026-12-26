@@ -25,6 +25,14 @@ TREASURY_WALLET = "uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc"
 # stop taking it: orders already quoted keep the terms they were quoted.
 PLATFORM_CUT_SITES = "all"
 
+# Community takeover. Anything but "true" means no token can be added and no vote
+# is acted on. The program address is filled in when it is deployed, and the rules
+# version when creators have rules to accept; empty means off. Migration 032 has
+# to be applied before this Worker is deployed.
+TAKEOVER_LIVE = "false"
+TAKEOVER_PROGRAM = ""
+TAKEOVER_RULES_VERSION = ""
+
 # Creator plan checkout. Anything but "true" means nobody can open an order or
 # make a code. Orders already open still settle and refund. Migration 028 has to
 # be applied before this Worker is deployed.

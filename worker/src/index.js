@@ -6,6 +6,7 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 import { handleCheckoutRequest, siteRates, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
 import { handleDomainRequest, sweepDomains } from './domains.js';
+import { addressIsHeld, handleTakeoverRequest, sweepTakeovers, takeoverLive } from './takeover.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 1000;
@@ -1299,6 +1300,9 @@ const RATE_RULES = [
   { match: ['/api/checkout/plans', '/api/checkout/order', '/api/checkout/mine'], name: 'planread', by: 'ip', limit: 60, windowMs: 60000 },
   // Each search asks the registrar, so it is held down for one address and for
   // everybody together.
+  // Reading a vote is several calls to the chain.
+  { match: ['/api/takeover'], name: 'takeoverread', by: 'ip', limit: 40, windowMs: 60000 },
+  { match: ['/api/takeover/check', '/api/takeover/token'], name: 'takeoverwrite', by: 'ip', limit: 10, windowMs: 60000 },
   { match: ['/api/domains/search'], name: 'domainsearch', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['domains:all'], name: 'domainall', by: 'global', limit: 600, windowMs: 3600000 },
   { match: ['/api/domains/buy'], name: 'domainbuy', by: 'ip', limit: 10, windowMs: 3600000 },
@@ -1749,7 +1753,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'bought-domain-loads-2026-12-25';
+const BUILD = 'community-takeover-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4081,6 +4085,13 @@ function checkoutDeps(ctx) {
     siteHost, ourOwnHost, sendEmail, newDomainProof, domainProved, setSiteHosts,
     waitUntil: function (p) { if (ctx) ctx.waitUntil(p); },
     isAdmin: function (request, env) { return checkoutAdmin(checkoutDeps(), request, env); }
+  };
+}
+
+function takeoverDeps() {
+  return {
+    json, getSession, signInFirst, alert, alertOnce, logError, rpcCall, programAddress, b58ToBytes, b58encode,
+    ownsSite, isWallet, tokenInfo
   };
 }
 
@@ -7859,6 +7870,9 @@ export default {
     ctx.waitUntil(sweepDomains(checkoutDeps(), env).catch(function (e) {
       return logError(env, 'domains', e && e.message);
     }));
+    ctx.waitUntil(sweepTakeovers(takeoverDeps(), env).catch(function (e) {
+      return logError(env, 'takeover', e && e.message);
+    }));
     ctx.waitUntil(sweepPlanOrders(checkoutDeps(), env).catch(function (e) {
       return logError(env, 'planOrders', e && e.message);
     }));
@@ -7964,6 +7978,7 @@ export default {
           path === '/api/market/movers' || path === '/api/market/chart' ||
           path.startsWith('/api/launch/') || path === '/api/site' ||
           path.startsWith('/api/checkout/') || path.startsWith('/api/domains/') ||
+          path === '/api/takeover' || path.startsWith('/api/takeover/') ||
           // The prefix is deliberate: a new site route cannot be added
           // without a limit by forgetting a line here.
           path.startsWith('/api/site/') ||
@@ -10529,9 +10544,10 @@ export default {
               "WHERE domain = ? AND domain_verified_at IS NOT NULL AND status = 'live'"
             ).bind(host).first();
         if (!row) return json(request, env, { site: null });
+        const community = takeoverLive(env) && !!(await env.DB.prepare('SELECT 1 AS y FROM site_tokens WHERE site_slug = ?').bind(row.slug).first());
         return json(request, env, {
           site: {
-            slug: row.slug, name: row.name, handle: row.handle, tagline: row.tagline,
+            slug: row.slug, name: row.name, handle: row.handle, tagline: row.tagline, community: community,
             avatar: row.avatar,
             // Only a proved domain is this site's address. An unproved claim is
             // a name somebody typed: it serves nothing, and showing it as the
@@ -10789,8 +10805,11 @@ export default {
         if (!(await ownsSite(env, site, wallet))) {
           return json(request, env, { error: 'that is not your site' }, 403);
         }
-        // Disconnecting is always allowed: a creator who has lost a domain
-        // must not be stuck pointing at it.
+        if (await addressIsHeld(env, site)) {
+          return json(request, env, { error: 'this site has a community token, so the address bought for it can’t be removed or changed' }, 409);
+        }
+        // Otherwise disconnecting is always allowed: a creator who has lost a
+        // domain must not be stuck pointing at it.
         if (!name) {
           const had = await env.DB.prepare('SELECT host FROM site_hosts WHERE slug = ?').bind(site).all();
           await env.DB.batch([
@@ -11214,7 +11233,10 @@ export default {
         const rows = await env.DB.prepare(
           'SELECT ref, type_id, mode, status, starts_at, total_usd, name, contact, brief, ' +
           'created_at, time_confirmed_at ' +
-          'FROM bookings WHERE site_slug = ? AND handled_at IS NULL AND (' +
+          'FROM bookings WHERE site_slug = ? AND handled_at IS NULL ' +
+          // Names and messages given to the last owner are not handed to
+          // somebody who took the site over.
+          'AND created_at >= COALESCE((SELECT taken_over_at FROM sites WHERE slug = ?), 0) AND (' +
           // asked a question, no answer yet
           "  status = 'enquiry'" +
           // paid for work and waiting for it
@@ -11228,7 +11250,7 @@ export default {
           // an hour that is nearly here
           "  OR (mode = 'slot' AND status IN ('paid', 'confirmed') AND starts_at > ? AND starts_at < ?)" +
           ') ORDER BY COALESCE(starts_at, created_at) LIMIT 50'
-        ).bind(site, now, now, now + ATTENTION_SOON_MS).all();
+        ).bind(site, site, now, now, now + ATTENTION_SOON_MS).all();
 
         const names = {};
         for (const t of await serviceCard(env, site, true)) names[t.id] = t.name;
@@ -13379,6 +13401,14 @@ export default {
         if (path === '/api/domains/search' && await rateLimited(request, env, 'domains:all', null)) return tooMany(request, env);
         const domainRes = await handleDomainRequest(path, request, env, checkoutDeps(ctx));
         return domainRes || json(request, env, { error: 'not found' }, 404);
+      }
+
+      // ── community takeover (takeover.js) ──
+      if (path === '/api/takeover' || path.startsWith('/api/takeover/')) {
+        const sent = request.method === 'POST' ? await request.json().catch(function () { return null; }) : null;
+        const body = sent && typeof sent === 'object' ? sent : {};
+        const takeoverRes = await handleTakeoverRequest(path, request, env, takeoverDeps(), siteOf(url, body), body);
+        return takeoverRes || json(request, env, { error: 'not found' }, 404);
       }
 
       // ── finance tools (finance.js) ──

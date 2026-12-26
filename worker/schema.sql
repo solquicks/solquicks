@@ -294,7 +294,10 @@ CREATE TABLE IF NOT EXISTS sites (
   swap_pct INTEGER NOT NULL DEFAULT 25,
   renewals_included_until INTEGER,
   status TEXT NOT NULL DEFAULT 'live',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- The last community takeover applied, and when. See migration 032.
+  takeover_pass INTEGER,
+  taken_over_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_sites_wallet ON sites(wallet);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_domain_verified
@@ -862,6 +865,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS domain_purchases_name
 CREATE INDEX IF NOT EXISTS domain_purchases_state ON domain_purchases (state, created_at);
 CREATE INDEX IF NOT EXISTS domain_purchases_wallet ON domain_purchases (account_wallet, created_at);
 CREATE INDEX IF NOT EXISTS domain_purchases_spent ON domain_purchases (buying_at);
+
+-- Which token votes on a site, and the takeovers that have happened (032).
+CREATE TABLE IF NOT EXISTS site_tokens (
+  site_slug     TEXT PRIMARY KEY,
+  mint          TEXT NOT NULL,
+  symbol        TEXT,
+  decimals      INTEGER NOT NULL,
+  -- which rules the owner accepted, who they were and when
+  rules_version TEXT NOT NULL,
+  accepted_by   TEXT NOT NULL,
+  accepted_at   INTEGER NOT NULL,
+  -- proposals numbered below this were there before the rules were accepted
+  first_index   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS site_takeovers (
+  site_slug   TEXT NOT NULL,
+  proposal    TEXT NOT NULL,
+  pass_number INTEGER NOT NULL,
+  old_wallet  TEXT NOT NULL,
+  new_wallet  TEXT NOT NULL,
+  -- when the last owner got the site, by a sale or an earlier takeover: null
+  -- if it was always theirs
+  owned_since INTEGER,
+  opened_at   INTEGER NOT NULL,
+  passed_at   INTEGER NOT NULL,
+  applied_at  INTEGER NOT NULL,
+  PRIMARY KEY (site_slug, proposal)
+);
 
 -- The hosts a creator's site is allowed to be loaded from, one row each.
 --
