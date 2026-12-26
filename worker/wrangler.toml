@@ -17,15 +17,13 @@ MOON_RANGERS_COLLECTION = "5QuB6vy8181PG9g9SiQD6U7TfvuF9hcP9tAjj5DH79oz"
 # be transferred or repointed, and money must go somewhere fixed.
 TREASURY_WALLET = "uPMPPQ3tEXWbAVaESSbERMHG9Yb2VvAq3XU6R5J8LUc"
 
-# Which storefronts we take our one per cent from. EMPTY MEANS NOBODY, which is
-# how this ships: a split payment has to be proved on real phones before a
-# creator is charged anything. A comma-separated list of slugs charges only
-# those sites; "all" charges everyone.
+# Which storefronts we take our share from. EMPTY MEANS NOBODY; a
+# comma-separated list of slugs means only those sites; "all" means everyone.
 #
-# Switching it on changes what a customer's wallet is asked to send, so a page
-# and a worker that disagree matter here: turn it on for one test site, check a
-# real scan, then widen it.
-PLATFORM_CUT_SITES = ""
+# On since 2026-12-25, on the owner's word and before the first creator site
+# existed. A real scan from a phone is still to be done. Set this back to "" to
+# stop taking it: orders already quoted keep the terms they were quoted.
+PLATFORM_CUT_SITES = "all"
 
 # Creator plan checkout. Anything but "true" means nobody can open an order or
 # make a code. Orders already open still settle and refund. Migration 028 has to
