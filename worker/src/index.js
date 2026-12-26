@@ -6,7 +6,7 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 import { handleCheckoutRequest, siteRates, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
 import { handleDomainRequest, sweepDomains } from './domains.js';
-import { handleTakeoverRequest, sweepTakeovers, takeoverLive } from './takeover.js';
+import { addressIsHeld, handleTakeoverRequest, sweepTakeovers, takeoverLive } from './takeover.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 1000;
@@ -10805,8 +10805,11 @@ export default {
         if (!(await ownsSite(env, site, wallet))) {
           return json(request, env, { error: 'that is not your site' }, 403);
         }
-        // Disconnecting is always allowed: a creator who has lost a domain
-        // must not be stuck pointing at it.
+        if (await addressIsHeld(env, site)) {
+          return json(request, env, { error: 'this site has a community token, so the address bought for it can’t be removed or changed' }, 409);
+        }
+        // Otherwise disconnecting is always allowed: a creator who has lost a
+        // domain must not be stuck pointing at it.
         if (!name) {
           const had = await env.DB.prepare('SELECT host FROM site_hosts WHERE slug = ?').bind(site).all();
           await env.DB.batch([
