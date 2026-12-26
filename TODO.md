@@ -15,14 +15,28 @@ whatever order they are numbered in below.
 1. **Bookings** — §5b — read half shipped; write half waits on `CALENDLY_TOKEN`
 2. **Wishlist redesign** — §5 — **shipped and live** (PR 125)
 3. **Creator dashboard** — §5c — **building**; Edit my site API shipped (PR 126)
-4. **Homepage** — §3 — **shipped and live 2026-12-23** (PR 138)
+4. **Homepage** — §3 — **shipped and live 2026-12-23** (PR 138), with the
+   orange bar, service arrows, wishlist, referrals and games sections and the
+   X Space at $200 **shipped and live 2026-12-24** (PR 146)
+
+**Order after the four, set by the user 2026-12-25** (their words: "once you
+finish on everything in the working on now the next important feature to focus
+on in the next is the domain buying. then we can do the other 4 under next
+together"):
+
+- **First: buying a domain through us** — §4.4b. Built against a stand-in, with
+  **no real purchases**, until the open questions at the end of §4.4b are
+  answered.
+- **Then the remaining four together**, rather than one at a time.
 
 Then, in this order, after all four are done:
 
-5. **Creator merch checkout** — §5c.4 — decided 2026-12-23: *"links first then
-   directly into checkout"*
+5. ~~**Creator merch checkout**~~ — §5c.4 — **cancelled 2026-12-24**: merch is
+   store.fun only, so there is no checkout of ours to build. A creator's merch
+   links out to **Store.fun** (PR 154); we take nothing on it
 6. **Brand kit tool** — §4.1b
-7. **Swap and savings graphs, trending filters** — §2b and §5d
+7. **Swap and savings graphs, trending filters** — §2b and §5d —
+   **shipped and live 2026-12-24** (PR 144): charts, What's moving, less text
 
 The three design jobs — wishlist, dashboard, homepage — each get a mockup the
 user approves **before** anything merges. §1 and §2 run alongside; they are
@@ -49,9 +63,9 @@ are the only items Claude cannot do.
 | **0.9** | **Domain verification in Resend — DEFERRED, not refused (2026-12-23)** | Asked and answered "Not now". Until the GoDaddy DNS records are added, `EMAIL_FROM_VERIFIED` stays `"false"` and mail goes from `onboarding@resend.dev`, which only delivers to the Resend account owner. So the owner's own mail works — enough for a booking's calendar invite — and **no customer can be emailed at all**. Nothing may be built that depends on reaching a customer by mail; a paid booking has to confirm on its own page, with a reference. Do not report customer notifications as done while this is open. | The user's call, whenever they want it. Nothing is blocked on it except customer mail. |
 | **0.2** | **Titan API keys** | User said they were getting these. | Set each with `cd worker && npx wrangler secret put <NAME>` — **never paste a key into chat**. |
 | **0.10** | **`CALENDLY_TOKEN`** | The booking work needs it. Scopes, all three ticked at creation: `event_types:read` (open times, and looking the event up so the name and slug are never hard-coded), `scheduled_events:write` (the booking itself), `users:read` (our own account URI). Calendly shows the token once only. | `cd worker && npx wrangler secret put CALENDLY_TOKEN` — **never paste it into chat**. Safe to set at any time: nothing reads it yet, so it cannot affect CI or anything live. |
-| **0.11** | **Does the MC price include travel?** | The card promises flights and stay are on us. Customers will now pay up front, before a venue is agreed, so this has to be settled before the price goes live. | A yes or no. |
+| ~~**0.11**~~ | ~~**Does the MC price include travel?**~~ | **Answered 2026-12-24 (PR 154): it does not.** Flights and the hotel are paid separately, so the price on the card is the fee alone. The card's wording has to say so before the price goes live. | Done — nothing needed. |
 | **0.4** | **moon-stake mainnet deploy** | Rebuilt as sBPFv3, 36 tests pass, merged in #47. Needs **~0.8 SOL** and an explicit "deploy it". Never deploy without that. | Fund the deployer, then say so. (The old "1.8 SOL" figure is stale: PR #88 brought the program's rent down to 0.6221 SOL on 2026-12-18.) |
-| **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB. | Finish partner signup. |
+| **0.5** | **MoonPay live keys** | Built and merged, running on sandbox. Goes live on a `pk_live_` key after KYB, and **KYB needs the LLC**, so the card button stays on test keys until the company exists. Nothing else waits on it: the button works, it just cannot take real money. | Form the LLC, then finish partner signup. |
 | **0.6** | **Doma account + registrar terms** | §4.4 cannot register a domain without it. | See §4.4 — Claude to research what Doma actually requires first. |
 | **0.7** | **Collector Crypt** | *Possibly already solved.* SP3ND agent status reports `collector_crypt_enabled: true`, so gacha stock may be reachable through the SP3ND key already held. | Claude to check before the user chases a separate key. |
 
@@ -274,12 +288,141 @@ tightening; this is what the business sells.
   with a number in it yet.
 - **1% of every revenue transaction** on a creator's site, **except token
   swaps**.
-- **Token swaps keep their own split:** 25% of the swap fee to us, 75% to the
-  creator (§1). The 1% does not apply on top.
+- **Token swaps keep their own split on the PAID plans:** 25% of the swap fee
+  to us, 75% to the creator (§1). The 1% does not apply on top. **Corrected
+  2026-12-24:** this is not universal. Scout takes 50% of everything the site
+  earns, swaps included, so the 75/25 split is a paid-plan rule only.
+
+**Superseded in part on 2026-12-24 — see §4.0a.** The $299/$499 setup fee and
+the single 1% rate above are replaced by a four-tier model. The swap split and
+the "nothing charges anyone yet" rule below both still stand.
 
 Still being settled with the user, so do not assume an answer: refunds, who
 owns the domain, what happens on non-renewal or when a creator leaves, and
 whether the 9 unused invite codes carry a discount.
+
+### 4.0a Tiers — the user's words, 2026-12-24
+
+Four tiers. **Scout** is free, **Pro**, **Fox** and **Founder** are paid, one
+off, no monthly. The name of each is the user's own choice.
+
+| | Batch 1 (100 each) | Batch 2 (300 each) | Batch 3 (open for good) |
+|---|---|---|---|
+| Pro | $100 | $150 | $200 |
+| Fox | $200 | $400 | $500 |
+| Founder | $500 | $1,000 | $1,200 |
+
+- **Scout** — free. A free `solquicks.com/c/<name>` address (a
+  `<name>.solquicks.com` one needs wildcard DNS that does not exist yet —
+  §4.4a), **every feature**, and
+  **we take 50% of everything the site earns**. The user confirmed
+  "everything": swaps, bookings, merch and ads alike.
+- **Pro** — own domain, **Swap free of charge** plus **any three** of the rest.
+- **Fox** — own domain, every feature.
+- **Founder** — every feature, plus **three years of domain renewal included
+  in the price**; renewals start being charged again after those three years.
+
+> **Do not hard-code how many features there are.** It is eleven today and the
+> list grows as partner projects join, so "all nine" in an earlier draft of
+> this section was already wrong. Count `LAUNCH_FEATURES`, and write the page
+> copy so a new feature needs no edit to it. Pro's **three** is a real number
+> and stays; the size of the set it is chosen from is not.
+- **Paid tiers are 1% of revenue**, as §4.0 already said.
+- Batch sizes are **per tier**: 100 of each at batch 1 prices, then 300 of each,
+  then open. Counted server-side, like the "first 100" above, because a
+  client-side count is a client-side discount.
+
+> The user first said "increases by 50%" and then gave figures that do not
+> follow that rule (Fox and Founder double at batch 2). The figures above are
+> what they confirmed explicitly, including Fox at $500 for batch 3, which they
+> corrected from $600. Use the table, not the rule.
+
+**Invite codes — changed 2026-12-24.** Signing up needs **no code at all**.
+Codes become **discounts entered at checkout**: either waiving the setup fee or
+a few dollars off, handed out by QR at events. A code **never** discounts a
+domain or a renewal, because those cost us real money. The code system itself
+is designed later. Removing the requirement needs the safety work that goes
+with it — limits per wallet and per IP, a takedown switch, a longer reserved
+names list, and the chosen plan and revenue share written **server-side**, not
+sent by the page. Agree with the tracking session who builds that.
+
+**Decided 2026-12-24, all of it the user's own call:**
+
+- **Scout's 50% includes swaps.** Paid plans keep 75% of the swap fee and pay
+  1% on everything else. This is why §4.0 above carries a correction.
+- **Setup fee refunds:** full refund **until the site goes live**, none after.
+  **A domain already bought is never refundable**, on any plan — we have
+  already paid for it and it cannot be unbought.
+- **A domain bought through us is the creator's**, held in our account. Those
+  are not opposites: a reseller account has a registrant field, so they are
+  the legal owner while we handle renewals. See §4.4b.
+- **Renewals cost our price plus $10 a year.** The user's words: *"make it
+  only $10 instead of $15"*.
+- **Founder's three included years cover names costing us up to $30 a year.**
+  Above that the creator pays the difference, which has to be shown at the
+  moment they pick the name, not billed later.
+- **Checkout codes** waive the setup fee or take $5/$10 off. They **never**
+  cover a domain or a renewal, because those cost us real money. An earlier
+  note here said 50% off any tier; that is superseded.
+- **Burning 2 Moon Rangers gives Founder free**, one burn per account. After
+  the three years they pay renewals plus our fee like anybody else. A second
+  Founder needs a second account and a second burn.
+- **A closed site's personal details are deleted after 90 days**; payment
+  records and signed agreements are kept **7 years**. *A lawyer still has to
+  confirm this* — do not build to it as settled law.
+- **Wallet sign-in is wanted before launch.** The user's words, relayed:
+  *"work on the first 2 ( the page plans etc and wallet sign in). get those
+  built and live first"*.
+
+> ⚠️ **Two sessions report different things here, so treat it as open.** The
+> tracking session says the user chose sign-in **on a creator's proved
+> domain**; the security session says the user has **not yet answered** their
+> question, which was whether sign-in should happen on the creator's domain at
+> all or whether visitors should be sent to solquicks.com to sign in and pay.
+> Those are different builds — the first needs a session model change, a
+> migration, a signing change and a route-by-route audit; the second needs
+> almost none of it. **Do not start either until the security session relays
+> the answer.** `docs/plans/creator-domain-sign-in.md` has both designs.
+
+**Handover — the user's words, 2026-12-24:**
+
+- **Takeover:** *"everything goes to the profile of the account that made the
+  proposal and they will get full control of the site and we would then
+  communicate with them for their yearly renewal"*. The domain keeps working,
+  so a proof must **not** be cleared by a takeover.
+- **The domain itself is sold:** *"all holders will receive usdc for the
+  tokens they old and then once the sale is complete the domain should switch
+  off and the new owner has full control of the domain but will have to go
+  through the sign up process with us"*. So this one **does** stop the site.
+- **Moving a domain away from us:** offered *"for a small fee"*, amount not
+  set.
+
+> **A gap nobody has solved.** If a creator brought a domain they hold at
+> their own registrar, a takeover cannot move it — we have no access to it.
+> The new owner gets the site and not the address. This has to be in the
+> agreement rather than discovered by the first person it happens to.
+
+**Open, and blocking any code:**
+
+- **Where a site's rate lives, and who may change it.** `sites.platform_pct` is
+  written at launch and **only ever displayed** — the money is moved by the
+  hard-coded `PLATFORM_CUT_PCT = 1`. So a tier that set `platform_pct = 50`
+  would **show 50% and charge 1%**. A creator must never be able to set their
+  own rate.
+- **The rate has to be fixed on each order when it is quoted**, the way
+  `fee_usdc` and `fee_to` already are, so a tier change cannot alter an order
+  that is already open.
+- **Rounding, refunds and refund debts at 50%.** Refund handling matters far
+  more at half than at one per cent.
+- **Downgrade and missed payment:** what happens, and that creators are told
+  before their cut changes.
+- **Does the swap 25/75 split survive the 50% tier**, or does Scout's 50% apply
+  to swaps too? §4.0 gives swaps their own split; the user said 50% covers
+  "everything the site earns". These two have to be reconciled.
+- **§4.0 and `public/launch.html` must both match before anyone is charged.**
+
+`PLATFORM_CUT_SITES` stays empty until all of the above is reviewed and the
+user says yes.
 
 **Nothing may charge a creator until §5c is live in full**, and
 `public/launch.html` has to disclose the setup fee, the 1% and the swap share
@@ -334,6 +477,11 @@ answer to the twelve-menu-rows problem: a photographer taking bookings and a
 token project running a swap want different front doors.
 
 ### 4.4 They choose a domain
+
+**Off hold 2026-12-24.** The user settled the shape: a creator may **bring a
+domain they already own**, or **buy one through us and choose who holds it**.
+Buying is not built — see §4.4a for what is, and what it would take.
+
 Registered **through Doma**, with **our markup on top**.
 
 **Who owns it — changed 2026-12-23. The creator owns the domain, not us.**
@@ -346,6 +494,137 @@ Registered **through Doma**, with **our markup on top**.
 > referrals still come to us when the creator is the owner is now an open
 > question, and one for Doma rather than for us. Do not treat the launchpad
 > ambition as still true without checking it.
+
+### 4.4a Bringing your own domain — shipped 2026-12-25 (PR 148)
+
+The setup flow **offered this and could not do it**. `checkDomain` accepted a
+domain only when the registry said it was free — the one thing a creator's own
+domain never is — so their own name read as "somebody already owns that one"
+and Next stayed disabled. Separately, `sites.domain` was read by nothing: a
+site resolves only by `/c/<slug>`, so a domain typed at setup was stored and
+ignored.
+
+Now: the address step offers **the free solquicks.com address** (where Scout
+ends), **a domain they already own**, or **buy one through us**. The last two
+are on the page and **switched off**, because neither would answer yet.
+
+**The address every creator actually gets is `solquicks.com/c/<name>`** —
+corrected 2026-12-25, after the page had promised `<name>.solquicks.com`.
+Nothing resolves there. The wildcard `*.solquicks.com` is registered on the
+hosting project, but **no DNS record exists for it** (`dig` against the
+authoritative nameserver returns nothing), and `originAllowed` is an exact
+allowlist, so the Worker would refuse the origin even if DNS existed.
+Vercel reporting the wildcard as `verified: true` means only that Vercel
+accepts the domain is ours — not that anything points at it.
+
+So every address printed or linked is now the path form: the address step, the
+preview, the Scout plan, the final page, the Worker's `host` field, and the
+**wishlist email**, which had been sending buyers to a dead link. One function
+in the Worker (`siteAddress`) and one on the launch page (`publicAddress`), so
+when wildcard DNS and its certificate exist this changes in two places.
+
+A creator's host whose site **fails to load** no longer falls back to the main
+site. That rendered our own shop, our prices and our wallet at their address,
+with nothing on screen looking wrong. It now says the site cannot load, in
+different words from "no site at this address".
+
+- A domain is **proved by a TXT record** at `_solquicks.<domain>`, with a fresh
+  token per claim so a record left by a previous owner cannot prove it for the
+  next. Until proved it **routes nothing and reserves nothing** — needed,
+  because the old unique index let an unproved claim on `google.com` stop its
+  real owner ever connecting it here. Migration **027** makes that index cover
+  proved domains only.
+- **A failed lookup is never "not yours."** It reads as unknown and changes
+  nothing.
+- **Proofs are re-checked weekly** (five oldest per sweep), so a domain that
+  changes hands stops serving the previous creator's site. Only a definitely
+  absent record un-proves one.
+- **Our own hosts cannot be claimed**, and subdomains can be connected, which
+  apex-only registration does not cover.
+
+**Known and deliberate:** `originAllowed` is an exact allowlist, so a proved
+domain is **not** a trusted origin — a site at a creator's own domain can be
+browsed but **cannot make signed-in calls**. Safe default, real limitation,
+and a product decision nobody has taken yet.
+
+**Still open:** whether a proof should survive a **handover**. It does today;
+the weekly re-check bounds that to a week. Clearing it automatically would
+knock a legitimately sold site offline at the moment of sale, which may be
+worse. The user has to pick which failure they prefer.
+
+~~**Migration 027 has to run on the live database before the Worker that needs
+it**, and that needs the user's own yes.~~ **Done 2026-12-25**, with the user's
+yes and before the Worker went out. The five columns and both indexes are on
+the live database. **Do not run it again** — its `ALTER`s would fail.
+
+### 4.4b Buying a domain through us — **next**, not built
+
+**Next: buying a domain through us. Design done, being built with purchases
+switched off.** The user's order of 2026-12-25 (see Build order). It reuses the
+`_solquicks` proof check and host handling that shipped in #148 rather than
+copying them.
+
+**Two things this depends on, carried over from #148. The first is only half
+answered, and the design is built so that does not matter:**
+
+- **A key that can buy domains can also delete every domain it can reach**, so
+  it must be kept away from the key that serves the site. A Vercel token *can*
+  be scoped to a single project — that part is confirmed from Vercel's own
+  access-token page. What is **not** confirmed is whether a project-scoped
+  token is allowed to buy at all, since registrar purchases are billed to the
+  team rather than the project. So the design does not depend on the answer:
+  the buying key lives behind its own small Worker with a fixed list of
+  actions, whatever its scope turns out to be. A separate project on top of
+  that is a bonus, not the safeguard.
+- **`<name>.solquicks.com` does not work and must not be designed around.**
+  There is no DNS record for the wildcard, a wildcard certificate needs
+  delegation that nobody has set up, and the Worker's origin allowlist is an
+  exact list that would refuse it. Everything addresses as
+  `solquicks.com/c/<name>` (§4.4a).
+
+**Registrar decided 2026-12-24: Vercel.** The user's word: *"Use Vercel"*.
+Creators' domains are bought through and held in the user's **Vercel**
+account, kept apart from their GoDaddy account. Doma can come later, once its
+terms are known.
+
+From Vercel's registrar API documentation, relayed and **not yet verified by
+this session**: buying works by API with an access token, and there is an
+endpoint for the contact details each ending requires. **The registrant can be
+someone other than the account owner** — which is exactly what "the creator
+owns it, we hold it" needs — **but if their email differs they have 15
+calendar days to confirm it or the domain goes to `clientHold`.** So the flow
+has to collect registrant details, warn the creator that the email is coming,
+and notice when it has not been confirmed. A domain silently suspended on day
+16 is the worst version of this feature.
+
+**Check before designing the buy step** (none of these are known yet):
+transferring a domain out, renewal by API, prices per ending, and whether a
+purchase can be capped so a mistake cannot spend without limit.
+
+The token is a Worker secret **the user sets themselves**. **No domain is
+bought, even as a test, without the user's yes on that name and that price.**
+Take the creator's payment first, as below.
+
+The alternatives that were researched before the user chose, kept in case
+Vercel's terms do not work out. Verify against each provider's own pages;
+these come from mixed-date sources.
+
+- **Namecheap** is the lowest bar: API access needs 20 domains **or $50 on the
+  account**, no API fee, plus an allowlisted IP. They say they run **no formal
+  reseller programme** — you build the storefront and use the API.
+- **GoDaddy** is the least certain: reports of 50+ domains, an **API Reseller
+  Plan** (the standard Reseller plan has no API), and a funded Good as Gold
+  account. Confirm directly.
+- **OpenSRS (Tucows)** is XML and tiered pricing — more work, worse for low
+  volume.
+
+Three rules if it is ever built: **take the creator's money before buying**,
+since we pay wholesale the moment we register; **never quote a flat renewal**,
+because a .com and a premium name differ by an order of magnitude; and **say
+the domain is not refundable**, because once registered it cannot be unbought.
+A reseller account also lets the **creator be the registrant while we hold the
+account**, which is how "they own it, we handle renewals" is done — the two are
+not opposites.
 
 **Renewals** — the user's rule, and the reason this belongs in the dashboard's
 "needs attention" (§5c.2):
@@ -361,7 +640,7 @@ as agreed but not as the user's own words:
 - **Never pay a renewal before the money is in hand.** We are not fronting it.
 - The creator **agrees to the diversion at signup**, not when it happens.
 - If it is still unpaid **at expiry** the domain lapses and the site falls back
-  to `<slug>.solquicks.com` — so the site survives losing the domain.
+  to `solquicks.com/c/<name>` — so the site survives losing the domain.
 
 - [ ] Research what Doma's registrar programme actually requires (see 0.6)
 - [ ] Markup model and pricing
@@ -640,15 +919,28 @@ stock and a count would misstate whether anyone can have one.
   with the code and both were wrong about the outside world. Green tests are
   weak evidence wherever we mirror a service we do not control.
 
-### 5c.4 Creator merch checkout — decided 2026-12-23, built last
+### 5c.4 Creator merch — ~~checkout~~ **cancelled 2026-12-24**
 
-The user's words: *"links first then directly into checkout"*. Listings now,
-the real checkout straight after the homepage.
+> **Do not build the creator checkout.** Merch is **store.fun only**. Their
+> terms have store.fun handling payment, shipping and refunds, so the sale
+> never passes through us and **our 1% cannot reach it** unless store.fun
+> agrees to share, which nobody has asked them. The page must not claim
+> otherwise. This replaces the 2026-12-23 decision below.
+>
+> **Consequence that is still in the product:** the approved dashboard shows
+> **merch income**, **"14 orders"** and **"2 orders to ship"**, and none of
+> those has a data source now or can have one. They have to come out of the
+> dashboard rather than keep showing invented numbers. **Owner not yet
+> agreed** between this session and the tracking session — settle it before
+> either touches `Dashboard.tsx`.
 
-**Why it cannot be skipped.** The approved dashboard shows merch income,
-"14 orders" and "2 orders to ship", and the rule is 1% of all revenue except
-swaps. None of that can be true while the sale happens on somebody else's
-site — we never learn that it happened.
+The 2026-12-23 decision, kept for the record: *"links first then directly
+into checkout"*. Listings now, the real checkout straight after the homepage.
+
+**Why it was thought unskippable at the time.** The approved dashboard shows
+merch income, "14 orders" and "2 orders to ship", and the rule is 1% of all
+revenue except swaps. None of that can be true while the sale happens on
+somebody else's site — we never learn that it happened.
 
 **Until the checkout exists:**
 
@@ -819,11 +1111,20 @@ proposer and the payout wallet is cleared, so the new owner is paid.
 
 ## 7 — Open PRs
 
+Shipped 2026-12-25: **#113** (the old page removed — `index.html`, `js/` and
+`css/` are gone, so the site is the Next app alone), **#148** (a domain you
+already own can point here), **#152** (the partner credit in the header),
+**#154** (creator merch linking to Store.fun, travel paid separately), and
+**#150** / **#151** / **#156** / **#157**.
+
+**Migration 027 has been applied to the live database** — the five columns and
+both indexes are there. Do not run it again; its `ALTER`s would fail.
+
 | PR | State |
 |---|---|
-| [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's. Now **conflicting** as well as its Secret-scan failure. |
-| [#118](https://github.com/solquicks/solquicks/pull/118) | Dependabot: axios |
-| [#119](https://github.com/solquicks/solquicks/pull/119) | Dependabot: axios |
+| [#153](https://github.com/solquicks/solquicks/pull/153) | Checkout, part one — the entitlements table, and `plan` / `swap_pct` / `renewals_included_until` on `sites`. Another session's. Migration **028**. |
+| [#155](https://github.com/solquicks/solquicks/pull/155) | Checkout, part two — each site charged its own plan's rate, **switched off**. Stacked on #153. |
+| [#149](https://github.com/solquicks/solquicks/pull/149) | This list. Docs only. |
 | [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect — draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
 
 ---
