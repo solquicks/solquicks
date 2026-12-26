@@ -292,7 +292,7 @@ jobs:
       - name: Wishlist, profiles, sessions, staking and hardening
         working-directory: worker
         run: |
-          for suite in announcements hardening profile-hub races session stake swap-safety wishlist; do
+          for suite in announcements hardening profile-hub races session session-scope stake swap-safety wishlist; do
             node "test/$suite.test.mjs"
           done
 
@@ -469,7 +469,7 @@ jobs:
       - name: Next.js site, the rest of the pages
         working-directory: test/browser
         run: |
-          for t in next-wishlist next-dashboard next-approvals next-brandkit next-community next-profile next-swap-redesign next-graphs next-logout next-wallet; do
+          for t in next-wishlist next-owndomain next-dashboard next-approvals next-brandkit next-community next-profile next-swap-redesign next-graphs next-logout next-wallet; do
             echo "== $t"
             node "$t.test.mjs" || exit 1
           done

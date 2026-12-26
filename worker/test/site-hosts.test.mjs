@@ -85,10 +85,21 @@ for (const [path, why] of [
   ['/api/domains/list', 'the domain routes'],
   ['/api/me', 'the solquicks.com account'],
   ['/api/points/buy', 'buying points'],
-  ['/api/session', 'signing in'],
 ]) {
   const res = await call(env, 'GET', path, { origin: 'https://ripple.example' });
   ok('a creator origin is refused on ' + why, allow(res) === null, path + ' → ' + allow(res));
+}
+
+// Signing in is deliberately NOT in the list above. Section 2a refused it,
+// and the sign-in design that follows allows it: a creator's shop is where a
+// visitor is meant to sign in. What keeps that safe is not refusing the
+// request but narrowing what the session it mints can do, which is
+// session-scope.test.mjs's job -- the nonce is bound to the origin it was
+// issued for, and the session is scoped to the site. Refusing it here would
+// have meant no sign-in on a creator's domain at all.
+{
+  const res = await call(env, 'POST', '/api/session', { origin: 'https://ripple.example' });
+  eq('a proved domain may start a sign-in', allow(res), 'https://ripple.example');
 }
 
 // --- the preflight, which is the half that gets forgotten ---

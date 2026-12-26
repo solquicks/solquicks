@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { profileApi, signedIn } from '@/lib/profile';
-import { siteParam, withSite } from '@/lib/site';
+import { onOwnDomain, siteParam, withSite } from '@/lib/site';
 import { useSiteState } from '@/lib/store';
 import { short } from '@/lib/wallet/wallet';
 import FoxPoints from './FoxPoints';
@@ -103,6 +103,11 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
   const walletToken = state.session.token;
 
   const [me, setMe] = useState<Me | null>(null);
+  // Read in an effect, not during render: a static export has no window, so
+  // rendering the solquicks.com version first would flash an offer that does
+  // not work here.
+  const [ownDomain, setOwnDomain] = useState(false);
+  useEffect(() => { setOwnDomain(onOwnDomain()); }, []);
   const [allowance, setAllowance] = useState<Allowance | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -298,8 +303,12 @@ export default function Account({ active, onConnect, onSwitch }: AccountProps) {
       <div className="acct">
         <h2>Your profile</h2>
         <p className="acct-lead">
-          Sign in to get a page of your own. A wallet or an email will do — a wallet is not
-          required to be part of the community.
+          {ownDomain
+            // On somebody else's site, "get a page of your own" is the wrong
+            // offer in the wrong place -- and the email half of it cannot
+            // work here anyway, so it would be an invitation to a dead end.
+            ? 'Connect a wallet to buy from this shop and to see what you have bought here.'
+            : 'Sign in to get a page of your own. A wallet or an email will do — a wallet is not required to be part of the community.'}
         </p>
         <button type="button" className="acct-cta" onClick={onConnect}>Connect a wallet</button>
         <p className="acct-or">Or join with an email, on the Wishlist tab — no wallet needed.</p>
