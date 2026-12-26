@@ -269,54 +269,81 @@ const CREATOR_SITE_REQUIRED = new Set([
 const REF_TABLES = ['bookings', 'cart_groups', 'banner_bookings', 'bundles'];
 
 /**
+ * An order reference, exactly as refCode mints one.
+ *
+ * The character class is strict and the length is not: refCode's alphabet has
+ * no I, L, O, 0 or 1, and never lower case, but REF_LENGTH has changed over
+ * time, so live rows carry both six and ten characters after the prefix. I
+ * checked the real rows before settling this rather than guessing a length --
+ * a matcher that refused a real customer's reference would be a worse bug
+ * than the one it is here to fix.
+ */
+const ORDER_REF_RE = /^[A-Z]{2,6}-[A-HJ-NP-Z2-9]{4,24}$/;
+
+/**
  * Hold a creator-domain request to its own shop.
  *
- * Returns a Response to refuse with, or null to carry on. Only ever called
- * for a request already established as coming from a creator's proved domain
- * with a session, so solquicks.com is untouched by it.
+ * Returns a Response to refuse with, or null to carry on. Only ever called for
+ * a request already established as coming from a creator's proved domain with
+ * a session, so solquicks.com is untouched by it.
+ *
+ * The first version of this gate was bypassable, and the reason is worth
+ * stating because it is a whole class and not four bugs: THE GATE AND THE
+ * HANDLERS READ THE SAME FIELDS DIFFERENTLY. siteOf() takes body.site first
+ * and the query second; my gate took the query first. So ?site=mine with a
+ * body naming another shop satisfied the gate and the handler then acted on
+ * the other one. The same split let a query reference pass the check while
+ * the handler used the body's, and let " BK-X" through because the gate
+ * looked up the raw string and the handler trimmed it.
+ *
+ * So this version does not re-read anything. On a POST the query may not
+ * carry site or ref at all, which leaves exactly one place each value can
+ * come from; the site then comes from siteOf() itself, the same call on the
+ * same inputs the handler will make. A reference must match the exact minted
+ * shape with no tidying, so there is nothing left for a handler's trim or
+ * upper-case to change. A lookup that errors is a refusal, not a pass.
  */
 async function creatorShopGate(request, env, path, slug) {
   const url = new URL(request.url);
+  const post = request.method === 'POST';
+  const no = () => json(request, env, { error: 'that is not this shop' }, 403);
 
-  // Whatever site the request names, in the query or the body, must be this
-  // one. Read from a clone so the handler still gets its body.
-  let named = url.searchParams.get('site');
-  if (!named && request.method === 'POST') {
-    try {
-      const copy = await request.clone().json();
-      if (copy && typeof copy === 'object' && copy.site) named = String(copy.site);
-    } catch (e) { named = named || null; }
+  // A POST carries its arguments in the body. Anything in the query is either
+  // a mistake or an attempt to have the two readers disagree, and the GETs
+  // that legitimately use ?ref= and ?site= are unaffected.
+  if (post && (url.searchParams.has('site') || url.searchParams.has('ref'))) return no();
+
+  let body = null;
+  if (post) {
+    try { body = await request.clone().json(); } catch (e) { body = null; }
+    if (body !== null && (typeof body !== 'object' || Array.isArray(body))) return no();
   }
-  if (named && String(named).trim().toLowerCase() !== slug) {
-    return json(request, env, { error: 'that is not this shop' }, 403);
-  }
-  // Missing is refused too, where the route acts on a shop: with no site the
+
+  // siteOf itself, not a second reading of what it does.
+  const named = siteOf(url, body);
+  if (named && named !== slug) return no();
+  // Missing is refused where the route acts on a shop: with no site the
   // handlers fall back to solquicks.com, so silence was a way of naming us.
-  if (!named && CREATOR_SITE_REQUIRED.has(path)) {
-    return json(request, env, { error: 'that is not this shop' }, 403);
-  }
+  if (!named && CREATOR_SITE_REQUIRED.has(path)) return no();
 
-  // A reference identifies a row, and the row has a site of its own. Without
-  // this, banner/creative and the confirm routes take a ref alone and would
-  // act on another shop's order.
-  const ref = url.searchParams.get('ref')
-    || (PAY_REF_RE.test(path) ? null : path.split('/').slice(3).find((x) => /^[A-Z]{2,3}-/.test(x)))
-    || await (async () => {
-      if (request.method !== 'POST') return null;
-      try {
-        const copy = await request.clone().json();
-        return copy && copy.ref ? String(copy.ref) : null;
-      } catch (e) { return null; }
-    })();
-  if (ref) {
+  // One source for the reference too: the body on a POST, the query on a GET.
+  const raw = post ? (body && body.ref) : url.searchParams.get('ref');
+  if (raw !== undefined && raw !== null && raw !== '') {
+    if (typeof raw !== 'string' || !ORDER_REF_RE.test(raw)) return no();
     for (const table of REF_TABLES) {
-      const row = await env.DB.prepare(
-        'SELECT site_slug FROM ' + table + ' WHERE ref = ?'
-      ).bind(ref).first().catch(function () { return null; });
-      // A row with no site is one of ours, which is not this shop either.
-      if (row && (row.site_slug || null) !== slug) {
-        return json(request, env, { error: 'that is not this shop' }, 403);
+      let row;
+      try {
+        row = await env.DB.prepare(
+          'SELECT site_slug FROM ' + table + ' WHERE ref = ?'
+        ).bind(raw).first();
+      } catch (e) {
+        // A database error must not be a way through. The old version caught
+        // this as null and carried on, which made an unreadable table into an
+        // open door.
+        return no();
       }
+      // A row with no site is one of ours, which is not this shop either.
+      if (row && (row.site_slug || null) !== slug) return no();
     }
   }
   return null;

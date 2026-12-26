@@ -852,23 +852,38 @@ Settled by the user today. Recorded here so nobody re-opens them.
 
 ## 6 — Shipped since this list was written
 
-| What | PR |
-|---|---|
-| Staking 100 → **1,000** a day, split at `2026-12-23T00:00:00Z` so the past is not repriced; Season 1 on 1 April 2027 | [#121](https://github.com/solquicks/solquicks/pull/121) |
-| Security fixes — rate limits, database use, wishlist payment checks | [#117](https://github.com/solquicks/solquicks/pull/117) |
-| Swap page no longer looks like a phone on a desktop — **still needs the user's look** (§2) | [#120](https://github.com/solquicks/solquicks/pull/120) |
-| Wallet Manager and Wishlist back in the menu | [#115](https://github.com/solquicks/solquicks/pull/115) |
+Refreshed from GitHub, not from memory — the table this replaces still listed
+PRs that merged days ago. Grouped by area, because forty-odd PRs as a flat
+list is not something anybody reads.
+
+| Area | What landed | PRs |
+|---|---|---|
+| **Creator dashboard** (§5c) | Sellers keep their own merch and bookings; a receive-only wallet gets no say; a paused till takes nothing; every dashboard row does something; earnings a creator can trust; a waiting customer you can answer | [#128](https://github.com/solquicks/solquicks/pull/128), [#129](https://github.com/solquicks/solquicks/pull/129), [#131](https://github.com/solquicks/solquicks/pull/131), [#132](https://github.com/solquicks/solquicks/pull/132), [#134](https://github.com/solquicks/solquicks/pull/134), [#135](https://github.com/solquicks/solquicks/pull/135), [#136](https://github.com/solquicks/solquicks/pull/136), [#137](https://github.com/solquicks/solquicks/pull/137) |
+| **Homepage** (§3) | Fox brand, orange bar, service arrows, new sections, business card, FPS pictures, and no price we have stopped charging | [#138](https://github.com/solquicks/solquicks/pull/138), [#140](https://github.com/solquicks/solquicks/pull/140), [#143](https://github.com/solquicks/solquicks/pull/143), [#146](https://github.com/solquicks/solquicks/pull/146), [#150](https://github.com/solquicks/solquicks/pull/150), [#156](https://github.com/solquicks/solquicks/pull/156) |
+| **Swap and savings** (§2b, §5d) | Charts, What's moving, less text, and SOL's chart recovering when the price provider answers with nothing | [#144](https://github.com/solquicks/solquicks/pull/144), [#147](https://github.com/solquicks/solquicks/pull/147) |
+| **Our 1%** (§1) | One per cent taken out of the creator's side and never the buyer's; each site charged its own plan's rate; a payment taken is a payment finished; taking our share from creator sites | [#141](https://github.com/solquicks/solquicks/pull/141), [#142](https://github.com/solquicks/solquicks/pull/142), [#155](https://github.com/solquicks/solquicks/pull/155), [#170](https://github.com/solquicks/solquicks/pull/170) |
+| **Creator plans** (§4) | The launch page shows the plans and what they cost; plan orders, codes and refunds; merch links to Store.fun with travel paid separately | [#151](https://github.com/solquicks/solquicks/pull/151), [#153](https://github.com/solquicks/solquicks/pull/153), [#154](https://github.com/solquicks/solquicks/pull/154) |
+| **Domains** (§4) | A domain you already own can point here; buying one, with prices, approval, limits and a record; the owner's approval page; connecting a bought domain to its site; and a bought domain loading it | [#148](https://github.com/solquicks/solquicks/pull/148), [#160](https://github.com/solquicks/solquicks/pull/160), [#163](https://github.com/solquicks/solquicks/pull/163), [#164](https://github.com/solquicks/solquicks/pull/164), [#173](https://github.com/solquicks/solquicks/pull/173) |
+| **Brand kits** (§4.1b) | A brand kit worked out from the creator's own picture | [#165](https://github.com/solquicks/solquicks/pull/165) |
+| **Creators' own domains** | A creator's own domain can load its own shop | [#168](https://github.com/solquicks/solquicks/pull/168) |
+| **Moon Rangers FPS** (§5e) | Phone and controller support, climbing; private games groundwork; the microphone on the game page; bot difficulty, the final kill replay, licensed music; neon Japan maps with day and night, repolished guns | [#157](https://github.com/solquicks/solquicks/pull/157), [#158](https://github.com/solquicks/solquicks/pull/158), [#161](https://github.com/solquicks/solquicks/pull/161), [#162](https://github.com/solquicks/solquicks/pull/162), [#167](https://github.com/solquicks/solquicks/pull/167), [#169](https://github.com/solquicks/solquicks/pull/169) |
+| **Housekeeping** | The shop stops offering a plushie nobody can buy; the shop feed refusing us is not an outage; one look on every tab; crediting the partner each page runs on | [#130](https://github.com/solquicks/solquicks/pull/130), [#145](https://github.com/solquicks/solquicks/pull/145), [#152](https://github.com/solquicks/solquicks/pull/152), [#159](https://github.com/solquicks/solquicks/pull/159) |
 
 ---
 
 ## 7 — Open PRs
 
-| PR | State |
-|---|---|
-| [#113](https://github.com/solquicks/solquicks/pull/113) | Remove the old page — another session's. Now **conflicting** as well as its Secret-scan failure. |
-| [#118](https://github.com/solquicks/solquicks/pull/118) | Dependabot: axios |
-| [#119](https://github.com/solquicks/solquicks/pull/119) | Dependabot: axios |
-| [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect — draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
+| PR | What | State |
+|---|---|---|
+| [#149](https://github.com/solquicks/solquicks/pull/149) | Three shipped, the tiers, and what a domain now does | Docs. Mergeable. |
+| [#172](https://github.com/solquicks/solquicks/pull/172) | A session knows where it was made — sign-in and payment on a creator's own domain, switched off behind `CREATOR_SIGNIN_LIVE` | With Security. **Conflicts with main** since 170 and 173 landed. Needs migration 033. |
+| [#171](https://github.com/solquicks/solquicks/pull/171) | Community takeover: the page and the site's side, switched off | With Security. Needs migration 032, applied just before it merges. |
+| [#174](https://github.com/solquicks/solquicks/pull/174) | Takeovers: cancel and refund what the last owner had not finished | With Security. Needs migration 034, which waits on the user. |
+| [#166](https://github.com/solquicks/solquicks/pull/166) | Community takeover vote program | Draft. Passed review as undeployed code; not merged. |
+| [#68](https://github.com/solquicks/solquicks/pull/68) | Branded dollar via Reflect | Draft, switched off, conflicting. Needs Reflect to whitelist the user before reviving. |
+
+**Migrations, in order:** 031 applied · 032 before 171 · 033 before 172 · 034
+before 174. None of 032–034 is applied, and each waits on the user's own yes.
 
 ---
 

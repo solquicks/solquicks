@@ -353,10 +353,10 @@ for (const [path, method, why] of [
   env._db.prepare(
     'INSERT INTO banner_bookings (ref, wallet, weeks, starts_at, ends_at, total_usd,' +
     ' status, hold_until, name, contact, created_at, reference, site_slug)' +
-    " VALUES ('AD-OTHER', ?, 1, ?, ?, 10, 'held', ?, 'n', 'c', ?, 'r1', 'other')"
+    " VALUES ('AD-R7KQ2M', ?, 1, ?, ?, 10, 'held', ?, 'n', 'c', ?, 'r1', 'other')"
   ).run(wallet(5), now, now + 604800000, now + 600000, now);
   const stolen = await call(env, 'POST', '/api/banner/creative', {
-    token: 't-held', origin: MINE, body: { ref: 'AD-OTHER', site: 'held' },
+    token: 't-held', origin: MINE, body: { ref: 'AD-R7KQ2M', site: 'held' },
   });
   // Asserted on the MESSAGE, not just the 403. The handler refuses this one
   // anyway with "sign in with the wallet that booked this", so a status check
@@ -367,6 +367,108 @@ for (const [path, method, why] of [
   eq('a reference belonging to another shop is refused', stolen.status, 403);
   eq('and it is the shop gate that refuses it, not the handler',
     (stolen.body && stolen.body.error) || '', 'that is not this shop');
+}
+
+// --- the four ways the first gate could be walked round ---
+//
+// All four found in review, on a real signed-in session, and all four are the
+// same mistake: THE GATE AND THE HANDLERS READ THE SAME FIELDS DIFFERENTLY.
+// A gate that re-implements how a handler reads its arguments is a gate with
+// a seam in it, and these are the seams. Each asserts the ROW IS UNCHANGED
+// and not merely the status, because a 403 proves nothing about what a
+// handler did before answering.
+{
+  const MINE2 = 'https://seam.example';
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+    " VALUES ('seam', ?, 'seam', '[]', '[]', 'c-seam', 'live', ?, 99, 0, 1, 'seam.example', 'p5', ?)"
+  ).run(wallet(8), now, now);
+  env._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+    .run('seam', 'seam.example', 'seam.example', now);
+  session('t-seam', HOUSE, MINE2, 'seam');
+
+  // Somebody else's order, and one of ours with no site at all.
+  const theirBooking = (ref, site) => env._db.prepare(
+    'INSERT INTO bookings (ref, wallet, type_id, mode, base_usd, total_usd, status,' +
+    ' created_at, brief, site_slug)' +
+    " VALUES (?, ?, 'consult', 'call', 10, 10, 'paid', ?, 'untouched', ?)"
+  ).run(ref, wallet(9), now, site);
+  theirBooking('FOX-M4NQ7R', 'other');
+  theirBooking('FOX-P9TKX3', null);
+  const briefOf = (ref) => env._db.prepare('SELECT brief FROM bookings WHERE ref = ?').get(ref).brief;
+
+  // 1. The query read first. siteOf takes body.site first and the query
+  //    second; the old gate took the query first, so this held an ad on
+  //    "other" and answered 200.
+  const adRows = () => env._db.prepare('SELECT COUNT(*) AS n FROM banner_bookings').get().n;
+  const before = adRows();
+  const split = await call(env, 'POST', '/api/banner/hold?site=seam', {
+    token: 't-seam', origin: MINE2,
+    body: { site: 'other', weeks: 1, name: 'n', contact: 'c' },
+  });
+  eq('a POST naming two different shops is refused', split.status, 403);
+  eq('and no ad was held for the other shop', adRows(), before);
+
+  //    The ban on query arguments is separate from that, and the mutation run
+  //    proved it: with the ban removed the two assertions above still passed,
+  //    because siteOf takes the body first and the body named another shop.
+  //    They test the single source, not the ban. This one tests the ban --
+  //    only a query site, matching this very shop, which the gate refuses
+  //    anyway. It is defence in depth against a handler that one day reads
+  //    the query, and without this assertion nothing would notice it going.
+  const queryOnly = await call(env, 'POST', '/api/banner/hold?site=seam', {
+    token: 't-seam', origin: MINE2, body: { weeks: 1, name: 'n', contact: 'c' },
+  });
+  eq('a POST may not carry its site in the query even when it is the right one',
+    queryOnly.status, 403);
+  eq('and that held no ad either', adRows(), before);
+
+  // 2. The reference read from two places. The old gate preferred ?ref= and
+  //    the handlers read body.ref, so this changed a solquicks.com order.
+  const twoPlaces = await call(env, 'POST', '/api/booking/brief?ref=FOX-M4NQ7R', {
+    token: 't-seam', origin: MINE2, body: { ref: 'FOX-P9TKX3', brief: 'taken' },
+  });
+  eq('a POST naming two different references is refused', twoPlaces.status, 403);
+  eq("and our own order's brief is untouched", briefOf('FOX-P9TKX3'), 'untouched');
+
+  // 3. Tidied later. The gate looked the raw string up and the handlers trim
+  //    it, and bundle/redeem upper-cases as well -- so a leading space or
+  //    small letters missed the row the gate checked and found it anyway.
+  for (const [ref, why] of [
+    [' FOX-M4NQ7R', 'a leading space'],
+    ['FOX-M4NQ7R ', 'a trailing space'],
+    ['fox-m4nq7r', 'small letters'],
+  ]) {
+    const r = await call(env, 'POST', '/api/booking/brief', {
+      token: 't-seam', origin: MINE2, body: { ref, brief: 'taken' },
+    });
+    eq('a reference with ' + why + ' is refused outright', r.status, 403);
+  }
+  eq("and the other shop's brief is untouched after all of them",
+    briefOf('FOX-M4NQ7R'), 'untouched');
+
+  // 4. A lookup that errors. The old gate caught it as null and carried on,
+  //    which turned an unreadable table into an open door.
+  {
+    const real = env.DB.prepare;
+    env.DB.prepare = (sql) => {
+      if (/FROM bookings WHERE ref/.test(sql)) throw new Error('no such table');
+      return real.call(env.DB, sql);
+    };
+    const broken = await call(env, 'POST', '/api/booking/brief', {
+      token: 't-seam', origin: MINE2, body: { ref: 'FOX-M4NQ7R', brief: 'taken' },
+    });
+    env.DB.prepare = real;
+    eq('a reference the database cannot be read for is refused', broken.status, 403);
+    eq('and that order is untouched too', briefOf('FOX-M4NQ7R'), 'untouched');
+  }
+
+  // The shop's own well-formed call still works, or this is just a wall.
+  const ok2 = await call(env, 'POST', '/api/banner/hold', {
+    token: 't-seam', origin: MINE2, body: { site: 'seam', weeks: 1, name: 'n', contact: 'c' },
+  });
+  ok('and the shop can still buy its own banner', ok2.status !== 403, String(ok2.status));
 }
 
 // --- after a takeover, the old owner's session gives them nothing ---
