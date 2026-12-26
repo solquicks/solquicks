@@ -144,8 +144,12 @@ section('a vote that passed');
   eq('and the page says who runs it', pub.past[0].wallet, FAN);
   ok('the page gives away no customer or founder', !/zed|private/i.test(JSON.stringify(pub)) && !JSON.stringify(pub).includes(FOUNDER));
 
+  const kept = () => env._db.prepare('SELECT owned_since, opened_at, passed_at FROM site_takeovers ORDER BY pass_number DESC').get();
+  ok('it was the founder’s from the start', kept().owned_since === null && kept().opened_at > 0 && kept().opened_at % 1000 === 0 && kept().opened_at <= kept().passed_at, JSON.stringify(kept()));
+
   // The new owner sells it on; the old vote must not take it back.
-  env._db.prepare("UPDATE sites SET wallet = ? WHERE slug = 'nova'").run(EVE);
+  const soldAt = clock - 5;
+  env._db.prepare("UPDATE sites SET wallet = ?, owner_changed_at = ? WHERE slug = 'nova'").run(EVE, soldAt);
   await check(env); await sweep(env);
   eq('a vote is applied once, ever', row(env).wallet, EVE);
   eq('and seeing it again is not an error', env._db.prepare("SELECT COUNT(*) AS n FROM error_log WHERE route = 'takeover'").get().n, 0);
@@ -218,6 +222,7 @@ section('votes from before the owner agreed');
   await pool({ count: 3, passed: 3 }); await vote(2, { yes: 99, opened: sec() - 60, passed: sec(), number: 3 });
   await check(env);
   eq('a later one does', row(env).wallet, FAN);
+  eq('and keeps when the last owner bought it', kept().owned_since, soldAt);
 }
 
 section('several passes');

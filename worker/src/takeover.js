@@ -103,9 +103,9 @@ function moveStmts(env, slug, p, now) {
   // it is what the others ask.
   const DUE = 'COALESCE(s.takeover_pass, 0) < ?';
   return [
-    env.DB.prepare('INSERT INTO site_takeovers (site_slug, proposal, pass_number, old_wallet, new_wallet, passed_at, applied_at) ' +
-      'SELECT s.slug, ?, ?, s.wallet, ?, ?, ? FROM sites s WHERE s.slug = ? AND ' + DUE)
-      .bind(p.address, p.passNumber, p.proposer, p.passedAt * 1000, now, slug, p.passNumber),
+    env.DB.prepare('INSERT INTO site_takeovers (site_slug, proposal, pass_number, old_wallet, new_wallet, owned_since, opened_at, passed_at, applied_at) ' +
+      'SELECT s.slug, ?, ?, s.wallet, ?, s.owner_changed_at, ?, ?, ? FROM sites s WHERE s.slug = ? AND ' + DUE)
+      .bind(p.address, p.passNumber, p.proposer, p.openedAt * 1000, p.passedAt * 1000, now, slug, p.passNumber),
     // A domain bought through us belongs to the site its plan was used on.
     // Found by that and nothing the founder can change once a vote is coming:
     // not what the site points at, which wallet holds it, or whether it is

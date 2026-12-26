@@ -886,6 +886,10 @@ CREATE TABLE IF NOT EXISTS site_takeovers (
   pass_number INTEGER NOT NULL,
   old_wallet  TEXT NOT NULL,
   new_wallet  TEXT NOT NULL,
+  -- when the last owner got the site, by a sale or an earlier takeover: null
+  -- if it was always theirs
+  owned_since INTEGER,
+  opened_at   INTEGER NOT NULL,
   passed_at   INTEGER NOT NULL,
   applied_at  INTEGER NOT NULL,
   PRIMARY KEY (site_slug, proposal)
