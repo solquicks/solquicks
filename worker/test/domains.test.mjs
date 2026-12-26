@@ -754,6 +754,9 @@ section('after it is bought');
   await runScheduled(env);
   ok('the site has the name, proved and connected', at(env, 'ripple').domain === 'one.com' && at(env, 'ripple').domain_verified_at > 0 && row(env, p.d.id).attached_at > 0, JSON.stringify(row(env, p.d.id)));
   eq('www goes to it', vercel.project['www.one.com'].redirect, 'one.com');
+  const may = async (env, host) => (await rawCall(env, 'GET', '/api/site?slug=ripple', { origin: 'https://' + host })).headers.get('Access-Control-Allow-Origin') === 'https://' + host;
+  ok('and the page it opens may load the shop', await may(env, 'one.com'));
+  ok('www may not, being only a redirect', !await may(env, 'www.one.com'));
   eq('one record for one proof', posts('/records') - n, 1);
   n = vercel.calls.filter((c) => c.path.includes('/projects/')).length;
   await runScheduled(env);
@@ -768,6 +771,18 @@ section('after it is bought');
   await call(env, A, 'POST', '/api/site/domain', { site: 'ripple', domain: 'one.com' });
   await runScheduled(env);
   ok('chosen again, it is proved again', at(env, 'ripple').domain_verified_at > 0);
+
+  // The list can't be written, at a moment when all else works.
+  reset(); env = live();
+  p = await bought(env, A, 'one.com'); site(env, 'ripple', p.ref, A);
+  const batch = env.DB.batch;
+  let stopped = 0;
+  env.DB.batch = async function (list) { if (list.some((s) => /site_hosts/.test(s._sql))) { stopped++; throw new Error('D1 is away'); } return batch.call(env.DB, list); };
+  await runScheduled(env); env.DB.batch = batch;
+  ok('the rest carries on', stopped === 1 && row(env, p.d.id).attached_at > 0, stopped);
+  ok('and it is not listed yet', !await may(env, 'one.com'));
+  advance(HOUR); await runScheduled(env);
+  ok('the next run lists it', await may(env, 'one.com'));
 
   reset(); env = live();
   p = await bought(env, A, 'one.com');
@@ -827,6 +842,7 @@ section('after it is bought');
   env._db.prepare("INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, usdc_pct, token_pct, platform_pct, domain, domain_verified_at, domain_checked_at, created_at) VALUES ('other', ?, 'o', '[]', '[]', 'x', 99, 0, 1, 'one.com', ?, ?, ?)").run(B, clock, clock, clock);
   await runScheduled(env);
   eq('two sites are never served on one name', at(env, 'ripple').domain_verified_at, null);
+  eq('nor listed for it', env._db.prepare("SELECT COUNT(*) AS n FROM site_hosts WHERE slug = 'ripple'").get().n, 0);
 
   // The confirmation email.
   reset(); env = live({ OWNER_EMAIL: 'owner@example.test', RESEND_API_KEY: 'k' });

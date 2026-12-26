@@ -451,6 +451,8 @@ async function later(env, id, column, seconds) {
     .bind(Date.now() + (Number(seconds) || 60) * 1000, id).run();
 }
 
+const LISTED = 'EXISTS (SELECT 1 FROM site_hosts h WHERE h.slug = s.slug AND h.domain = p.name AND h.host = p.name)';
+
 /// Puts a bought domain in front of the site its plan was used on: claim it,
 /// write the proof into its DNS, see the proof, then point it at the website.
 /// Each run takes it as far as it will go and the next carries on, so nothing
@@ -462,10 +464,10 @@ async function later(env, id, column, seconds) {
 async function connect(d, env) {
   const now = Date.now();
   const rows = await env.DB.prepare(
-    'SELECT p.id, p.name, p.dns_proof, p.attached_at, s.slug, s.domain, s.domain_proof, s.domain_verified_at ' +
+    'SELECT p.id, p.name, p.dns_proof, p.attached_at, s.slug, s.domain, s.domain_proof, s.domain_verified_at, ' + LISTED + ' AS listed ' +
     'FROM domain_purchases p JOIN entitlements e ON e.source_ref = p.plan_ref JOIN sites s ON s.slug = e.spent_by_site ' +
     "WHERE p.state = 'bought' AND ((s.domain IS NULL AND p.attached_at IS NULL) " +
-    'OR (s.domain = p.name AND (p.attached_at IS NULL OR s.domain_verified_at IS NULL))) ' +
+    'OR (s.domain = p.name AND (p.attached_at IS NULL OR s.domain_verified_at IS NULL OR NOT ' + LISTED + '))) ' +
     'AND COALESCE(p.checked_at, 0) <= ?1 ORDER BY COALESCE(p.checked_at, 0) LIMIT 2').bind(now).all();
   for (const r of rows.results || []) {
     await env.DB.prepare('UPDATE domain_purchases SET checked_at = ? WHERE id = ?').bind(now, r.id).run();
@@ -498,6 +500,12 @@ async function connect(d, env) {
         await d.alertOnce(env, 'domaintwo:' + r.id, '⚠️ ' + r.name + ' was bought for ' + r.slug + ' but another site here already uses it.');
         continue;
       }
+    }
+    // Without this the domain opens the page and the page can load nothing. It
+    // checks the proof for itself, and a run that fails here is tried again.
+    if (!r.listed) {
+      try { await d.setSiteHosts(env, r.slug, r.name, [r.name]); }
+      catch (e) { await d.logError(env, 'domains', r.name + ' was not listed: ' + (e && e.message)); }
     }
     if (r.attached_at) continue;
     const a = await registrar(env, '/attach', { name: r.name });
