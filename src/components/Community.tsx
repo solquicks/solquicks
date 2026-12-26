@@ -222,7 +222,7 @@ export default function Community({ active, onConnect }: { active: boolean; onCo
               <h2>This takeover passed</h2>
               <p>{short(last.wallet)} won the vote on {new Date(last.passedAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.</p>
               <h3>What moved</h3>
-              <p>The site, its web address, settings and future income.</p>
+              <p>The site, its settings and future income, and any web address bought through solquicks.com.</p>
               <h3>What the founder keeps</h3>
               <p>Their wallet, login, profile and everything already paid to them. Past customers’ private details are not shared.</p>
             </section>

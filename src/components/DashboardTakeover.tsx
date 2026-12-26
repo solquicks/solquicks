@@ -11,7 +11,8 @@ import { addToken, readTakeover, type Takeover } from '@/lib/takeover';
 const RULES = [
   'Anybody holding your token can start a vote to take over this site. It costs them 1% of the supply, which is burned.',
   'A vote passes the moment 69% of the staked tokens are behind it. There is no minimum turnout, so when few tokens are staked, one holder can pass a vote right away.',
-  'If a vote passes, the site, its web address, its settings and its future income move to the wallet that started it. You can’t block or undo it.',
+  'If a vote passes, the site, its settings and its future income move to the wallet that started it. You can’t block or undo it.',
+  'A web address bought through us moves with the site, and you can’t take it off once your token is added. One you registered somewhere else stays yours.',
   'You keep your wallet, login, profile and everything already paid to you. Past customers’ private details are not shared with the new owner.',
   'You can’t change or remove the token once it’s added.',
 ];

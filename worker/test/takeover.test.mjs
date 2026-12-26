@@ -53,6 +53,7 @@ const site = (env, slug = 'nova', who = FOUNDER, more = {}) => {
 const row = (env, slug = 'nova') => env._db.prepare('SELECT * FROM sites WHERE slug = ?').get(slug);
 const attach = (env, who = FOUNDER, body = {}) => call(env, 'POST', '/api/takeover/token', { token: signIn(env, who), body: Object.assign({ site: 'nova', mint: MINT, rules: RULES }, body) });
 const check = (env) => call(env, 'POST', '/api/takeover/check', { body: { site: 'nova' } });
+const usedOn = (env, ref, slug) => env._db.prepare("INSERT INTO entitlements (id, wallet, plan, source, source_ref, created_at, spent_by_site) VALUES (?, ?, 'fox', 'order', ?, 1, ?)").run('e' + ref, FOUNDER, ref, slug);
 const read = (env) => call(env, 'GET', '/api/takeover?site=nova');
 async function ready(more) {
   accounts.clear(); goodMint(); down = false;
@@ -109,7 +110,7 @@ section('a vote that passed');
 {
   const env = await ready({ payout_wallet: PAYEE, payments_paused_at: 1, payee_refused_at: 1, domain: 'nova.com', domain_verified_at: 1, plan: 'pro' });
   const other = (name, who) => env._db.prepare("INSERT INTO domain_purchases (id, plan_ref, account_wallet, name, price_cents, renewal_cents, state, created_at) VALUES (?, ?, ?, ?, 1, 1, 'bought', 1)").run(name, 'p' + name, who, name);
-  other('nova.com', FOUNDER); other('mine.com', FOUNDER);
+  other('nova.com', FOUNDER); other('mine.com', FOUNDER); usedOn(env, 'pnova.com', 'nova'); usedOn(env, 'pmine.com', 'second'); usedOn(env, 'pold', 'nova');
   env._db.prepare("INSERT INTO domain_purchases (id, plan_ref, account_wallet, name, price_cents, renewal_cents, state, created_at) VALUES ('old', 'pold', ?, 'nova.com', 1, 1, 'refused', 1)").run(EVE);
   site(env, 'second', FOUNDER);
   env._db.prepare("INSERT INTO payout_changes (id, site_slug, new_wallet, requested_by, effective_at, created_at) VALUES ('c', 'nova', ?, ?, ?, ?)").run(FOUNDER, FOUNDER, clock + 90 * MIN, clock);
@@ -148,6 +149,51 @@ section('a vote that passed');
   await check(env); await sweep(env);
   eq('a vote is applied once, ever', row(env).wallet, EVE);
   eq('and seeing it again is not an error', env._db.prepare("SELECT COUNT(*) AS n FROM error_log WHERE route = 'takeover'").get().n, 0);
+}
+
+section('a founder who sees it coming');
+{
+  const DOM = { domain: 'nova.com', domain_proof: 'a'.repeat(32), domain_verified_at: 1 };
+  const buy = (env, name, state, slug = 'nova', more = {}) => {
+    env._db.prepare("INSERT INTO domain_purchases (id, plan_ref, account_wallet, name, price_cents, renewal_cents, state, created_at, expires_at) VALUES (?, ?, ?, ?, 1, 1, ?, 1, ?)").run(name, 'p' + name, FOUNDER, name, state, more.expires || null);
+    usedOn(env, 'p' + name, slug);
+  };
+  const holder = (env, name) => env._db.prepare('SELECT account_wallet FROM domain_purchases WHERE id = ?').get(name).account_wallet;
+  const passes = async (env) => { await pool({ count: 1, passed: 1 }); await vote(0, { yes: 69, passed: sec(), number: 1 }); await check(env); };
+  const point = (env, domain, who = FOUNDER) => call(env, 'POST', '/api/site/domain', { token: signIn(env, who), body: { site: 'nova', domain } });
+
+  let env = await ready(DOM); buy(env, 'nova.com', 'bought');
+  const off = await point(env, '');
+  ok('can’t take the bought address off', off.status === 409 && row(env).domain === 'nova.com' && row(env).domain_verified_at === 1, JSON.stringify(off.body));
+  eq('nor point the site at another', (await point(env, 'else.com')).status + row(env).domain, '409nova.com');
+  eq('nor claim it again, which would unprove it', (await point(env, 'nova.com')).status + ':' + row(env).domain_verified_at, '409:1');
+  env._db.prepare("UPDATE domain_purchases SET expires_at = ?").run(clock - 1);
+  eq('one that has run out can go', (await point(env, '')).status, 200);
+  await passes(env);
+  eq('taken off by any means, it still moves', row(env).wallet + holder(env, 'nova.com'), FAN + FAN);
+
+  env = await ready(DOM); buy(env, 'nova.com', 'bought');
+  env._db.prepare("UPDATE sites SET wallet = ? WHERE slug = 'nova'").run(PAYEE);
+  await passes(env);
+  eq('it moves when the site sat in another wallet', holder(env, 'nova.com'), FAN);
+
+  env = await ready({ ...DOM, domain_verified_at: null }); buy(env, 'nova.com', 'bought');
+  await passes(env);
+  eq('and when its proof was missing just then', holder(env, 'nova.com'), FAN);
+
+  env = await ready(); site(env, 'second', FOUNDER);
+  for (const s of ['waiting', 'approved', 'buying', 'unknown']) buy(env, s + '.com', s);
+  for (const s of ['refused', 'failed', 'returned', 'cancelled']) buy(env, s + '.com', s);
+  buy(env, 'second.com', 'bought', 'second');
+  await passes(env);
+  eq('one still being bought goes along', ['waiting', 'approved', 'buying', 'unknown'].map((s) => holder(env, s + '.com') === FAN).join(), 'true,true,true,true');
+  eq('one never bought stays, with any refund', ['refused', 'failed', 'returned', 'cancelled'].map((s) => holder(env, s + '.com') === FOUNDER).join(), 'true,true,true,true');
+  eq('so does one bought for another site of theirs', holder(env, 'second.com'), FOUNDER);
+
+  env = await ready({ ...DOM, domain: 'own.com' }); buy(env, 'nova.com', 'bought');
+  eq('an address of their own can be taken off', (await point(env, '')).status, 200);
+  env = freshEnv(ON); site(env, 'nova', FOUNDER, DOM); buy(env, 'nova.com', 'bought');
+  eq('and so can a bought one while there is no token', (await point(env, '')).status, 200);
 }
 
 section('votes from before the owner agreed');

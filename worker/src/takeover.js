@@ -106,9 +106,14 @@ function moveStmts(env, slug, p, now) {
     env.DB.prepare('INSERT INTO site_takeovers (site_slug, proposal, pass_number, old_wallet, new_wallet, passed_at, applied_at) ' +
       'SELECT s.slug, ?, ?, s.wallet, ?, ?, ? FROM sites s WHERE s.slug = ? AND ' + DUE)
       .bind(p.address, p.passNumber, p.proposer, p.passedAt * 1000, now, slug, p.passNumber),
-    env.DB.prepare('UPDATE domain_purchases SET account_wallet = ? WHERE EXISTS (SELECT 1 FROM sites s WHERE s.slug = ? AND ' + DUE +
-      ' AND s.domain = domain_purchases.name AND s.domain_verified_at IS NOT NULL AND s.wallet = domain_purchases.account_wallet)')
-      .bind(p.proposer, slug, p.passNumber),
+    // A domain bought through us belongs to the site its plan was used on.
+    // Found by that and nothing the founder can change once a vote is coming:
+    // not what the site points at, which wallet holds it, or whether it is
+    // proved just now. One we never bought stays: any refund for it is theirs.
+    env.DB.prepare('UPDATE domain_purchases SET account_wallet = ? ' +
+      "WHERE state NOT IN ('refused', 'failed', 'returned', 'cancelled') " +
+      'AND plan_ref IN (SELECT source_ref FROM entitlements WHERE spent_by_site = ?) ' +
+      'AND EXISTS (SELECT 1 FROM sites s WHERE s.slug = ? AND ' + DUE + ')').bind(p.proposer, slug, slug, p.passNumber),
     // Anything the founder signed about where money goes, or who owns the site.
     env.DB.prepare('UPDATE payout_changes SET cancelled_at = ? WHERE site_slug = ? AND applied_at IS NULL AND cancelled_at IS NULL ' +
       'AND EXISTS (SELECT 1 FROM sites s WHERE s.slug = ? AND ' + DUE + ')').bind(now, slug, slug, p.passNumber),
@@ -157,6 +162,15 @@ export async function applyPassed(d, env, token) {
 }
 
 function won(p, pool) { return p.yes > 0n && p.yes * 100n >= pool.staked * PASS_PERCENT; }
+
+/// Whether this site's address was bought through us and it has a token. Its
+/// owner agreed the address goes with the site, so it can't be taken off first.
+/// One that has run out can: nobody should be stuck pointing at a lost name.
+export async function addressIsHeld(env, slug) {
+  return !!await env.DB.prepare('SELECT 1 AS y FROM site_tokens t JOIN sites s ON s.slug = t.site_slug ' +
+    'JOIN entitlements e ON e.spent_by_site = s.slug JOIN domain_purchases p ON p.plan_ref = e.source_ref AND p.name = s.domain ' +
+    "WHERE t.site_slug = ? AND p.state = 'bought' AND (p.expires_at IS NULL OR p.expires_at > ?)").bind(slug, Date.now()).first();
+}
 
 export async function sweepTakeovers(d, env) {
   if (!takeoverLive(env)) return;
