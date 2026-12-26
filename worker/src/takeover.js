@@ -16,6 +16,11 @@ const PASS_PERCENT = 69n;
 const MAX_PROPOSALS = 200;
 const SETTLE_IN_MS = 10 * 60000;
 
+/// Working out where a proposal lives is most of the cost of reading a pool, and
+/// the answer never changes.
+const proposalAt = new Map();
+const PROPOSALS_KEPT = 2000;
+
 const utf8 = function (s) { return new TextEncoder().encode(s); };
 const u64le = function (n) {
   const b = new Uint8Array(8);
@@ -68,7 +73,12 @@ export async function readPool(d, env, mint, level) {
 
   const addresses = [];
   for (let i = 0; i < pool.count; i++) {
-    addresses.push(await d.programAddress([utf8('proposal'), d.b58ToBytes(address), u64le(i)], program));
+    const key = program + ':' + address + ':' + i;
+    if (!proposalAt.has(key)) {
+      if (proposalAt.size >= PROPOSALS_KEPT) proposalAt.clear();
+      proposalAt.set(key, await d.programAddress([utf8('proposal'), d.b58ToBytes(address), u64le(i)], program));
+    }
+    addresses.push(proposalAt.get(key));
   }
   for (let from = 0; from < addresses.length; from += 100) {
     const some = addresses.slice(from, from + 100);
@@ -177,6 +187,22 @@ export async function addressIsHeld(env, slug) {
   return !!await env.DB.prepare('SELECT 1 AS y FROM site_tokens t JOIN sites s ON s.slug = t.site_slug ' +
     'JOIN entitlements e ON e.spent_by_site = s.slug JOIN domain_purchases p ON p.plan_ref = e.source_ref AND p.name = s.domain ' +
     "WHERE t.site_slug = ? AND p.state = 'bought' AND (p.expires_at IS NULL OR p.expires_at > ?)").bind(slug, Date.now()).first();
+}
+
+/// Whether a vote over this site is open, or has passed and not been applied.
+/// Its owner can't hand it on until then: the orders they were paid for would
+/// look like a seller's, and nobody would owe the refunds. Asked whether or not
+/// takeovers are switched on, because a vote runs on chain either way. Throws
+/// when the vote can't be read, which must not look like "no vote".
+export async function voteIsOpen(d, env, slug) {
+  if (!env.TAKEOVER_PROGRAM) return false;
+  const token = await env.DB.prepare('SELECT t.*, s.takeover_pass FROM site_tokens t JOIN sites s ON s.slug = t.site_slug WHERE t.site_slug = ?')
+    .bind(slug).first();
+  if (!token) return false;
+  const pool = await readPool(d, env, token.mint, 'confirmed');
+  return !!pool && pool.proposals.some(function (p) {
+    return counts(token, p) && (p.passedAt === null ? p.endsAt * 1000 > Date.now() : p.passNumber > (token.takeover_pass || 0));
+  });
 }
 
 export async function sweepTakeovers(d, env) {

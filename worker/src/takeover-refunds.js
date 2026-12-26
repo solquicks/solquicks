@@ -91,13 +91,23 @@ async function lookInto(d, env, move) {
   if (move.noted) return;
   // Paid to whoever sold the site, so the owner who lost it owes nothing on
   // them. Those from before an earlier takeover were settled then.
-  const sold = move.owned_since > (move.earlier || 0)
+  const wasSold = move.owned_since > (move.earlier || 0);
+  const sold = wasSold
     ? await unfinished(env, move.site_slug, move.earlier || 0, move.owned_since, move.applied_at) : [];
   const ticked = await env.DB.prepare('SELECT ref FROM bookings WHERE site_slug = ? AND created_at < ? ' +
     "AND status IN ('paid', 'confirmed') AND starts_at IS NULL AND handled_at >= ? AND handled_at < ? LIMIT 20")
     .bind(move.site_slug, move.applied_at, move.opened_at, move.applied_at).all();
   const refs = function (list) { return list.map(function (o) { return o.ref; }).join(', '); };
   const said = [];
+  if (wasSold) {
+    // Whether a sale was honest is for a person to judge, so they get who and
+    // when every time. The request that moved it is marked used as it is spent.
+    const by = await env.DB.prepare('SELECT old_wallet FROM payout_nonces WHERE site_slug = ? AND new_wallet = ? ' +
+      'AND used_at <= ? AND used_at > ? ORDER BY used_at DESC LIMIT 1')
+      .bind(move.site_slug, move.old_wallet, move.owned_since, move.owned_since - 60000).first();
+    said.push('It was last sold on ' + new Date(move.owned_since).toUTCString() + ' by ' + (by ? by.old_wallet : 'a wallet we have no record of') +
+      ' to ' + move.old_wallet + '. The vote opened on ' + new Date(move.opened_at).toUTCString() + '.');
+  }
   if (sold.length) {
     said.push('Unfinished orders from before the site was last sold were left alone, because the seller was paid for them: ' + refs(sold) +
       (sold.length === PER_RUN ? ' and maybe more' : '') + '.' + (move.owned_since >= move.opened_at ? ' It was sold after the vote opened.' : ''));

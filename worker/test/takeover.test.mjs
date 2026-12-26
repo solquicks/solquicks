@@ -4,7 +4,7 @@
 
 import { MIN, HOUR, clock, advance, setClock, chain, freshEnv, call, runScheduled as sweepAll, wallet, signIn, eq, ok, section, finish, worker } from './harness.mjs';
 import { _internals as i } from '../src/index.js';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 
 // Other half-hourly jobs wait between tries at services that are not here.
 async function sweep(env) {
@@ -208,6 +208,53 @@ section('a founder who sees it coming');
   eq('and a site with no token is free beside one that has', (await call(env, 'POST', '/api/site/domain', { token: signIn(env, FOUNDER), body: { site: 'second', domain: '' } })).status, 200);
   env = freshEnv(ON); site(env, 'nova', FOUNDER, DOM); buy(env, 'nova.com', 'bought');
   eq('and so can a bought one while there is no token', (await point(env, '')).status, 200);
+}
+
+section('handing the site on while a vote is open');
+{
+  const person = () => {
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+    return { at: i.bytesToB58(new Uint8Array(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32))), sign: (m) => sign(null, Buffer.from(m), privateKey).toString('base64') };
+  };
+  const A = person(), B = person();
+  const start = (env) => call(env, 'POST', '/api/site/payout/start', { token: signIn(env, A.at), body: { site: 'nova', newWallet: B.at } });
+  const end = (env, s) => call(env, 'POST', '/api/site/payout', { token: signIn(env, A.at), body: { nonce: s.body.nonce, oldSignature: A.sign(s.body.message), newSignature: B.sign(s.body.message) } });
+  const fresh = async () => {
+    accounts.clear(); goodMint(); down = false;
+    const env = freshEnv(ON); site(env, 'nova', A.at);
+    if ((await attach(env, A.at)).status !== 200) throw new Error('setup');
+    advance(MIN); return env;
+  };
+
+  let env = await fresh();
+  let s = await start(env);
+  eq('with no vote it can start', s.status, 200);
+  await pool({ count: 1 }); await vote(0, { yes: 5 });
+  const late = await end(env, s);
+  eq('a vote that opens while they sign stops it', late.status + row(env).wallet, '409' + A.at);
+  ok('and says why', /community vote/.test(late.body.error), late.body.error);
+  eq('and none can start', (await start(env)).status, 409);
+  env.TAKEOVER_LIVE = 'false';
+  eq('switching takeovers off is no way round it', (await start(env)).status, 409);
+  env.TAKEOVER_LIVE = 'true';
+  down = true;
+  eq('nor is a vote that can’t be read, to start', (await start(env)).status, 503);
+  eq('or to finish', (await end(env, s)).status + row(env).wallet, '503' + A.at);
+  down = false;
+  await vote(0, { yes: 5, ends: sec() - 1 });
+  eq('once the vote has ended the same request goes through', (await end(env, s)).status + row(env).wallet, '200' + B.at);
+
+  env = await fresh();
+  await pool({ count: 1, passed: 1 }); await vote(0, { yes: 99, passed: sec(), number: 1, ends: sec() - 1 });
+  eq('one that passed and is not applied yet stops it', (await start(env)).status, 409);
+  env._db.prepare("UPDATE sites SET takeover_pass = 1").run();
+  eq('and once applied does not', (await start(env)).status, 200);
+
+  accounts.clear(); goodMint(); env = freshEnv(ON); site(env, 'nova', A.at);
+  await pool({ count: 1 }); await vote(0, { yes: 5, opened: sec() - 60 }); down = true;
+  eq('a site with no token is not held up, even with the chain down', (await start(env)).status, 200);
+  down = false; await attach(env, A.at);
+  eq('nor by a vote from before its owner agreed', (await start(env)).status, 200);
 }
 
 section('votes from before the owner agreed');

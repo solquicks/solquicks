@@ -6,7 +6,7 @@ import { handleGameRequest, adminListPending, adminDecidePending } from './game/
 import { handleFinanceRequest, recordStockGaps, isXStock } from './finance.js';
 import { handleCheckoutRequest, siteRates, sweepPlanOrders, isAdmin as checkoutAdmin } from './checkout.js';
 import { handleDomainRequest, sweepDomains } from './domains.js';
-import { addressIsHeld, handleTakeoverRequest, sweepTakeovers, takeoverLive } from './takeover.js';
+import { addressIsHeld, handleTakeoverRequest, sweepTakeovers, takeoverLive, voteIsOpen } from './takeover.js';
 
 const DAY_MS = 86400000;
 const STAKE_RATE_PER_DAY = 1000;
@@ -1753,7 +1753,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'takeover-refunds-2026-12-25';
+const BUILD = 'no-handover-during-a-vote-2026-12-26';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4093,6 +4093,17 @@ function takeoverDeps() {
     json, getSession, signInFirst, alert, alertOnce, logError, rpcCall, programAddress, b58ToBytes, b58encode,
     ownsSite, isWallet, tokenInfo, inspectPayment, usdcUnits, clockSkewMs: INVOICE_CLOCK_SKEW_MS
   };
+}
+
+/// Why this site can't change hands just now, or null if it can.
+async function handoverProblem(env, site) {
+  try {
+    if (!await voteIsOpen(takeoverDeps(), env, site)) return null;
+    return { status: 409, error: 'a community vote over this site is open, so it can’t move to another wallet until that is settled' };
+  } catch (e) {
+    await logError(env, 'takeover', site + ': ' + (e && e.message));
+    return { status: 503, error: 'could not check for a community vote just now. Try again in a minute.' };
+  }
 }
 
 function financeDeps() {
@@ -11460,6 +11471,8 @@ export default {
         if (next === wallet) {
           return json(request, env, { error: 'that is already where this site is paid' }, 400);
         }
+        const held = await handoverProblem(env, site);
+        if (held) return json(request, env, { error: held.error }, held.status);
         const outstanding = await unpricedRowsFor(env, site);
         if (outstanding > 0) {
           return json(request, env, {
@@ -11521,6 +11534,8 @@ export default {
         // Checked again here, not just at the start: a customer can have begun
         // paying in the minutes between.
         const outstanding = await unpricedRowsFor(env, pending.site_slug);
+        const held = await handoverProblem(env, pending.site_slug);
+        if (held) return json(request, env, { error: held.error }, held.status);
         if (outstanding > 0) {
           return json(request, env, {
             error: 'somebody started paying while you were signing. Try again shortly.',

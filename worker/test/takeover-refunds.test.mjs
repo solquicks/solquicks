@@ -126,6 +126,15 @@ section('a site that was sold first');
   ok('which were left alone', / SELLERS\./.test(said[0]) && !said[0].includes('SELLERSDONE') && !said[0].includes('BUYERS'), said[0]);
   ok('and which were ticked once a vote was open', / HASTY\./.test(said[0]) && !said[0].includes('HONEST'), said[0]);
   ok('but not that it was sold to get away', !said[0].includes('sold after'));
+  ok('with when it was sold, and to whom', said[0].includes(new Date(clock - 2 * HOUR).toUTCString()) && said[0].includes('to ' + EVE), said[0]);
+  ok('and that the seller is not known, when there is no record', said[0].includes('no record of'));
+
+  const quiet = freshEnv();
+  const asks = (n, from, to, at) => put(quiet, 'payout_nonces', { nonce: n, site_slug: 'nova', old_wallet: from, new_wallet: to, expires: at + MIN, used_at: at });
+  asks('older', PAYEE, EVE, clock - 5 * DAY); asks('real', FOUNDER, EVE, clock - 2 * HOUR - 5); asks('dropped', FAN, PHONE, clock - 2 * HOUR); asks('after', FAN, EVE, clock - HOUR);
+  took(quiet, 1, { old_wallet: EVE, owned_since: clock - 2 * HOUR });
+  await sweep(quiet);
+  ok('a sale is told even with nothing left undone, naming who sold it', notes().at(-1).includes('by ' + FOUNDER + ' to ' + EVE), notes().at(-1));
 
   const dodge = freshEnv();
   book(dodge, 'LEFT', { created_at: clock - HOUR }); book(dodge, 'WIPED', { created_at: clock - HOUR, handled_at: clock - 20 * MIN });
