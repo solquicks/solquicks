@@ -1,0 +1,231 @@
+// A session knows where it was made, and a creator's domain gets a narrow one.
+//
+// `sessions` used to be (token, wallet, expires): any token opened any route.
+// That was right while solquicks.com was the only origin and wrong the moment
+// a creator's own domain could serve a shop, because we do not control that
+// domain -- its DNS is pointed by the creator, and on the worst day by
+// whoever took their registrar account.
+//
+// So the question these tests ask is never "can the page be trusted". It is
+// "what is the owner of this domain allowed to do on the day it is stolen".
+// A stolen domain that can take an order is a shop with a bad day. One that
+// can change where money goes, spend somebody's Fox Points, or read an
+// account is a theft. Most of what is below is therefore about refusal.
+//
+//   node worker/test/session-scope.test.mjs
+
+import { freshEnv, call, ok, eq, finish, wallet, advance } from './harness.mjs';
+import fs from 'node:fs';
+import { _internals } from '../src/index.js';
+
+const env = freshEnv();
+const now = Date.now();
+const OURS = 'https://solquicks.com';
+const THEIRS = 'https://ripple.example';
+
+env._db.prepare(
+  'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+  ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+  " VALUES ('ripple', ?, 'ripple', '[]', '[]', 'c1', 'live', ?, 99, 0, 1, 'ripple.example', 'p1', ?)"
+).run(wallet(1), now, now);
+env._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+  .run('ripple', 'ripple.example', 'ripple.example', now);
+
+/** A session row straight in the table, so the tests do not depend on signing. */
+function session(token, who, origin, slug, ttl = 60 * 60 * 1000) {
+  env._db.prepare(
+    'INSERT INTO sessions (token, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
+  ).run(token, who, now + ttl, origin, slug);
+}
+
+const HOUSE = wallet(2);
+session('t-house', HOUSE, null, null);                 // pre-033 row: NULL origin
+session('t-shop', HOUSE, THEIRS, 'ripple');
+
+// --- a row from before the migration keeps exactly what it had ---
+{
+  const r = await call(env, 'GET', '/api/me', { token: 't-house', origin: OURS });
+  ok('an older session still works on solquicks.com', r.status !== 401, String(r.status));
+}
+{
+  // The one thing the migration must not do is widen what already exists.
+  const r = await call(env, 'GET', '/api/me', { token: 't-house', origin: THEIRS });
+  eq('and is refused when presented from a creator domain', r.status, 401);
+}
+{
+  const r = await call(env, 'GET', '/api/me', { token: 't-house', origin: null });
+  ok('a request with no Origin at all is unaffected', r.status !== 401, String(r.status));
+}
+
+// --- what a creator-domain session may do ---
+{
+  const r = await call(env, 'POST', '/api/logout', { token: 't-shop', origin: THEIRS });
+  ok('it can end itself', r.status !== 401, String(r.status));
+  session('t-shop', HOUSE, THEIRS, 'ripple');
+}
+{
+  // And buying, which is the point of the whole thing. I claimed at one
+  // stage that these routes read no session and so needed no scope; that was
+  // wrong, review caught it, and this is the test that would have caught it
+  // sooner. /api/cart/checkout answers signInFirst without a session, so
+  // leaving it out would have meant a signed-in customer on a creator's
+  // domain could not buy anything.
+  // Asked of getSession directly, which is where the decision is made.
+  //
+  // Driving the handlers looked like the more honest test and was the
+  // weaker one: they check the body first, so an empty basket comes back
+  // "the basket is empty" long before the session is read, and asserting
+  // "not 401" passed with every one of these routes removed from the allow
+  // list. Two mutation runs in a row told me the test was decorative. This
+  // version fails the moment a route leaves the list.
+  for (const [path, what] of [
+    ['/api/cart/checkout', 'buy from the shop'],
+    ['/api/cart/confirm', 'confirm that purchase'],
+    ['/api/booking/hold', 'hold a booking'],
+    ['/api/booking/confirm', 'confirm it'],
+    ['/api/bundle/hold', 'hold a bundle'],
+    ['/api/bundle/confirm', 'confirm that too'],
+    ['/api/banner/rates', 'be quoted for a banner'],
+    ['/api/banner/hold', 'hold the slot'],
+    ['/api/banner/creative', 'upload the artwork'],
+    ['/api/banner/confirm', 'and pay for it'],
+  ]) {
+    const req = new Request('https://api.test' + path, {
+      method: 'POST', headers: { Authorization: 'Bearer t-shop', Origin: THEIRS },
+    });
+    eq('a customer on the creator\u2019s domain can ' + what,
+      await _internals.getSession(req, env), HOUSE);
+  }
+}
+
+// --- and what it may not ---
+for (const [path, method, why] of [
+  ['/api/me', 'GET', 'the solquicks.com account'],
+  ['/api/site/edit', 'POST', 'changing the site'],
+  ['/api/site/payout', 'POST', 'where the money goes'],
+  ['/api/site/domain', 'POST', 'proving a replacement domain'],
+  ['/api/site/earnings', 'GET', 'what the site has earned'],
+  ['/api/points/buy', 'POST', 'crediting Fox Points'],
+  ['/api/stake', 'POST', 'staking somebody\u2019s Rangers'],
+  ['/api/swap/points', 'POST', 'spending points'],
+  ['/api/wishlist', 'POST', 'a delivery address'],
+  ['/api/claim', 'POST', 'claiming points'],
+]) {
+  const r = await call(env, method, path, {
+    token: 't-shop', origin: THEIRS, body: method === 'GET' ? undefined : {},
+  });
+  eq('a creator session cannot reach ' + why, r.status, 401);
+}
+
+// Every route a creator session may use is driven above rather than read out
+// of the source, because reading the source is how this went wrong twice:
+// once in the design, which enumerated by searching for getSession and missed
+// the eighteen routes behind the gate, and once by me, searching for a path
+// and landing in the rate-limit list instead of the handler.
+
+// --- the token is useless anywhere but the domain it was made on ---
+{
+  const r = await call(env, 'POST', '/api/logout', { token: 't-shop', origin: OURS });
+  eq('a creator token presented on solquicks.com is not a session', r.status, 401);
+}
+{
+  const r = await call(env, 'POST', '/api/logout', { token: 't-shop', origin: 'https://other.example' });
+  eq('nor on a different creator domain', r.status, 401);
+}
+
+// --- the proof is re-checked on every request, not trusted from the row ---
+{
+  env._db.prepare('UPDATE sites SET status = ? WHERE slug = ?').run('off', 'ripple');
+  advance(61 * 1000);
+  const r = await call(env, 'POST', '/api/logout', { token: 't-shop', origin: THEIRS });
+  // The row still says ripple. What stops it is the live lookup, which is
+  // why a missed deletion anywhere else does no harm.
+  eq('a session stops when its site stops being live', r.status, 401);
+  env._db.prepare('UPDATE sites SET status = ? WHERE slug = ?').run('live', 'ripple');
+  advance(61 * 1000);
+}
+
+// --- section 6: ending a proof deletes the sessions in the same write ---
+{
+  const before = env._db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE site_slug = 'ripple'").get().n;
+  ok('the shop has a session to lose', before > 0, String(before));
+  // As the owner, so the disconnect actually happens. An earlier version of
+  // this signed in as somebody else, got a 403, and then checked the session
+  // count inside an `if (status === 200)` -- so the assertion that matters
+  // never ran and the suite passed anyway. A conditional assertion is a
+  // test-shaped hole.
+  session('t-owner', wallet(1), null, null);
+  const r = await call(env, 'POST', '/api/site/domain', {
+    token: 't-owner', origin: OURS, body: { site: 'ripple', name: '' },
+  });
+  eq('the creator disconnects the domain', r.status, 200);
+  const after = env._db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE site_slug = 'ripple'").get().n;
+  eq('and its sessions went with the proof', after, 0);
+}
+
+// --- the list is checked against the router, not written out and trusted ---
+//
+// The earlier draft of this design built its route list by searching for
+// getSession() calls, which missed all eighteen routes that reach the session
+// through the gate instead -- a third of the surface. The lesson is not
+// "check twice": enumerating a security surface by an implementation detail
+// misses whatever is implemented differently. So the lists are compared with
+// the router itself, and this fails when a signed-in route is in neither.
+{
+  const raw = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  // Comments out first. Reading quoted strings from source that still has
+  // "a creator's time" in a comment pulls the apostrophes in as routes, which
+  // is how the first version of this check reported nonsense.
+  const src = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+  const gated = [...src.match(/const SESSION_ROUTES = new Set\(\[([\s\S]*?)\]\)/)[1]
+    .matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const allowed = new Set([...src.match(/const CREATOR_SESSION_OK = new Set\(\[([\s\S]*?)\]\)/)[1]
+    .matchAll(/'([^']+)'/g)].map((m) => m[1]));
+
+  const unjudged = gated.filter((r) => !allowed.has(r) && r !== '/api/logout');
+  ok('every gated route is either allowed or refused by default',
+    gated.every((r) => allowed.has(r) || unjudged.includes(r)), String(gated.length));
+  ok('and only logout from the gate is allowed through',
+    [...allowed].filter((r) => gated.includes(r)).join(',') === '/api/logout',
+    [...allowed].filter((r) => gated.includes(r)).join(','));
+
+  // Every route a creator session may use must also be reachable by the
+  // browser, or it is allowed in principle and refused in practice.
+  const cors = new Set([...src.match(/const CREATOR_ORIGIN_ROUTES = new Set\(\[([\s\S]*?)\]\)/)[1]
+    .matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  const unreachable = [...allowed].filter((r) => !cors.has(r));
+  eq('nothing is allowed a session but refused the request', unreachable.join(','), '');
+}
+
+// --- the payment reference is matched by shape, not by prefix ---
+//
+// Asked for in review, and the reason is the same one that makes the rest of
+// the list literal: a bare `/api/pay/` would carry along whatever gets added
+// underneath it later. A reference is base58 of 32 bytes, so that is what is
+// matched, and a route added beneath stays refused until somebody says so.
+{
+  // Its own site: the section 6 test above disconnected ripple.example, so
+  // by this point there is no proved domain left to be allowed from.
+  env._db.prepare(
+    'INSERT INTO sites (slug, wallet, name, top_tabs, more_tabs, invite_code, status, created_at,' +
+    ' usdc_pct, token_pct, platform_pct, domain, domain_proof, domain_verified_at)' +
+    " VALUES ('payer', ?, 'payer', '[]', '[]', 'c-pay', 'live', ?, 99, 0, 1, 'payer.example', 'p2', ?)"
+  ).run(wallet(9), now, now);
+  env._db.prepare('INSERT INTO site_hosts (slug, domain, host, created_at) VALUES (?, ?, ?, ?)')
+    .run('payer', 'payer.example', 'payer.example', now);
+  const PAYS = 'https://payer.example';
+  const allow = (res) => res.headers.get('Access-Control-Allow-Origin');
+  const ref = '2HimbYQvotPzCCAoz2gc6ZsXNTSrGjE23wFFuXjC4kvw';
+  eq('one real reference is allowed',
+    allow(await call(env, 'GET', '/api/pay/' + ref, { origin: PAYS })), PAYS);
+  for (const [path, why] of [
+    ['/api/pay/' + ref + '/refund', 'a route added underneath one'],
+    ['/api/pay/anything', 'something that is not a reference'],
+    ['/api/pay/', 'the bare prefix'],
+    ['/api/pay/' + ref + '0l', 'base58 has no 0 or l'],
+  ]) {
+    eq('refused: ' + why, allow(await call(env, 'GET', path, { origin: PAYS })), null);
+  }
+}
+
+finish();

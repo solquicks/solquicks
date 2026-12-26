@@ -5,6 +5,7 @@ import type { WalletOption } from '@/lib/store';
 import { connect, discover, finishPrivyConnect } from '@/lib/wallet/wallet';
 import { signIn } from '@/lib/wallet/signin';
 import * as Privy from '@/lib/wallet/privy';
+import { onOwnDomain } from '@/lib/site';
 
 // The "Connect a wallet" sheet and the "No wallet? Sign in instead" form that
 // replaces its body. Same text, class names and ids as the old page (the
@@ -61,6 +62,12 @@ function WalletList({ wallets, onDone }: { wallets: WalletOption[]; onDone: () =
 function SigninSheet({ onDone }: { onDone: () => void }) {
   const [on, setOn] = useState<Privy.SignInMethods | null>(null);
   const [way, setWay] = useState<Privy.SignInWay>('email');
+  // Privy's cookies are per parent domain and its allowed origins are a list
+  // kept by hand, so email and the social sign-ins cannot work on a
+  // creator's own domain. Offering them there would be an offer we cannot
+  // keep. A wallet works anywhere, so that is what is left.
+  const [ownDomain, setOwnDomain] = useState(false);
+  useEffect(() => { setOwnDomain(onOwnDomain()); }, []);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const [code, setCode] = useState('');
@@ -123,13 +130,13 @@ function SigninSheet({ onDone }: { onDone: () => void }) {
       <div className="wm-signin-box">
         {!on ? 'Loading…' : (
           <>
-            {([['google', 'Continue with Google'], ['apple', 'Continue with Apple']] as const).map(([id, label]) => on[id] && (
+            {!ownDomain && ([['google', 'Continue with Google'], ['apple', 'Continue with Apple']] as const).map(([id, label]) => on[id] && (
               <button key={id} className="wm-option" type="button" id={'wm-oauth-' + id} onClick={() => oauth(id, label)}>
                 <div className="wm-icon">◎</div>
                 <div className="wm-name">{label}</div>
               </button>
             ))}
-            {(on.email || on.phone) && !sentTo && (
+            {!ownDomain && (on.email || on.phone) && !sentTo && (
               <div className="wm-form">
                 <div className="wm-ways" hidden={!(on.email && on.phone)}>
                   {([['email', 'Email'], ['phone', 'Phone (US/CA)']] as const).map(([w, label]) => on[w] && (

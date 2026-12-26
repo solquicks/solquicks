@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { PublicKey, TransactionInstruction } from '@solana/web3.js';
 import { Buffer } from 'buffer';
 import { errorText, sendInstructions, usdcTransferIx } from '@/lib/send';
-import { siteParam, withSite } from '@/lib/site';
+import { onOwnDomain, siteParam, withSite } from '@/lib/site';
 import { POINTS_API } from '@/lib/config';
 import {
   clearProfileSession, loadProfileSession, profileApi, saveProfileSession, type Profile,
@@ -160,6 +160,11 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [stage, setStage] = useState<'idle' | 'code'>('idle');
+  // Read in an effect, not during render: a static export has no window, so
+  // rendering the solquicks.com version first would flash an offer that does
+  // not work here.
+  const [ownDomain, setOwnDomain] = useState(false);
+  useEffect(() => { setOwnDomain(onOwnDomain()); }, []);
 
   // Buying, and being bought for.
   const [claims, setClaims] = useState<Claim[]>([]);
@@ -536,12 +541,20 @@ export default function Wishlist({ active, onConnect }: { active: boolean; onCon
               Connect a wallet
             </button>
           )}
+          {/* The email half is hidden on a creator's own domain: Privy's
+              cookies are per parent domain, so joining by email there cannot
+              work, and offering it would strand somebody mid sign-up. The
+              wishlist itself stays on solquicks.com for a separate reason --
+              two of its routes collect a real delivery address -- which the
+              Worker enforces whatever this shows. */}
+          {!ownDomain && (
           <p className="wl-or">
             {wallet
               ? 'Add an email and we can tell you when somebody buys your item. You can post without one.'
               : 'Or join with an email — no wallet needed.'}
           </p>
-          {stage === 'idle' ? (
+          )}
+          {ownDomain ? null : stage === 'idle' ? (
             <div className="wl-row">
               <input
                 id="wl-email"

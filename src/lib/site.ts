@@ -34,6 +34,26 @@ export function ownDomainFromLocation(): string | null {
   return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host) ? host : null;
 }
 
+/**
+ * Is this page being served from a creator's own domain right now?
+ *
+ * Used to hide the ways in that cannot work there. Email and the social
+ * sign-ins run through Privy, whose cookies are per parent domain and whose
+ * allowed origins are a list somebody maintains by hand -- so on a creator's
+ * own domain they are an offer we cannot keep. A wallet works anywhere.
+ *
+ * Hiding a control is presentation, never the lock. What a session from such
+ * a domain may do is decided in the Worker, and a control hidden here with a
+ * route still open would not be fixed.
+ *
+ * Safe before hydration: a static export renders with no window, and
+ * answering "no" there would flash the wrong controls, so callers read it in
+ * an effect rather than during render.
+ */
+export function onOwnDomain(): boolean {
+  return typeof window !== 'undefined' && ownDomainFromLocation() !== null;
+}
+
 let creator: CreatorSite | null = null;
 let known: Promise<CreatorSite | null> | null = null;
 

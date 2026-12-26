@@ -34,6 +34,16 @@ function stakePointsPerRanger(since, now) {
 // Was 30 days with no way to end one early (L6). A week, and /api/logout now
 // ends it on the server when someone disconnects.
 const SESSION_TTL_MS = 7 * DAY_MS;
+/**
+ * A session made on a creator's own domain lasts two hours, not seven days.
+ *
+ * The design said the solquicks.com session was a day; it is a week, which
+ * only makes the gap matter more. A shop visit does not need either. Whatever
+ * a domain takeover inherits, it inherits for this long, so this is the one
+ * number in the whole design that shortens the blast radius without asking
+ * anybody to be careful.
+ */
+const CREATOR_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 const NONCE_TTL_MS = 5 * 60 * 1000;
 const FLIP_MIN = 10;
 const FLIP_MAX = 1000;   // caps how fast a balance can swing in one go
@@ -132,9 +142,16 @@ function corsHeaders(request, env) {
 
 /// The only routes a creator's own domain may call.
 ///
-/// A literal list, not a prefix. Every entry is a public read a shopfront
-/// needs with no session: who the site is, what it sells, what it charges.
-/// Nothing here carries a session, moves money, or changes a site.
+/// A literal list, not a prefix. Most entries are public reads a shopfront
+/// needs -- who the site is, what it sells, what it charges -- and the rest
+/// are the sign-in and buying calls, which do carry a session and do move
+/// money. The earlier wording said nothing here carried a session, and that
+/// stopped being true the moment buying was added; it was flagged in review
+/// rather than noticed here.
+///
+/// What this list settles is only whether the browser may make the call.
+/// What the session may then do is CREATOR_SESSION_OK's question, and a
+/// route needs to pass both to work from a creator's domain.
 ///
 /// A prefix rule would have been shorter and wrong. `/api/site` is a public
 /// read; `/api/site/edit` and `/api/site/payout` are not, and they live under
@@ -157,6 +174,25 @@ const CREATOR_ORIGIN_ROUTES = new Set([
   // What the Book tab reads before anyone has committed to anything.
   '/api/booking/brief',
   '/api/banner/rates',
+  // Signing in, and buying. Section 2a left these to the sign-in design on
+  // purpose, because whether the browser may make the call and whether the
+  // session may do anything are two separate decisions: this list settles
+  // the first, CREATOR_SESSION_OK the second, and being in this one alone
+  // grants nothing.
+  '/api/nonce',
+  '/api/session',
+  '/api/logout',
+  '/api/cart/checkout', '/api/cart/confirm',
+  '/api/booking/hold', '/api/booking/confirm',
+  '/api/bundle/hold', '/api/bundle/confirm',
+  '/api/banner/hold', '/api/banner/creative', '/api/banner/confirm',
+  // Finishing what those start. The tab-by-tab read caught this: checkout
+  // and confirm without the routes that poll for the payment would have
+  // taken an order and then hung, which is worse than not taking it. An
+  // allowlist written from route names rather than from the flow is how
+  // that happens.
+  '/api/cart/watch', '/api/booking/watch', '/api/bundle/watch', '/api/banner/watch',
+  '/api/bundle/redeem',
 ]);
 
 /*
@@ -178,6 +214,34 @@ const CREATOR_ORIGIN_ROUTES = new Set([
  * None of these is refused by accident. A creator who turns one of those
  * tabs on today gets it on their .solquicks.com address, which still works.
  */
+
+/**
+ * `/api/pay/<ref>`, the one prefix, and why it is allowed to be one.
+ *
+ * The list above is literal because `/api/site` and `/api/site/edit` share a
+ * prefix, so a prefix rule there would hand over the dangerous sibling along
+ * with the harmless one. `/api/pay/` has no such sibling: every route under
+ * it builds a payment transaction and nothing else, which the router already
+ * depends on for its rate limit. The reference is part of the path, so there
+ * is no fixed string to list.
+ *
+ * It gives away less than it looks. The Worker sets the amount, the payee
+ * and the reference from the order, so what comes back is the payment for
+ * that order whoever asks for it.
+ */
+/**
+ * One payment reference, in the shape we actually mint, and nothing after it.
+ *
+ * A bare `/api/pay/` prefix would have carried along whatever is added under
+ * it later, which is the thing a literal list exists to prevent. A reference
+ * is base58 of 32 random bytes, so matching that shape means a route added
+ * beneath this one stays refused until somebody decides otherwise.
+ */
+const PAY_REF_RE = /^\/api\/pay\/[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+function creatorRouteAllowed(path) {
+  return CREATOR_ORIGIN_ROUTES.has(path) || PAY_REF_RE.test(path);
+}
 
 /// A host that could plausibly be ours to look up. Checked before any read.
 ///
@@ -518,12 +582,93 @@ async function verifySignature(wallet, message, signatureB64) {
   return crypto.subtle.verify('Ed25519', key, sig, new TextEncoder().encode(message));
 }
 
+/**
+ * What a session made on a creator's own domain may do: buy on that shop.
+ *
+ * Refused by default, which is the whole point of holding it as an allow
+ * list. A route added next month is unreachable from a creator's domain
+ * until somebody puts it here on purpose, and the safe direction to fail is
+ * "the new thing does not work yet" rather than "the new thing is exposed".
+ *
+ * The question for each line is not "is this sensitive". It is "would I mind
+ * the owner of this domain doing this, on the day the domain is stolen". A
+ * stolen domain that can take an order is a shop with a bad day. One that can
+ * change where money goes, spend somebody's Fox Points, or collect a home
+ * address is a theft.
+ *
+ * A note on how this list was checked, because I got it wrong once and the
+ * way I got it wrong is the same way the design got it wrong before me. I
+ * read each handler out of the router by searching for its path and reading
+ * the text that followed -- but the first place a path appears is the public
+ * rate-limit block near the top of the router, not the handler, so what I
+ * read was a list of paths and concluded that buying touches no session at
+ * all. It does: /api/cart/checkout refuses with signInFirst when there is no
+ * session, and the booking, bundle and banner routes read one too. Review
+ * caught it. The handlers are now bounded by the NEXT path test rather than
+ * by a guessed number of characters, and session-scope.test.mjs drives the
+ * routes rather than reading the file.
+ */
+const CREATOR_SESSION_OK = new Set([
+  // Buying merch on that shop.
+  '/api/cart/checkout', '/api/cart/confirm',
+  // Booking that creator's time, alone or bundled.
+  '/api/booking/hold', '/api/booking/confirm',
+  '/api/bundle/hold', '/api/bundle/confirm',
+  // An advertiser buying that site's banner slot. rates reads the session
+  // too, to price what this buyer would pay.
+  '/api/banner/rates', '/api/banner/hold', '/api/banner/creative', '/api/banner/confirm',
+  // Ending a session is always safe, and a session nobody can end is worse.
+  // This one reaches the session through the gate rather than in its own
+  // handler, which is exactly the shape that was missed before.
+  '/api/logout',
+]);
+
+/**
+ * Is this request carrying a session, and may that session do this?
+ *
+ * Every caller gets the answer from here, so refusing by default needed no
+ * change at any of the forty-odd call sites -- and a route that forgets to
+ * ask is a route with no session at all rather than one with an unchecked
+ * session. Putting the rule anywhere else would have meant trusting forty
+ * places to remember it.
+ */
 async function getSession(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
   if (!token) return null;
-  const row = await env.DB.prepare('SELECT wallet, expires FROM sessions WHERE token = ?').bind(token).first();
+  const row = await env.DB.prepare(
+    'SELECT wallet, expires, origin, site_slug FROM sessions WHERE token = ?'
+  ).bind(token).first();
   if (!row || row.expires < Date.now()) return null;
+
+  const sent = request.headers.get('Origin');
+  const made = row.origin || null;
+
+  // NULL origin is a row from before migration 033, read as solquicks.com
+  // only. Reading it as "anywhere" would have widened every existing session
+  // the moment the column appeared, which is the one thing a migration like
+  // this must not do.
+  if (!made) {
+    // A solquicks.com token presented from a domain we do not control is not
+    // a session. No Origin at all stays allowed: that is a server or a
+    // script, not a browser being pointed somewhere it should not be.
+    if (sent && !originAllowed(sent, env)) return null;
+    return row.wallet;
+  }
+
+  // From here on it is a creator-domain session, and narrow.
+  if (sent !== made) return null;
+  const path = new URL(request.url).pathname.replace(/\/+$/, '');
+  if (!CREATOR_SESSION_OK.has(path)) return null;
+
+  // The proof is re-checked on every request, not trusted from the row. It
+  // costs one cached lookup and it means a missed deletion anywhere does no
+  // harm: the moment a domain stops being proved, or its site stops being
+  // live, or the site claims a different name, its sessions stop opening
+  // anything. Section 6 deletes them too -- this is what makes forgetting to
+  // survivable rather than fatal.
+  const slug = await creatorOriginAllowed(env, made);
+  if (!slug || slug !== row.site_slug) return null;
   return row.wallet;
 }
 
@@ -1753,7 +1898,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'community-takeover-2026-12-25';
+const BUILD = 'a-session-knows-where-it-was-made-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -3841,10 +3986,24 @@ async function recheckDomains(env) {
     // The attempt is recorded whatever came back, so this row goes to the back
     // of the queue even when nothing could be learned from it.
     const touch = async (sets, args) => {
-      const r = await env.DB.prepare(
+      // When the write un-proves the domain, the sessions it minted go in the
+      // same batch (section 6). Batched rather than run after, so there is no
+      // moment where the proof is gone and the tokens still work -- and
+      // conditioned on the same WHERE, so a claim that moved underneath us
+      // takes neither half.
+      const ends = / domain_verified_at = NULL/.test(sets);
+      const update = env.DB.prepare(
         'UPDATE sites SET domain_checked_at = ?' + sets +
         ' WHERE slug = ? AND domain = ? AND domain_proof IS ?'
-      ).bind(now, ...args, row.slug, row.domain, row.domain_proof).run();
+      ).bind(now, ...args, row.slug, row.domain, row.domain_proof);
+      if (!ends) {
+        const only = await update.run();
+        return (only.meta && only.meta.changes) === 1;
+      }
+      const [r] = await env.DB.batch([
+        update,
+        env.DB.prepare('DELETE FROM sessions WHERE site_slug = ?').bind(row.slug),
+      ]);
       // Zero rows means the claim moved while we were waiting on DNS. That is
       // not an error; it means this answer is about a domain the site no
       // longer claims, so it must not be written anywhere.
@@ -7842,7 +8001,7 @@ async function marketRead(env, key) {
   }
 }
 
-export const _internals = { setSiteHosts, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
+export const _internals = { setSiteHosts, getSession, agreedSolPrice, trendingFrom, moversFrom, chartFrom, marketTokensFrom, savingsRatesFromHistory, derivedFeeAccount, programAddress, isOnCurve, b58ToBytes, bytesToB58, splitLamports };
 
 export default {
   /// Runs on a schedule so an outage is reported rather than stumbled upon.
@@ -7934,7 +8093,7 @@ export default {
       // invented Origin cannot buy a database read; before the preflight is
       // answered, because an OPTIONS that says yes while the GET says no is
       // still a broken shop, and that is the half that gets forgotten.
-      if (CREATOR_ORIGIN_ROUTES.has(path)) {
+      if (creatorRouteAllowed(path)) {
         const origin = request.headers.get('Origin');
         if (origin && !originAllowed(origin, env)) {
           if (await creatorOriginAllowed(env, origin)) CREATOR_ORIGIN.set(request, origin);
@@ -10818,6 +10977,10 @@ export default {
               'domain_checked_at = NULL, domain_misses = 0, domain_unknown_since = NULL WHERE slug = ?'
             ).bind(site),
             env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(site),
+            // Section 6: the sessions go in the same write as the proof, so
+            // there is no window in which the domain is disconnected and the
+            // tokens it minted still open its shop.
+            env.DB.prepare('DELETE FROM sessions WHERE site_slug = ?').bind(site),
           ]);
           // After the write, never inside it: a database batch cannot clear
           // an in-memory cache. Elsewhere the 60-second life of an entry is
@@ -10849,6 +11012,9 @@ export default {
           // safeguard -- but a row that outlives its meaning is the kind of
           // thing somebody later reads as permission.
           env.DB.prepare('DELETE FROM site_hosts WHERE slug = ?').bind(site),
+          // A re-claim issues a fresh token, so the old proof is over and
+          // its sessions end with it.
+          env.DB.prepare('DELETE FROM sessions WHERE site_slug = ?').bind(site),
         ]);
         for (const r of (previous && previous.results) || []) forgetOrigin(r.host);
         return json(request, env, {
@@ -13360,8 +13526,18 @@ export default {
         if (!isWallet(wallet)) return json(request, env, { error: 'bad wallet' }, 400);
         const nonce = randomToken();
         const nonceExpires = Date.now() + NONCE_TTL_MS;
-        await env.DB.prepare('INSERT INTO nonces (nonce, wallet, expires) VALUES (?, ?, ?)')
-          .bind(nonce, wallet, nonceExpires).run();
+        // Which origin asked settles the scope BEFORE the user signs. Decide
+        // it at redemption instead and the choice of what the signature is
+        // worth is made after they have already signed it.
+        const asked = request.headers.get('Origin');
+        const fromSite = asked && !originAllowed(asked, env)
+          ? await creatorOriginAllowed(env, asked) : null;
+        if (asked && !originAllowed(asked, env) && !fromSite) {
+          return json(request, env, { error: 'not found' }, 404);
+        }
+        await env.DB.prepare(
+          'INSERT INTO nonces (nonce, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
+        ).bind(nonce, wallet, nonceExpires, fromSite ? asked : null, fromSite).run();
         return json(request, env, { nonce, message: signInMessage(wallet, nonce, nonceExpires) });
       }
 
@@ -13371,8 +13547,23 @@ export default {
         if (!isWallet(wallet) || typeof nonce !== 'string' || !nonce || typeof signature !== 'string' || !signature) {
           return json(request, env, { error: 'missing fields' }, 400);
         }
-        const row = await env.DB.prepare('SELECT wallet, expires FROM nonces WHERE nonce = ?').bind(nonce).first();
+        const row = await env.DB.prepare(
+          'SELECT wallet, expires, origin, site_slug FROM nonces WHERE nonce = ?'
+        ).bind(nonce).first();
         if (!row || row.wallet !== wallet || row.expires < Date.now()) {
+          return json(request, env, { error: 'nonce invalid or expired' }, 401);
+        }
+        // Spendable only where it was issued. Otherwise a sign-in begun on
+        // solquicks.com could be finished from a creator's domain, or the
+        // reverse, and the scope would be whatever the redeemer preferred.
+        //
+        // Compared as the SCOPE, not as the raw header: our own origins are
+        // stored as NULL, so comparing headers made every ordinary sign-in on
+        // solquicks.com fail against its own nonce. Derive it the same way
+        // both times or the two ends do not meet.
+        const presented = request.headers.get('Origin');
+        const presentedSite = presented && !originAllowed(presented, env) ? presented : null;
+        if (presentedSite !== (row.origin || null)) {
           return json(request, env, { error: 'nonce invalid or expired' }, 401);
         }
         // one-shot: burn the nonce whatever happens next
@@ -13383,10 +13574,14 @@ export default {
         if (!ok) return json(request, env, { error: 'signature did not verify' }, 401);
 
         const token = randomToken();
-        const expires = Date.now() + SESSION_TTL_MS;
+        // The nonce carried the scope here, so the session inherits it rather
+        // than reading a header a second time.
+        const onSite = row.site_slug || null;
+        const expires = Date.now() + (onSite ? CREATOR_SESSION_TTL_MS : SESSION_TTL_MS);
         await ensurePlayer(env, wallet);
-        await env.DB.prepare('INSERT INTO sessions (token, wallet, expires) VALUES (?, ?, ?)')
-          .bind(token, wallet, expires).run();
+        await env.DB.prepare(
+          'INSERT INTO sessions (token, wallet, expires, origin, site_slug) VALUES (?, ?, ?, ?, ?)'
+        ).bind(token, wallet, expires, onSite ? row.origin : null, onSite).run();
         return json(request, env, { token, expires, player: await playerState(env, wallet) });
       }
 

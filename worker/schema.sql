@@ -28,12 +28,21 @@ CREATE TABLE IF NOT EXISTS stakes (
 CREATE TABLE IF NOT EXISTS sessions (
   token   TEXT PRIMARY KEY,
   wallet  TEXT NOT NULL,
-  expires INTEGER NOT NULL
+  expires INTEGER NOT NULL,
+  -- Where this session was made (migration 033). NULL means solquicks.com,
+  -- which is what every row written before that migration is read as, so it
+  -- widened nothing.
+  origin  TEXT,
+  site_slug TEXT
 );
 CREATE TABLE IF NOT EXISTS nonces (
   nonce   TEXT PRIMARY KEY,
   wallet  TEXT NOT NULL,
-  expires INTEGER NOT NULL
+  expires INTEGER NOT NULL,
+  -- The origin this nonce was issued for, so the scope of the session is
+  -- settled before the user signs rather than after (migration 033).
+  origin  TEXT,
+  site_slug TEXT
 );
 
 CREATE TABLE IF NOT EXISTS staked_nfts (
@@ -924,3 +933,5 @@ CREATE TABLE IF NOT EXISTS site_hosts (
 -- The lookup is by host alone, which the primary key already serves. This one
 -- is for the other direction: showing or replacing a site's hosts.
 CREATE INDEX IF NOT EXISTS idx_site_hosts_slug ON site_hosts (slug, domain);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_site ON sessions (site_slug) WHERE site_slug IS NOT NULL;
