@@ -35,7 +35,7 @@ for (const [id, p] of Object.entries(PLANS)) {
     JSON.stringify({ cut: p.platformPct, swap: p.swapPct }));
 }
 eq('a site from before plans', JSON.stringify(siteRates({ plan: null, platform_pct: 1, swap_pct: 25 })), '{"cut":1,"swap":25}');
-eq('Scout swaps may still be at 25', siteRates({ plan: 'scout', platform_pct: 50, swap_pct: 25 }).swap, 25);
+eq('Scout swaps are half, not 25', siteRates({ plan: 'scout', platform_pct: 50, swap_pct: 25 }).swap, null);
 for (const [why, row] of [
   ['a paid plan at half', { plan: 'pro', platform_pct: 50, swap_pct: 50 }],
   ['Scout at some other rate', { plan: 'scout', platform_pct: 10, swap_pct: 40 }],
@@ -51,7 +51,7 @@ eq('nor a made-up plan at 25', siteRates({ plan: 'gold', platform_pct: 1, swap_p
 
 section('a booking');
 {
-  const env = await shop('scout', 50, 25);
+  const env = await shop('scout', 50, 50);
   const d = await hold(env);
   eq('Scout: the price is the same', d.usdc, 200e6);
   eq('half is ours', d.feeUsdc, 100e6);
@@ -74,13 +74,13 @@ for (const plan of ['pro', 'fox', 'founder', null]) {
   eq('the creator is owed it all', d.payeeUsdc, 200e6);
   eq('and somebody is told', chain.alerts.filter((a) => a.includes('nova')).length, 1);
 }
-eq('still nothing while the share is switched off', (await hold(await shop('scout', 50, 25, false))).feeUsdc, 0);
+eq('still nothing while the share is switched off', (await hold(await shop('scout', 50, 50, false))).feeUsdc, 0);
 
 section('wallet cleanup');
 {
   chain.rpc.getTokenAccountsByOwner = () => ({ value: [] });
   const ask = async (env) => (await call(env, 'GET', '/api/cleanup/scan?wallet=' + BUYER + '&site=nova')).body.ourFee;
-  eq('Scout: half of the fee', JSON.stringify(await ask(await shop('scout', 50, 25))), JSON.stringify({ to: TREASURY, pct: 50 }));
+  eq('Scout: half of the fee', JSON.stringify(await ask(await shop('scout', 50, 50))), JSON.stringify({ to: TREASURY, pct: 50 }));
   eq('Pro: one per cent of it', JSON.stringify(await ask(await shop('pro', 1, 25))), JSON.stringify({ to: TREASURY, pct: 1 }));
   eq('a wrong rate: none', await ask(await shop('pro', 7, 25)), null);
 }
@@ -104,8 +104,8 @@ section('swaps');
   eq('Scout: half', half.ours, Math.floor(whole / 2));
   eq('the swapper pays the same', half.ours + half.theirs, whole);
   eq('and the page says so', half.q.creatorSharePct, 50);
-  const wait = await ask(await shop('scout', 50, 25));
-  eq('Scout before its swap rate is switched on: a quarter', wait.ours, Math.floor(whole / 4));
+  const wrong = await ask(await shop('scout', 50, 25));
+  eq('Scout stored at a quarter is not its rate: we take nothing', wrong.ours + '/' + wrong.theirs, '0/' + whole);
   const odd = await ask(await shop('pro', 1, 40));
   eq('a wrong rate: nothing to us', odd.ours, 0);
   eq('and the creator is paid the whole of it', odd.theirs, whole);
@@ -124,11 +124,11 @@ section('swaps');
 
 section('nobody writes their own');
 {
-  const env = await shop('scout', 50, 25);
+  const env = await shop('scout', 50, 50);
   await call(env, 'POST', '/api/site/edit', { token: signIn(env, CREATOR), body: {
     site: 'nova', name: 'Nova', plan: 'founder', platform_pct: 0, platformPct: 0, swap_pct: 0, swapPct: 0 } });
   const row = env._db.prepare('SELECT plan, platform_pct, swap_pct FROM sites').get();
-  eq('a creator sending a plan and rates changes none of them', JSON.stringify(row), '{"plan":"scout","platform_pct":50,"swap_pct":25}');
+  eq('a creator sending a plan and rates changes none of them', JSON.stringify(row), '{"plan":"scout","platform_pct":50,"swap_pct":50}');
 }
 
 finish();
