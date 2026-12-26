@@ -69,7 +69,7 @@ export function registerPendingSwap(signature: string): void {
 }
 
 /** Signs and sends a ready-made versioned transaction, then waits for the chain. */
-export async function sendVersionedTx(base64: string, lastValidBlockHeight?: number, step: (s: string) => void = () => {}): Promise<string> {
+export async function sendVersionedTx(base64: string, lastValidBlockHeight?: number, step: (s: string) => void = () => {}, onSent?: (signature: string) => void): Promise<string> {
   const provider = getState().wallet.active;
   if (!provider) throw new Error('Connect a wallet first.');
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
@@ -107,6 +107,7 @@ export async function sendVersionedTx(base64: string, lastValidBlockHeight?: num
   }
 
   step('Confirming…');
+  onSent?.(signature);
   registerPendingSwap(signature);
   try {
     await confirmSignature(connection, signature, lastValidBlockHeight);
@@ -118,7 +119,7 @@ export async function sendVersionedTx(base64: string, lastValidBlockHeight?: num
 }
 
 /** The page's own instructions, as one versioned transaction, through sendVersionedTx. */
-export async function sendInstructions(instructions: TransactionInstruction[]): Promise<string> {
+export async function sendInstructions(instructions: TransactionInstruction[], onSent?: (signature: string) => void): Promise<string> {
   const { active, pubkey } = getState().wallet;
   if (!active || !pubkey) throw new Error('Connect a wallet first.');
   const latest = await rpc().getLatestBlockhash('confirmed');
@@ -126,7 +127,7 @@ export async function sendInstructions(instructions: TransactionInstruction[]): 
   const bytes = new VersionedTransaction(message).serialize();
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
-  return sendVersionedTx(btoa(binary), latest.lastValidBlockHeight);
+  return sendVersionedTx(btoa(binary), latest.lastValidBlockHeight, undefined, onSent);
 }
 
 /** The USDC TransferChecked instruction a payment sends (reference key appended for Solana Pay). */
@@ -152,9 +153,12 @@ export async function usdcTransferIx(to: string, units: number | bigint, referen
   return new TransactionInstruction({ programId: new PublicKey(TOKEN_PROGRAM), keys, data: Buffer.from(data) });
 }
 
-/** Sends USDC — bookings, ads, bundles and top-ups are paid in it. */
-export async function sendUsdc(to: string, units: number | bigint, reference?: string): Promise<string> {
-  return sendInstructions([await usdcTransferIx(to, units, reference)]);
+/**
+ * Sends USDC — bookings, ads, bundles and top-ups are paid in it. `onSent` gets
+ * the signature the moment the wallet hands it over, before it is confirmed.
+ */
+export async function sendUsdc(to: string, units: number | bigint, reference?: string, onSent?: (signature: string) => void): Promise<string> {
+  return sendInstructions([await usdcTransferIx(to, units, reference)], onSent);
 }
 
 /** What the worker quotes for an order whose price is split with us. */

@@ -3414,6 +3414,43 @@
 .co .co-err { margin-top: 12px; font-weight: 800; color: #7A1836; }
 @media (max-width: 680px) { .co-cols { grid-template-columns: 1fr; } }
 
+/* ── checkout: choose a plan and a domain, then pay (shares the .co cards) ── */
+.ck fieldset { margin-top: 0; }
+.ck legend { font-family: var(--font-head); font-size: 1.25rem; }
+.ck-plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.ck-plans label { position: relative; display: grid; }
+.ck-plans input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ck-plan { display: flex; flex-direction: column; gap: 6px; padding: 16px; background: var(--card); border: 2px solid var(--ink); border-radius: 14px; }
+.ck-plan b { font-family: var(--font-head); font-size: 1.15rem; }
+.ck-plan strong { font-family: var(--font-head); font-size: 2rem; line-height: 1; }
+.ck-plan small { font-size: 0.85rem; color: var(--ink-soft); }
+.ck-plan em { font-style: normal; font-size: 0.92rem; line-height: 1.4; }
+.ck-plans input:checked + .ck-plan { background: #FFE3C4; color: #2E2440; box-shadow: inset 0 0 0 2px var(--ink); }
+.ck-plans input:checked + .ck-plan small { color: inherit; }
+.ck-plans input:focus-visible + .ck-plan { outline: 3px solid var(--blue); outline-offset: 2px; }
+.ck-search > div { display: grid; grid-template-columns: 1fr 104px; gap: 8px; }
+.ck-search .co-btn { margin-top: 0; }
+.ck-search input, .ck-input { width: 100%; min-width: 0; min-height: 44px; box-sizing: border-box; padding: 8px 12px; font: inherit; font-size: 16px; color: var(--ink); background: var(--card); border: 2px solid var(--ink); border-radius: 10px; }
+.ck-names { list-style: none; margin: 12px 0 0; padding: 0; }
+.ck-names li + li { border-top: 1px solid rgba(46, 36, 64, 0.2); }
+.ck-names label, .ck .ck-names p { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 6px 0; }
+.ck-names label { cursor: pointer; }
+.ck-names input, .ck-agree input { accent-color: #F0821E; width: 22px; height: 22px; margin: 0; flex: none; }
+.ck-names b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ck-names span { text-align: right; font-size: 0.88rem; line-height: 1.35; color: var(--ink-soft); }
+.ck-names p b { font-weight: 400; padding-left: 34px; }
+.ck-know { margin: 12px 0 0; padding-left: 20px; font-size: 0.92rem; line-height: 1.5; }
+.ck-know li + li { margin-top: 4px; }
+.ck .ck-total { border-top: 2px solid var(--ink); margin-top: 6px; padding-top: 10px; }
+.ck .ck-total dd, .ck .ck-total dt { font-size: 1.15rem; font-weight: 800; color: inherit; }
+.ck form > .ck-agree { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 8px 0 0; font-weight: 400; }
+.ck-agree a { color: inherit; font-weight: 800; }
+.ck-clock { font-variant-numeric: tabular-nums; }
+.ck .co-card.passed .co-soft, .ck .co-card.passed dt { color: inherit; }
+.ck .co-card.passed .co-btn { color: var(--ink); }
+.ck .co-err:empty { display: none; }
+@media (max-width: 680px) { .ck-plans { grid-template-columns: 1fr; } }
+
 .cd-take ul { margin: 4px 0 14px; padding-left: 20px; font-size: 0.9rem; line-height: 1.5; }
 .cd-take li + li { margin-top: 6px; }
 .cd-take > label { display: block; font-weight: 800; }

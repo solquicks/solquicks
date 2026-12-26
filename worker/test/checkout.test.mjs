@@ -228,12 +228,31 @@ section('a payment buried under junk');
   const h = (await hold(env, A, 'pro')).body;
   chain.byRef.set(h.reference, [{ signature: 'gone', err: null, blockTime: Math.floor(clock / 1000) }]);
   chain.alerts.length = 0;
-  advance(61 * MIN);
+  // Already old the first time anybody looks: it still gets its hour.
+  advance(3 * HOUR);
+  await look(env, A, h.ref);
+  eq('an old one is not passed the first time it cannot be read', order(env, h.ref).read_to, null);
+  advance(59 * MIN); await look(env, A, h.ref);
+  eq('nor within an hour of that', order(env, h.ref).read_to, null);
+  eq('and nothing is reported yet', chain.alerts.filter((a) => a.includes('gone')).length, 0);
+  advance(2 * MIN);
   await look(env, A, h.ref); await look(env, A, h.ref);
-  eq('one that never can be read is passed after an hour', order(env, h.ref).read_to, 'gone');
+  eq('one that never can be read is passed after an hour of tries', order(env, h.ref).read_to, 'gone');
   eq('and reported once', chain.alerts.filter((a) => a.includes('gone')).length, 1);
   const v = (await look(env, A, h.ref)).body;
   eq('an ended hold shows nowhere to pay', JSON.stringify([v.payTo, v.reference]), '[null,null]');
+}
+
+{
+  // Paid in time and found late, on the one look where the node could not read it.
+  const env = live();
+  const h = (await hold(env, A, 'pro')).body;
+  const sig = pay({ from: A, usdc: 100e6, reference: h.reference });
+  const tx = chain.txs.get(sig); chain.txs.delete(sig);
+  chain.byRef.set(h.reference, [{ signature: sig, err: null, blockTime: tx.blockTime }]);
+  advance(2 * HOUR); await look(env, A, h.ref);
+  chain.txs.set(sig, tx); advance(5 * MIN);
+  eq('a payment one look could not read is still honoured', (await look(env, A, h.ref)).body.status, 'paid');
 }
 
 section('the wrong amount');
