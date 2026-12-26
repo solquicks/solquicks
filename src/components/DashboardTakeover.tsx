@@ -15,6 +15,7 @@ const RULES = [
   'A web address bought through us moves with the site, and you can’t take it off once your token is added. One you registered somewhere else stays yours.',
   'Paid orders you haven’t finished are cancelled, and you must refund those customers from your own wallet.',
   'You keep your wallet, login, profile and everything already paid to you. Past customers’ private details are not shared with the new owner.',
+  'While a vote is open, you can’t move the site to another wallet.',
   'You can’t change or remove the token once it’s added.',
 ];
 
