@@ -1301,8 +1301,8 @@ const RATE_RULES = [
   // Each search asks the registrar, so it is held down for one address and for
   // everybody together.
   // Reading a vote is several calls to the chain.
-  { match: ['/api/takeover'], name: 'takeoverread', by: 'ip', limit: 40, windowMs: 60000 },
-  { match: ['/api/takeover/check', '/api/takeover/token'], name: 'takeoverwrite', by: 'ip', limit: 10, windowMs: 60000 },
+  { match: ['/api/takeover', '/api/takeover/refunds'], name: 'takeoverread', by: 'ip', limit: 40, windowMs: 60000 },
+  { match: ['/api/takeover/check', '/api/takeover/token', '/api/takeover/refunds/returned'], name: 'takeoverwrite', by: 'ip', limit: 10, windowMs: 60000 },
   { match: ['/api/domains/search'], name: 'domainsearch', by: 'ip', limit: 20, windowMs: 60000 },
   { match: ['domains:all'], name: 'domainall', by: 'global', limit: 600, windowMs: 3600000 },
   { match: ['/api/domains/buy'], name: 'domainbuy', by: 'ip', limit: 10, windowMs: 3600000 },
@@ -1753,7 +1753,7 @@ async function healthCheck(env) {
 // you tickets rather than locking you out. Longer and more Rangers both raise
 // weight, which is what decides both the guaranteed reward and the draw odds.
 // Bumped on every deploy so /api/health says which build is actually live.
-const BUILD = 'community-takeover-2026-12-25';
+const BUILD = 'takeover-refunds-2026-12-25';
 
 // The routes that sit behind the session gate (see I11 in the router).
 const SESSION_ROUTES = new Set([
@@ -4091,7 +4091,7 @@ function checkoutDeps(ctx) {
 function takeoverDeps() {
   return {
     json, getSession, signInFirst, alert, alertOnce, logError, rpcCall, programAddress, b58ToBytes, b58encode,
-    ownsSite, isWallet, tokenInfo
+    ownsSite, isWallet, tokenInfo, inspectPayment, usdcUnits, clockSkewMs: INVOICE_CLOCK_SKEW_MS
   };
 }
 

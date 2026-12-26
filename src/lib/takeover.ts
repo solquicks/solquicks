@@ -11,7 +11,7 @@ import { getState } from './store';
 // Account order and layouts must match that program.
 
 /** The rules in DashboardTakeover.tsx. Change this whenever their wording changes. */
-export const RULES_VERSION = '2026-12-25';
+export const RULES_VERSION = '2026-12-26';
 
 export interface Vote { address: string; index: number; proposer: string; yes: string; endsAt: number; won: boolean }
 export interface TakeoverToken { mint: string; symbol: string | null; decimals: number; supply: string | null; program: string | null }
@@ -62,6 +62,11 @@ export const readTakeover = (site: string) => ask<Takeover>('/api/takeover?site=
 export const checkTakeover = (site: string) => ask<{ moved: number }>('/api/takeover/check', post({ site }));
 export const addToken = (session: string, site: string, mint: string) =>
   ask<{ ok: boolean }>('/api/takeover/token', post({ site, mint, rules: RULES_VERSION }, session));
+
+export interface OwedRefund { ref: string; kind: string; site: string; owner: string; paidTo: string; buyer: string; usdc: number; since: number; name: string | null; contact: string | null }
+export const readRefunds = (session: string) => ask<{ refunds: OwedRefund[] }>('/api/takeover/refunds', { headers: { Authorization: 'Bearer ' + session } });
+export const refundPaid = (session: string, ref: string, signature: string) =>
+  ask<{ ok: boolean }>('/api/takeover/refunds/returned', post({ ref, signature }, session));
 
 /** An account of our program, past its 8-byte type, or null if there is none. */
 async function accountData(address: PublicKey, program: string): Promise<DataView | null> {

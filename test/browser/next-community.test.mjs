@@ -27,6 +27,8 @@ const poolData = (count) => Buffer.concat([hash('account:Pool'), k(MINT).toBuffe
 const stakeData = (amount, backing) => Buffer.concat([hash('account:Stake'), POOL.toBuffer(), k(WALLET).toBuffer(), u64(amount),
   backing ? Buffer.concat([Buffer.from([1]), k(backing).toBuffer()]) : Buffer.from([0]), u64(0), Buffer.from([1]), Buffer.alloc(backing ? 0 : 32)]);
 const M = 1_000_000n;
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', CLASSIC = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const usdcOf = (who) => PublicKey.findProgramAddressSync([k(who).toBuffer(), k(CLASSIC).toBuffer(), k(USDC).toBuffer()], k(ATA))[0].toBase58();
 const mySite = {
   slug: 'nova', name: 'Nova', handle: '@nova', tagline: '', avatar: null, socials: [], topTabs: ['links'], moreTabs: [], brand: null, domain: null,
   status: 'live', split: { usdc: 99, token: 0, platform: 1 }, hours: null, ownerWallet: WALLET, payoutWallet: null, payoutChange: null,
@@ -44,7 +46,7 @@ const QUIET = {
 };
 
 function world({ pool = true, staked = null, backing = null, held = 40_000n * M, votes = [], past = [], ...more } = {}) {
-  const w = { pool, staked, backing, held, checks: 0, moved: 0, added: [], refuse: null, ...more };
+  const w = { pool, staked, backing, held, checks: 0, moved: 0, added: [], told: [], refuse: null, ...more };
   w.answer = {
     live: true, program: PROGRAM, startFrom: NOW - HOUR,
     token: { mint: MINT, symbol: 'NOVA', decimals: 6, supply: String(99_000_000n * M), program: T22 },
@@ -56,12 +58,19 @@ function world({ pool = true, staked = null, backing = null, held = 40_000n * M,
     if (p === '/api/takeover') return w.refuse ? { status: 503, body: { error: w.refuse } } : w.answer;
     if (p === '/api/takeover/check') { w.checks++; return { ok: true, moved: 1 }; }
     if (p === '/api/takeover/token') { w.added.push(body); w.answer = { ...w.answer, ...w.after }; return { ok: true }; }
-    if (p === '/api/site/mine') return { sites: [mySite] };
+    if (p === '/api/takeover/refunds') return { refunds: w.owed || [] };
+    if (p === '/api/takeover/refunds/returned') {
+      w.told.push(body);
+      if (w.slow) { w.slow = false; return { status: 409, body: { error: 'that payment is not showing yet. Try again in a minute.', wait: true } }; }
+      w.owed = w.owed.filter((r) => r.ref !== body.ref); return { ok: true };
+    }
+    if (p === '/api/site/mine') return { sites: w.sites || [mySite] };
     return QUIET[p];
   };
   const acc = (data) => ({ context: { slot: 1 }, value: data && { owner: PROGRAM, lamports: 1, executable: false, rentEpoch: 0, data: [data.toString('base64'), 'base64'] } });
   w.rpc = (method, params) => {
     if (method === 'getAccountInfo') {
+      if (params[0] === usdcOf(WALLET) || (params[0] === usdcOf(PROPOSER) && w.buyerHasUsdc !== false)) return acc(Buffer.alloc(165));
       if (params[0] === POOL.toBase58()) return acc(w.pool ? poolData(2) : null);
       if (params[0] === STAKE.toBase58()) return acc(w.staked === null ? null : stakeData(w.staked, w.backing));
       return acc(null);
@@ -233,12 +242,52 @@ try {
     await c.getByLabel(/I accept these rules/).check();
     if (process.env.SHOT) await c.screenshot({ path: process.env.SHOT + '-rules.png' });
     await add.click(); await b.page.getByText('$NOVA holders can vote').waitFor();
-    eq('what is sent', JSON.stringify(w.added), JSON.stringify([{ site: 'nova', mint: MINT, rules: '2026-12-25' }]));
+    eq('what is sent', JSON.stringify(w.added), JSON.stringify([{ site: 'nova', mint: MINT, rules: '2026-12-26' }]));
     await b.close();
     const off = await open(env, env.NEW, '/#dashboard', { wallet: true, signedIn: true, worker: world({ answer: { live: false } }).worker });
     await off.page.locator('.cd-site').waitFor(); await off.page.waitForTimeout(500);
     eq('nothing about it while takeovers are off', await off.page.locator('.cd-take').count() + await off.page.getByText('Community takeover').count(), 0);
     await off.close();
+  }
+  {
+    const owe = (ref, more) => ({ ref, kind: 'booking', site: 'nova', owner: WALLET, paidTo: WALLET, buyer: PROPOSER, usdc: 198_000_000, since: NOW, name: 'Zed', contact: '@zed', ...more });
+    const w = world({ answer: { live: false } });
+    w.sites = []; w.slow = true; w.buyerHasUsdc = false;
+    w.owed = [owe('BK-1'), owe('PACK-2', { kind: 'bundle', name: null, usdc: 594_000_001 }), owe('BK-3', { owner: PROPOSER, paidTo: PROPOSER })];
+    const b = await open(env, env.NEW, '/#dashboard', { wallet: true, signedIn: true, worker: w.worker, rpc: w.rpc, viewport: { width: 390, height: 844 } });
+    const c = b.page.locator('.cd-refunds'); await c.waitFor();
+    const words = await c.innerText();
+    ok('somebody with no site left still sees what they owe', words.includes('$990.000001 USDC') && words.includes('$198.00 to Zed') && words.includes('@zed'), words);
+    ok('it fits a phone', await fits(b));
+    eq('with no wallet connected it offers to connect one', await c.getByRole('button', { name: 'Connect wallet' }).count(), 3);
+    await connect(b.page);
+    const go = c.getByRole('button', { name: 'Send refund' }); await go.first().waitFor();
+    eq('not from a wallet nobody paid', [await go.nth(0).isDisabled(), await go.nth(2).isDisabled()].join(), 'false,true');
+    if (process.env.SHOT) await c.screenshot({ path: process.env.SHOT + '-refunds.png' });
+    await go.nth(0).click(); await c.getByText('not showing yet').waitFor();
+    const tx = await sent(b);
+    eq('it opens the customer’s USDC account if they closed it, then pays', names(tx), [ATA, CLASSIC].join());
+    eq('the exact amount', tx[1].data, '0c' + u64(198_000_000).toString('hex') + '06');
+    eq('from them to the customer', list(...tx[1].keys), list(usdcOf(WALLET), USDC, usdcOf(PROPOSER), WALLET));
+    const signed = await b.page.evaluate(() => window.__wallet.signed.length);
+    await b.page.reload(); await c.getByRole('button', { name: 'Check payment' }).click();
+    await c.getByText('BK-1').waitFor({ state: 'detached' });
+    eq('coming back checks that payment and never sends another', await b.page.evaluate(() => window.__wallet.signed.length), 0);
+    ok('the same payment both times', w.told.length === 2 && w.told[0].signature && w.told[0].signature === w.told[1].signature && signed === 1, JSON.stringify(w.told));
+    await b.close();
+    const odd = world(); odd.owed = undefined;
+    const plain = odd.worker; let reads = 0;
+    odd.worker = (p, ...a) => { if (p !== '/api/takeover/refunds') return plain(p, ...a); reads++; return {}; };
+    const home = await open(env, env.NEW, '/', { wallet: true, signedIn: true, worker: odd.worker });
+    await home.page.waitForTimeout(800);
+    eq('it is only asked for on the dashboard', reads, 0);
+    await home.page.evaluate(() => { location.hash = 'dashboard'; }); await home.page.locator('.cd-site').waitFor(); await home.page.waitForTimeout(300);
+    ok('and an answer with no list breaks nothing', reads > 0 && await home.page.isVisible('#wallet-chip'), reads);
+    await home.close();
+    const none = await open(env, env.NEW, '/#dashboard', { wallet: true, signedIn: true, worker: world().worker });
+    await none.page.locator('.cd-site').waitFor(); await none.page.waitForTimeout(500);
+    eq('nothing is shown to everybody else', await none.page.locator('.cd-refunds').count(), 0);
+    await none.close();
   }
 } finally { await env.stop(); }
 done();
