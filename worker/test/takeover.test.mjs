@@ -192,6 +192,12 @@ section('a founder who sees it coming');
 
   env = await ready({ ...DOM, domain: 'own.com' }); buy(env, 'nova.com', 'bought');
   eq('an address of their own can be taken off', (await point(env, '')).status, 200);
+  // One site's token says nothing about another's address.
+  const second = (env) => { site(env, 'second', FOUNDER, { ...DOM, domain: 'second.com' }); buy(env, 'second.com', 'bought', 'second'); };
+  env = await ready({ ...DOM, domain: 'own.com' }); second(env);
+  eq('nor does a bought one elsewhere hold it', (await point(env, '')).status, 200);
+  env = await ready(DOM); buy(env, 'nova.com', 'bought'); second(env);
+  eq('and a site with no token is free beside one that has', (await call(env, 'POST', '/api/site/domain', { token: signIn(env, FOUNDER), body: { site: 'second', domain: '' } })).status, 200);
   env = freshEnv(ON); site(env, 'nova', FOUNDER, DOM); buy(env, 'nova.com', 'bought');
   eq('and so can a bought one while there is no token', (await point(env, '')).status, 200);
 }
