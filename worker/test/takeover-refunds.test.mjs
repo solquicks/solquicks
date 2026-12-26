@@ -89,6 +89,13 @@ section('two takeovers');
   await sweep(env);
   eq('each owner owes their own customers', all(env, 'SELECT owner_wallet FROM takeover_refunds ORDER BY ref').map((r) => r.owner_wallet).join(), [FOUNDER, FAN].join());
   eq('for a wallet of their own', one(env, "SELECT paid_to FROM takeover_refunds WHERE ref = 'SECOND'").paid_to, FAN);
+
+  const late = freshEnv();
+  took(late, 1);
+  advance(6 * DAY); took(late, 2, { old_wallet: FAN, new_wallet: EVE });
+  advance(2 * DAY); book(late, 'ANCIENT', { created_at: clock - 9 * DAY });
+  await sweep(late);
+  eq('an order from the first owner’s time is never put on the second', state(late, 'ANCIENT') + all(late, 'SELECT ref FROM takeover_refunds').length, 'paid0');
 }
 
 section('baskets');
@@ -156,6 +163,7 @@ section('paying it back');
   await refused('too little', pay({ from: FOUNDER, to: BUYER, usdc: 197_999_999 }));
   await refused('too much', pay({ from: FOUNDER, to: BUYER, usdc: 198_000_001 }));
   await refused('one that failed', pay({ from: FOUNDER, to: BUYER, usdc: 198_000_000, failed: true }));
+  ok('and they are told nothing was sent', /failed/.test((await paidBack(env, 'A', pay({ from: FOUNDER, to: BUYER, usdc: 198_000_000, failed: true }))).body.error));
   await refused('one to somebody else', pay({ from: FOUNDER, to: EVE, usdc: 198_000_000 }));
   await refused('somebody else’s payment', pay({ from: EVE, to: BUYER, usdc: 198_000_000 }));
   const good = pay({ from: FOUNDER, to: BUYER, usdc: 198_000_000 });
