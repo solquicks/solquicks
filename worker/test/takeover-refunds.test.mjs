@@ -17,7 +17,7 @@ const one = (env, sql, ...a) => env._db.prepare(sql).get(...a);
 const put = (env, table, cols) => env._db.prepare('INSERT INTO ' + table + ' (' + Object.keys(cols).join() + ') VALUES (' + Object.keys(cols).map(() => '?').join() + ')').run(...Object.values(cols));
 const book = (env, ref, more = {}) => put(env, 'bookings', { ref, wallet: BUYER, type_id: 'x', mode: 'async', base_usd: 200, total_usd: 200, status: 'paid', name: 'Zed', contact: '@zed',
   created_at: clock - HOUR, site_slug: 'nova', pay_to: PAYEE, fee_taken: 2_000_000, fee_to: TREASURY, signature: 's' + ref, ...more });
-const took = (env, n = 1, more = {}) => put(env, 'site_takeovers', { site_slug: 'nova', proposal: 'p' + n, pass_number: n, old_wallet: FOUNDER, new_wallet: FAN, passed_at: clock, applied_at: clock, ...more });
+const took = (env, n = 1, more = {}) => put(env, 'site_takeovers', { site_slug: 'nova', proposal: 'p' + n, pass_number: n, old_wallet: FOUNDER, new_wallet: FAN, opened_at: clock - 30 * MIN, passed_at: clock, applied_at: clock, ...more });
 const state = (env, ref, t = 'bookings') => one(env, 'SELECT status FROM ' + t + ' WHERE ref = ?', ref).status;
 const debt = (env, ref) => { const r = one(env, 'SELECT * FROM takeover_refunds WHERE ref = ?', ref); return r && r.usdc; };
 const ours = (env, ref) => { const r = one(env, 'SELECT * FROM refunds_owed WHERE ref = ?', ref); return r && r.usdc; };
@@ -85,17 +85,68 @@ section('two takeovers');
   book(env, 'FIRST');
   took(env, 1);
   advance(HOUR); book(env, 'SECOND', { created_at: clock, pay_to: FAN });
-  advance(HOUR); took(env, 2, { old_wallet: FAN, new_wallet: EVE });
+  advance(HOUR); took(env, 2, { old_wallet: FAN, new_wallet: EVE, owned_since: clock - 2 * HOUR });
   await sweep(env);
   eq('each owner owes their own customers', all(env, 'SELECT owner_wallet FROM takeover_refunds ORDER BY ref').map((r) => r.owner_wallet).join(), [FOUNDER, FAN].join());
   eq('for a wallet of their own', one(env, "SELECT paid_to FROM takeover_refunds WHERE ref = 'SECOND'").paid_to, FAN);
 
   const late = freshEnv();
   took(late, 1);
-  advance(6 * DAY); took(late, 2, { old_wallet: FAN, new_wallet: EVE });
+  advance(6 * DAY); took(late, 2, { old_wallet: FAN, new_wallet: EVE, owned_since: clock - 6 * DAY });
   advance(2 * DAY); book(late, 'ANCIENT', { created_at: clock - 9 * DAY });
   await sweep(late);
   eq('an order from the first owner’s time is never put on the second', state(late, 'ANCIENT') + all(late, 'SELECT ref FROM takeover_refunds').length, 'paid0');
+}
+
+section('a site that was sold first');
+{
+  const env = freshEnv();
+  const notes = () => chain.alerts.filter((a) => a.includes('worth a look'));
+  const before = notes().length;
+  book(env, 'SELLERS', { created_at: clock - 3 * HOUR, name: 'Hidden' }); book(env, 'SELLERSDONE', { created_at: clock - 3 * HOUR, handled_at: clock - 150 * MIN });
+  book(env, 'BUYERS', { pay_to: EVE });
+  book(env, 'HASTY', { pay_to: EVE, handled_at: clock - MIN }); book(env, 'HONEST', { pay_to: EVE, handled_at: clock - 40 * MIN });
+  took(env, 1, { old_wallet: EVE, owned_since: clock - 2 * HOUR });
+  await sweep(env); await sweep(env);
+  eq('nobody owes for what the seller was paid', state(env, 'SELLERS') + debt(env, 'SELLERS') + ours(env, 'SELLERS'), 'paidundefinedundefined');
+  eq('the one who lost it owes for their own time', one(env, 'SELECT ref, owner_wallet FROM takeover_refunds').owner_wallet + debt(env, 'BUYERS'), EVE + '198000000');
+  ok('and is shown nobody else’s customers', !JSON.stringify(await list(env, EVE)).includes('Hidden') && (await list(env, EVE)).length === 1);
+  const said = notes().slice(before);
+  eq('I am told, once', said.length, 1);
+  ok('which were left alone', / SELLERS\./.test(said[0]) && !said[0].includes('SELLERSDONE') && !said[0].includes('BUYERS'), said[0]);
+  ok('and which were ticked once a vote was open', / HASTY\./.test(said[0]) && !said[0].includes('HONEST'), said[0]);
+  ok('but not that it was sold to get away', !said[0].includes('sold after'));
+
+  const dodge = freshEnv();
+  book(dodge, 'LEFT', { created_at: clock - HOUR });
+  took(dodge, 1, { old_wallet: EVE, owned_since: clock - 10 * MIN });
+  await sweep(dodge);
+  ok('sold with the vote already open, it says so', notes().at(-1).includes('LEFT') && notes().at(-1).includes('sold after the vote opened'), notes().at(-1));
+
+  const plain = freshEnv(), had = notes().length;
+  book(plain, 'JUSTONE'); took(plain);
+  await sweep(plain);
+  eq('with nothing odd it says nothing', notes().length, had);
+}
+
+section('orders nobody can work out');
+{
+  const env = freshEnv();
+  for (let n = 0; n < 9; n++) book(env, 'STUCK' + n, { wallet: null, created_at: clock - 2 * HOUR });
+  book(env, 'GOOD');
+  put(env, 'bundles', { ref: 'GOODPACK', wallet: BUYER, bundle_id: 'five', type_id: 'x', qty: 5, base_usd: 1000, total_usd: 1000, status: 'paid', name: 'Zed', contact: '@zed', created_at: clock - HOUR, expires_at: clock + DAY, site_slug: 'nova', pay_to: PAYEE, signature: 'sGP' });
+  const before = chain.alerts.length;
+  took(env);
+  await sweep(env); await sweep(env);
+  eq('they do not hold up the others', state(env, 'GOOD') + state(env, 'GOODPACK', 'bundles'), 'refundrefund');
+  await sweep(env);
+  const tried = all(env, "SELECT k FROM kv_cache WHERE k LIKE 'refundstuck:%'").length;
+  eq('all of them are tried', tried, 9);
+  const said = chain.alerts.slice(before).filter((a) => a.includes('need a person'));
+  ok('I am told once a day, not every half hour', said.length === 1 && said[0].includes('STUCK0'), said.join('|'));
+  env._db.prepare("UPDATE bookings SET wallet = ? WHERE ref = 'STUCK3'").run(BUYER);
+  await sweep(env); await sweep(env);
+  eq('one put right goes through', state(env, 'STUCK3') + debt(env, 'STUCK3'), 'refund198000000');
 }
 
 section('baskets');

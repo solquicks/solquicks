@@ -12,32 +12,37 @@ const DAY = 86400000;
 const LOOK_BACK_MS = 7 * DAY;
 const PER_RUN = 8;
 
-/// Paid orders on this site from the last owner's time that were not finished
-/// when it moved. `from` and `at` are when their time started and ended.
-async function unfinished(env, slug, from, at) {
+/// Paid orders made on this site between `from` and `until` that were not
+/// finished `at` the moment it moved. One that could not be worked out before
+/// goes to the back, so it is tried again without holding up the rest.
+async function unfinished(env, slug, from, until, at) {
   const paid = "o.site_slug = ? AND o.created_at >= ? AND o.created_at < ? AND o.status IN ('paid', 'confirmed')";
   // An order bought in a basket was paid for by the basket, which is also
   // where our share of it is written.
   const cols = 'SELECT o.ref, o.wallet, o.total_usd, o.pay_to, o.reference, o.group_ref, ' +
-    'COALESCE(o.signature, c.signature) AS signature, COALESCE(c.fee_taken, o.fee_taken, 0) AS fee, ' +
+    'COALESCE(o.signature, c.signature) AS signature, ' +
+    "COALESCE((SELECT k.ts FROM kv_cache k WHERE k.k = 'refundstuck:' || o.ref), 0) AS tried, " +
+    'COALESCE(c.fee_taken, o.fee_taken, 0) AS fee, ' +
     'COALESCE(c.fee_to, o.fee_to) AS fee_to, COALESCE(c.total_usd, o.total_usd) AS fee_of, p.wallet AS payer, ';
   const from2 = ' o LEFT JOIN cart_groups c ON c.ref = o.group_ref ' +
     'LEFT JOIN payments p ON p.signature = COALESCE(o.signature, c.signature) WHERE ' + paid;
+  const next = ' ORDER BY tried LIMIT ' + PER_RUN;
   const got = await Promise.all([
     // Work with no time is finished when its owner said so. A time that had
     // not come yet can't have been, whatever was ticked.
     env.DB.prepare(cols + "'booking' AS kind, 1 AS part, 1 AS whole FROM bookings" + from2 +
-      ' AND o.bundle_ref IS NULL AND ((o.starts_at IS NULL AND o.handled_at IS NULL) OR o.starts_at > ?) LIMIT ' + PER_RUN)
-      .bind(slug, from, at, at).all(),
+      ' AND o.bundle_ref IS NULL AND ((o.starts_at IS NULL AND o.handled_at IS NULL) OR o.starts_at > ?)' + next)
+      .bind(slug, from, until, at).all(),
     env.DB.prepare('SELECT * FROM (' + cols + "'bundle' AS kind, o.qty - (SELECT COUNT(*) FROM bookings s WHERE s.bundle_ref = o.ref " +
       "AND s.status IN ('paid', 'confirmed') AND (s.starts_at <= ? OR (s.starts_at IS NULL AND s.handled_at IS NOT NULL))) AS part, " +
-      'o.qty AS whole FROM bundles' + from2 + ' AND (o.expires_at IS NULL OR o.expires_at > ?)) WHERE part > 0 LIMIT ' + PER_RUN)
-      .bind(at, slug, from, at, at).all(),
+      'o.qty AS whole FROM bundles' + from2 + ' AND (o.expires_at IS NULL OR o.expires_at > ?)) WHERE part > 0' + next)
+      .bind(at, slug, from, until, at).all(),
     // An ad that is running is owed the days it has left.
     env.DB.prepare(cols + "'banner' AS kind, o.ends_at - MAX(o.starts_at, ?) AS part, o.ends_at - o.starts_at AS whole FROM banner_bookings" +
-      from2 + ' AND o.ends_at > ? LIMIT ' + PER_RUN).bind(at, slug, from, at, at).all(),
+      from2 + ' AND o.ends_at > ?' + next).bind(at, slug, from, until, at).all(),
   ]);
-  return got.flatMap(function (r) { return r.results || []; }).slice(0, PER_RUN);
+  return got.flatMap(function (r) { return r.results || []; })
+    .sort(function (a, b) { return a.tried - b.tried; }).slice(0, PER_RUN);
 }
 
 const TABLES = { booking: 'bookings', bundle: 'bundles', banner: 'banner_bookings' };
@@ -80,16 +85,47 @@ async function cancelOne(d, env, move, o, now) {
   return { theirs: owes ? theirs : 0, ours: ours };
 }
 
+/// What the owner of solquicks.com should look into, said once. Neither is
+/// acted on: a sale and a tick can both be honest.
+async function lookInto(d, env, move) {
+  if (move.noted) return;
+  // Paid to whoever sold the site, so the owner who lost it owes nothing on
+  // them. Those from before an earlier takeover were settled then.
+  const sold = move.owned_since > (move.earlier || 0)
+    ? await unfinished(env, move.site_slug, move.earlier || 0, move.owned_since, move.applied_at) : [];
+  const ticked = await env.DB.prepare('SELECT ref FROM bookings WHERE site_slug = ? AND created_at >= ? AND created_at < ? ' +
+    "AND status IN ('paid', 'confirmed') AND starts_at IS NULL AND handled_at >= ? AND handled_at < ? LIMIT 20")
+    .bind(move.site_slug, move.owned_since || 0, move.applied_at, move.opened_at, move.applied_at).all();
+  const refs = function (list) { return list.map(function (o) { return o.ref; }).join(', '); };
+  const said = [];
+  if (sold.length) {
+    said.push('Unfinished orders from before the site was last sold were left alone, because the seller was paid for them: ' + refs(sold) +
+      (sold.length === PER_RUN ? ' and maybe more' : '') + '.' + (move.owned_since >= move.opened_at ? ' It was sold after the vote opened.' : ''));
+  }
+  if ((ticked.results || []).length) said.push('Marked done after the vote opened, so not refunded: ' + refs(ticked.results) + '.');
+  if (said.length) await d.alertOnce(env, 'takeovernotes:' + move.proposal, '🔎 Takeover of ' + move.site_slug + ', worth a look.\n' + said.join('\n'));
+}
+
 async function cancelFor(d, env, move) {
   const now = Date.now();
-  const orders = await unfinished(env, move.site_slug, move.since || 0, move.applied_at);
+  const orders = await unfinished(env, move.site_slug, move.owned_since || 0, move.applied_at, move.applied_at);
+  const stuck = [];
   let n = 0, theirs = 0, ours = 0;
   for (const o of orders) {
     // One order that can't be worked out must not hold up the rest.
     try {
       const r = await cancelOne(d, env, move, o, now);
       if (r) { n++; theirs += r.theirs; ours += r.ours; }
-    } catch (e) { await d.logError(env, 'takeover refunds', o.ref + ': ' + (e && e.message)); }
+    } catch (e) {
+      stuck.push(o.ref);
+      await d.logError(env, 'takeover refunds', o.ref + ': ' + (e && e.message));
+      await env.DB.prepare('INSERT INTO kv_cache (k, n, ts) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts')
+        .bind('refundstuck:' + o.ref, now).run();
+    }
+  }
+  if (stuck.length) {
+    await d.alertOnce(env, 'refundstuck:' + move.proposal + ':' + Math.floor(now / DAY),
+      '⚠️ Takeover of ' + move.site_slug + ': these orders could not be cancelled and need a person: ' + stuck.join(', '));
   }
   if (n) {
     await d.alert(env, '💸 Takeover of ' + move.site_slug + ': ' + n + ' unfinished ' + (n === 1 ? 'order' : 'orders') + ' cancelled.\n' +
@@ -103,13 +139,16 @@ async function cancelFor(d, env, move) {
 /// takeovers are still switched on: customers are owed either way.
 export async function sweepTakeoverRefunds(d, env, slug) {
   const rows = await env.DB.prepare('SELECT t.*, (SELECT MAX(b.applied_at) FROM site_takeovers b ' +
-    'WHERE b.site_slug = t.site_slug AND b.pass_number < t.pass_number) AS since ' +
+    'WHERE b.site_slug = t.site_slug AND b.pass_number < t.pass_number) AS earlier, ' +
+    "EXISTS (SELECT 1 FROM kv_cache k WHERE k.k = 'alert:takeovernotes:' || t.proposal) AS noted " +
     'FROM site_takeovers t WHERE t.applied_at > ?' + (slug ? ' AND t.site_slug = ?' : '') + ' ORDER BY t.applied_at')
     .bind(...[Date.now() - LOOK_BACK_MS].concat(slug ? [slug] : [])).all();
   let n = 0;
   for (const move of rows.results || []) {
     if (n >= PER_RUN) break;
     n += await cancelFor(d, env, move);
+    try { await lookInto(d, env, move); }
+    catch (e) { await d.logError(env, 'takeover refunds', move.site_slug + ': ' + (e && e.message)); }
   }
   return n;
 }
